@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>InfoCenter · 数据库审计客户端（演示原型）</title>
+<!-- 样式组件 -->
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/layout.css">
+<link rel="stylesheet" href="css/workbench.css">
+<link rel="stylesheet" href="css/ticket.css">
+<!-- 逻辑组件（defer 按序执行；file:// 双击可直接打开） -->
+<script defer src="js/data.js"></script>
+<script defer src="js/utils.js"></script>
+<script defer src="js/editor.js"></script>
+<script defer src="js/router.js"></script>
+<script defer src="js/workbench.js"></script>
+<script defer src="js/tickets.js"></script>
+<script defer src="js/audit.js"></script>
+<script defer src="js/admin.js"></script>
+<script defer src="js/app.js"></script>
+</head>
+<body>
+
+<!-- ============ 登录页（企微扫码） ============ -->
+<div id="pg-login">
+  <div class="login-wrap">
+    <div class="login-brand">
+      <div style="display:flex;align-items:center;gap:8px">
+        <div class="avatar" style="border-radius:8px">DB</div>
+        <span style="font-weight:700">InfoCenter</span>
+      </div>
+      <h1>数据库审计客户端</h1>
+      <div class="slogan">查询自由 · 变更受控 · 全程留痕</div>
+      <ul>
+        <li>SELECT 等只读语句直连目标库，秒级响应</li>
+        <li>UPDATE / DELETE / DDL 一律提交工单审核</li>
+        <li>变更仅由服务端执行，高权限账号绝不下发</li>
+        <li>登录、查询、工单全生命周期集中审计</li>
+        <li>企业微信扫码登录 + 审批消息通知</li>
+      </ul>
+      <div class="ver">本地客户端 v0.2.0 · 演示原型</div>
+    </div>
+    <div class="login-panel">
+      <h2>企业微信扫码登录</h2>
+      <div class="tip">平台不设独立密码，账号体系完全挂在企微上</div>
+      <div class="qr-box"><canvas id="qrCanvas" width="190" height="190"></canvas></div>
+      <div class="login-status"><span class="dot"></span>等待扫码 · 请使用企业微信「扫一扫」</div>
+      <div class="login-actions">
+        <button class="btn btn-primary" style="justify-content:center" onclick="doLogin()">模拟扫码成功，进入客户端</button>
+      </div>
+      <div class="role-pick">
+        <select id="loginRole">
+          <option value="USER">演示身份：张三（普通用户 · 开发部）</option>
+          <option value="AUDITOR">演示身份：李四（审核人 · DBA 组）</option>
+          <option value="ADMIN">演示身份：王五（管理员 · 平台组）</option>
+        </select>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 应用框架 ============ -->
+<div id="app" class="hidden">
+  <div class="topbar">
+    <div class="logo"><div class="mark">DB</div>InfoCenter<small>数据库审计客户端</small></div>
+    <div class="topbar-right">
+      <div class="srv-status"><i></i>中心服务 · 在线</div>
+      <select class="role-switch" id="roleSwitch" onchange="switchRole(this.value)">
+        <option value="USER">演示身份：张三（普通用户）</option>
+        <option value="AUDITOR">演示身份：李四（审核人）</option>
+        <option value="ADMIN">演示身份：王五（管理员）</option>
+      </select>
+      <div class="user-chip" onclick="go('settings')">
+        <div class="avatar" id="uAvatar">张</div>
+        <div class="info"><b id="uName">张三</b><span id="uDept">开发部 · 普通用户</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="shell">
+    <div class="sidebar">
+      <div class="nav">
+        <div class="nav-item on" data-page="workbench" onclick="go('workbench')">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>SQL 工作台
+        </div>
+        <div class="nav-item" data-page="tickets" onclick="go('tickets')">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="16" x2="13" y2="16"/></svg>变更工单<span class="badge b-red hidden" id="navTicketBadge">0</span>
+        </div>
+        <div class="nav-item" data-page="audit" onclick="go('audit')" id="navAudit">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>审计日志
+        </div>
+        <div class="nav-item" data-page="admin" onclick="go('admin')" id="navAdmin">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>系统管理
+        </div>
+        <div class="nav-item" data-page="settings" onclick="go('settings')">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a7 7 0 0 1 13-3.5"/><path d="M17.5 17.5l3 3"/><path d="M20.5 17.5l-3 3"/></svg>设置
+        </div>
+      </div>
+      <div class="side-foot">
+        <div><i></i>只读直连 · 正常</div>
+        <div>客户端 v0.2.0（最新）</div>
+      </div>
+    </div>
+
+    <div class="main">
+
+      <!-- ============ SQL 工作台 ============ -->
+      <section id="pg-workbench" class="page on">
+        <div class="wb-left">
+          <div class="hd"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 13c0 1.66 3.58 3 8 3s8-1.34 8-3"/></svg>对象浏览</div>
+          <div class="tree" id="tree"></div>
+        </div>
+        <div class="wb-main">
+          <div class="wb-topbar">
+            <span style="color:var(--text-3);font-size:12px">数据源</span>
+            <select><option>prod-order-db · MySQL（生产）</option><option>prod-user-db · MySQL（生产）</option><option>log-db · MySQL</option></select>
+            <span style="color:var(--text-3);font-size:12px">库</span>
+            <select><option>order_center</option><option>information_schema</option></select>
+            <div class="divider"></div>
+            <button class="btn btn-primary btn-sm" onclick="runSQL()">▶ 执行</button>
+            <button class="btn btn-sm" onclick="formatSQL()">格式化</button>
+            <button class="btn btn-sm" onclick="toast('查询已中断（演示）','warn')">■ 停止</button>
+            <button class="btn btn-sm" onclick="toast('已导出 CSV 到本地（演示）')">导出</button>
+            <div class="spacer"></div>
+            <div class="run-tip">执行 <span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> · 超时 30s · 最多加载 1000 行</div>
+          </div>
+
+          <div class="editor">
+            <div class="ed-tabs" id="wbTabs"></div>
+            <div class="ed-body">
+              <div class="gutter" id="wbGutter"></div>
+              <div class="ed-scroll">
+                <pre id="wbPre"></pre>
+                <textarea id="wbTa" spellcheck="false" wrap="off"></textarea>
+              </div>
+            </div>
+            <div class="stmt-bar">
+              <span>语句识别：</span>
+              <span class="lit" id="stmtLit"></span>
+              <span style="margin-left:14px" class="ok">本地 SqlGuard · node-sql-parser</span>
+              <div class="demo-btns">
+                <button onclick="loadDemo('select')">示例：查询</button>
+                <button onclick="loadDemo('update')">示例：变更</button>
+                <button onclick="loadDemo('danger')">示例：高危 DELETE</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="wb-result">
+            <div class="res-tabs">
+              <div class="res-tab on" data-rt="result" onclick="switchRes('result')">结果</div>
+              <div class="res-tab" data-rt="msg" onclick="switchRes('msg')">消息</div>
+              <div class="res-tab" data-rt="hist" onclick="switchRes('hist')">查询历史<span class="cnt" id="histCnt">5</span></div>
+            </div>
+            <div class="res-body" id="resBody"></div>
+            <div class="res-status"><span class="dot"></span><span id="resStatus">就绪 · 结果将以只读账号直连目标库执行</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 工单列表 ============ -->
+      <section id="pg-tickets" class="page">
+        <div class="page-head">
+          <h2>变更工单</h2><span class="desc">写操作一律工单化，审核通过后由服务端统一执行</span>
+          <div class="spacer"></div>
+          <button class="btn btn-primary" onclick="go('newticket')">＋ 新建工单</button>
+        </div>
+        <div class="tabs" style="background:#fff;border:1px solid var(--border);border-radius:6px 6px 0 0;margin-bottom:-1px">
+          <div class="tab on" data-ft="all" onclick="ticketFilter('all')">全部<span class="cnt" id="cntAll">0</span></div>
+          <div class="tab" data-ft="mine" onclick="ticketFilter('mine')">我提交的<span class="cnt" id="cntMine">0</span></div>
+          <div class="tab" data-ft="audit" onclick="ticketFilter('audit')" id="tabAudit">待我审核<span class="cnt" id="cntAudit">0</span></div>
+        </div>
+        <div class="filters">
+          <select id="fStatus" onchange="renderTickets()"></select>
+          <select id="fDs" onchange="renderTickets()"></select>
+          <input class="input" id="fKw" placeholder="搜索工单号 / 标题 / 提交人" oninput="renderTickets()">
+        </div>
+        <div class="list-card">
+          <div class="list-scroll"><table class="table"><thead><tr>
+            <th>工单号</th><th>标题</th><th>数据源</th><th>提交人</th><th>语句</th><th>风险</th><th>状态</th><th>创建时间</th><th>审核人</th><th></th>
+          </tr></thead><tbody id="ticketBody"></tbody></table></div>
+          <div class="pager">共 <span id="pageTotal">0</span> 条 · 每页 20 条 · 服务端记录全生命周期，不可篡改</div>
+        </div>
+      </section>
+
+      <!-- ============ 新建工单 ============ -->
+      <section id="pg-newticket" class="page">
+        <div class="page-head"><span class="back-link" onclick="go('tickets')">← 返回工单列表</span><h2 style="margin-left:6px">新建变更工单</h2></div>
+        <div class="detail-wrap">
+          <div class="d-grid">
+            <div class="l">
+              <div class="card">
+                <div class="card-title">工单信息</div>
+                <div class="card-body">
+                  <div class="field"><label>标题 <span class="req">*</span></label><input class="input" id="ntTitle" placeholder="一句话说明本次变更目的" value="订单超时状态批量修正"></div>
+                  <div style="display:flex;gap:12px">
+                    <div class="field" style="flex:1"><label>目标数据源 / 库 <span class="req">*</span></label><select class="select" id="ntDs"><option>prod-order-db / order_center</option><option>prod-user-db / user_center</option><option>log-db / logs</option></select></div>
+                    <div class="field" style="flex:1"><label>期望执行时间</label><select class="select"><option>审核通过后立即执行</option><option>今日 22:00 低峰执行（P1）</option></select></div>
+                  </div>
+                  <div class="field"><label>变更 SQL <span class="req">*</span>　<span style="color:var(--text-3);font-weight:400">支持多条，以 ; 分隔</span></label>
+                    <div class="editor" style="flex:none;height:190px">
+                      <div class="ed-body">
+                        <div class="gutter" id="ntGutter"></div>
+                        <div class="ed-scroll"><pre id="ntPre"></pre><textarea id="ntTa" spellcheck="false" wrap="off"></textarea></div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="field"><label>变更原因 <span class="req">*</span></label><textarea class="textarea" rows="3" id="ntReason">近两日网关抖动导致 1200+ 笔订单支付回调丢失，需将超时未支付订单统一置为已取消并释放库存。</textarea></div>
+                </div>
+              </div>
+            </div>
+            <div class="r">
+              <div class="card precheck">
+                <div class="card-title">服务端预检<button class="btn btn-sm sql-text-btn" onclick="runPrecheck()">运行预检</button></div>
+                <div class="card-body" id="precheckBody">
+                  <div style="color:var(--text-3);padding:20px 0;text-align:center">填写 SQL 后点击「运行预检」<br><span style="font-size:12px">服务端将重新解析 SQL（不信任客户端结论）</span></div>
+                </div>
+              </div>
+              <div class="card">
+                <div class="card-body" style="display:flex;gap:8px;justify-content:flex-end">
+                  <button class="btn" onclick="go('tickets')">取消</button>
+                  <button class="btn" onclick="toast('已保存草稿到本地（演示）')">存草稿</button>
+                  <button class="btn btn-primary" onclick="submitTicket()">提交审核</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 工单详情 ============ -->
+      <section id="pg-detail" class="page"><div class="detail-wrap" id="detailWrap"></div></section>
+
+      <!-- ============ 审计日志 ============ -->
+      <section id="pg-audit" class="page">
+        <div class="page-head"><h2>审计日志</h2><span class="desc">服务端集中记录 · 仅追加不可篡改 · 保留 ≥ 1 年</span>
+          <div class="spacer"></div><button class="btn" onclick="toast('审计日志导出任务已创建（P1，演示）')">导出</button></div>
+        <div class="stat-row">
+          <div class="stat-card c-blue"><div class="v">1,284</div><div class="k">今日查询次数</div></div>
+          <div class="stat-card c-amber"><div class="v">3</div><div class="k">待审核工单</div></div>
+          <div class="stat-card c-purple"><div class="v">12</div><div class="k">本周变更执行</div></div>
+          <div class="stat-card c-green"><div class="v">92%</div><div class="k">审批通过率</div></div>
+        </div>
+        <div class="filters">
+          <select><option>全部人员</option><option>张三</option><option>李四</option><option>赵六</option><option>钱七</option></select>
+          <select><option>全部动作</option><option>登录</option><option>查询上报</option><option>提交工单</option><option>审批通过</option><option>审批驳回</option><option>执行变更</option></select>
+          <select><option>全部数据源</option><option>prod-order-db</option><option>prod-user-db</option><option>log-db</option></select>
+          <input class="input" style="width:160px" type="date" value="2026-10-22"><span style="color:var(--text-3)">至</span><input class="input" style="width:160px" type="date" value="2026-10-22">
+          <input class="input" placeholder="SQL 关键词" style="width:160px">
+          <button class="btn btn-primary btn-sm" onclick="toast('已按条件刷新（演示数据）')">查询</button>
+          <button class="btn btn-sm">重置</button>
+        </div>
+        <div class="list-card">
+          <div class="list-scroll"><table class="table"><thead><tr>
+            <th>时间</th><th>人员</th><th>部门</th><th>动作</th><th>数据源</th><th>详情</th><th>来源 IP</th>
+          </tr></thead><tbody id="auditBody"></tbody></table></div>
+          <div class="pager">共 15 条（演示数据） · 客户端查询日志断网时本地排队，恢复后自动补报</div>
+        </div>
+      </section>
+
+      <!-- ============ 系统管理 ============ -->
+      <section id="pg-admin" class="page">
+        <div class="page-head"><h2>系统管理</h2><span class="desc">仅管理员可见</span></div>
+        <div class="admin-tabs tabs">
+          <div class="tab on" data-at="users" onclick="adminTab('users')">用户与角色</div>
+          <div class="tab" data-at="ds" onclick="adminTab('ds')">数据源管理</div>
+          <div class="tab" data-at="auditor" onclick="adminTab('auditor')">审核人配置</div>
+          <div class="tab" data-at="cfg" onclick="adminTab('cfg')">系统参数</div>
+        </div>
+        <div class="admin-body" id="adminBody"></div>
+      </section>
+
+      <!-- ============ 设置 ============ -->
+      <section id="pg-settings" class="page">
+        <div class="page-head"><h2>设置</h2></div>
+        <div class="detail-wrap">
+          <div class="d-grid">
+            <div class="l">
+              <div class="card"><div class="card-title">当前会话</div>
+                <div class="card-body info-list">
+                  <div class="row"><span class="k">用户</span><span class="v" id="ssUser">张三 · 开发部</span></div>
+                  <div class="row"><span class="k">登录方式</span><span class="v">企业微信扫码（wecom: zhangsan）</span></div>
+                  <div class="row"><span class="k">登录时间</span><span class="v">2026-10-22 09:12:35</span></div>
+                  <div class="row"><span class="k">有效期至</span><span class="v">2026-10-22 21:12（12h，超时需重新扫码）</span></div>
+                  <div class="row"><span class="k">设备</span><span class="v">Windows 11 · InfoCenter Client v0.2.0</span></div>
+                  <div class="row"><span class="k">凭证状态</span><span class="v"><span class="badge b-green">只读凭证已下发（仅内存）</span></span></div>
+                </div>
+              </div>
+              <div class="card"><div class="card-title">客户端版本</div>
+                <div class="card-body" style="display:flex;align-items:center;gap:10px">
+                  <span class="badge b-green">v0.2.0 已是最新</span>
+                  <button class="btn btn-sm" onclick="toast('已检查：当前为最新版本 v0.2.0')">检查更新</button>
+                  <span style="color:var(--text-3);font-size:12px;margin-left:auto">更新走内网更新服务器 · 安装包签名校验</span>
+                </div>
+              </div>
+              <div class="card"><div class="card-body"><button class="btn btn-danger" onclick="logout()">退出登录（吊销会话并销毁内存凭证）</button></div></div>
+            </div>
+            <div class="r">
+              <div class="card"><div class="card-title">在线设备<span class="sub">凭证随会话下发，可远程吊销</span></div>
+                <table class="table"><thead><tr><th>设备</th><th>IP</th><th>登录时间</th><th></th></tr></thead>
+                <tbody>
+                  <tr><td>本机 · Windows 11</td><td class="num">192.168.3.21</td><td class="num">10-22 09:12</td><td><span class="badge b-green">当前会话</span></td></tr>
+                  <tr><td>办公笔记本 · Win10</td><td class="num">192.168.3.45</td><td class="num">10-21 16:40</td><td><button class="btn btn-sm" onclick="this.closest('tr').remove();toast('该设备会话已吊销')">下线</button></td></tr>
+                </tbody></table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+</div>
+
+<!-- ============ 弹窗：变更拦截 ============ -->
+<div class="modal-mask" id="mBlock">
+  <div class="modal">
+    <div class="modal-h" style="color:var(--red)">⚠ 已拦截：包含变更语句</div>
+    <div class="modal-b">
+      检测到 <b id="blkTotal">0</b> 条语句，其中 <b id="blkWrite" style="color:var(--red)">0</b> 条为<b>变更操作</b>。变更语句不允许在客户端直接执行，请提交工单，审核通过后由服务端统一执行。
+      <div class="block-list" id="blkList"></div>
+      <div class="guard-tip">双层防御：本地解析仅为体验层拦截；即使被绕过，只读账号在数据库层也将直接拒绝写入（解析失败按变更处理）。</div>
+    </div>
+    <div class="modal-f">
+      <button class="btn" onclick="closeModal('mBlock')">返回修改</button>
+      <button class="btn btn-primary" onclick="blockToTicket()">转为工单，提交审核 →</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 弹窗：审批 ============ -->
+<div class="modal-mask" id="mApprove">
+  <div class="modal">
+    <div class="modal-h" id="apTitle">审批工单</div>
+    <div class="modal-b">
+      <div class="field" style="margin-bottom:8px"><label>审批意见 <span class="req">*</span>（通过 / 驳回均需填写）</label>
+        <textarea class="textarea" id="apOpinion" rows="3" placeholder="填写审批意见，将随企微消息通知提交人"></textarea></div>
+      <div style="color:var(--text-3);font-size:12px">通过后工单进入执行队列（同数据源串行执行）；驳回为终态。</div>
+    </div>
+    <div class="modal-f">
+      <button class="btn" onclick="closeModal('mApprove')">取消</button>
+      <button class="btn btn-danger" onclick="doApprove('REJECTED')">驳回</button>
+      <button class="btn btn-primary" onclick="doApprove('APPROVED')">通过</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 弹窗：高危二次确认 ============ -->
+<div class="modal-mask" id="mConfirm">
+  <div class="modal" style="width:440px">
+    <div class="modal-h" style="color:var(--red)">高危变更二次确认</div>
+    <div class="modal-b" id="cfBody"></div>
+    <div class="modal-f">
+      <button class="btn" onclick="closeModal('mConfirm')">再检查一下</button>
+      <button class="btn btn-danger" onclick="closeModal('mConfirm');doSubmitTicket()">确认提交</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 弹窗：表结构 ============ -->
+<div class="modal-mask" id="mSchema">
+  <div class="modal wide">
+    <div class="modal-h" id="schemaTitle">表结构</div>
+    <div class="modal-b" style="padding:0"><table class="table"><thead><tr><th>字段</th><th>类型</th><th>可空</th><th>键</th><th>默认值</th><th>说明</th></tr></thead><tbody id="schemaBody"></tbody></table></div>
+    <div class="modal-f"><button class="btn" onclick="closeModal('mSchema')">关闭</button></div>
+  </div>
+</div>
+
+<div id="toast-box"></div>
+</body>
+</html>
