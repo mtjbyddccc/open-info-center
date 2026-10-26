@@ -207,6 +207,44 @@ let queryHist=[
  ['10-21 17:44','log-db','SELECT COUNT(*) FROM t_operation_log','成功'],
 ];
 
+/* ---------- 权限模型演示数据（FR-6.6 角色权限 / FR-6.7 数据源授权） ---------- */
+/* 功能权限点 */
+const PERMS=[
+  ['wb','SQL 工作台（直连查询）'],
+  ['export','结果导出（CSV / Excel）'],
+  ['submit','提交变更工单'],
+  ['approve','审批工单（通过 / 驳回）'],
+  ['audit','审计日志查询'],
+  ['usermgr','用户与角色管理'],
+  ['role','角色权限配置'],
+  ['grant','用户数据源授权'],
+  ['ds','数据源管理'],
+  ['auditor','审核人配置'],
+  ['cfg','系统参数'],
+];
+/* 系统角色的核心权限锁定（不可取消） */
+const PERM_LOCKED={
+  USER:['wb','submit'],
+  AUDITOR:['approve','audit'],
+  ADMIN:['usermgr','role','grant','ds','auditor','cfg'],
+};
+/* 角色（内置系统角色 + 自定义角色） */
+let ROLES=[
+  {code:'USER',name:'普通用户',sys:true,perms:['wb','export','submit']},
+  {code:'AUDITOR',name:'审核人',sys:true,perms:['wb','export','submit','approve','audit']},
+  {code:'ADMIN',name:'管理员',sys:true,perms:PERMS.map(p=>p[0])},
+  {code:'DEV_SENIOR',name:'高级开发（自定义）',sys:false,perms:['wb','export','submit','audit']},
+];
+/* 用户 × 数据源授权：q=可查询（直连+下发凭证） t=可提单（变更工单）；缺失视为未授权 */
+let USER_DS_GRANTS={
+  zhangsan:{'prod-order-db':{q:1,t:1},'prod-user-db':{q:1,t:0}},
+  lisi:{'prod-order-db':{q:1,t:1},'prod-user-db':{q:1,t:1},'log-db':{q:1,t:1}},
+  wangwu:{'prod-order-db':{q:1,t:1},'prod-user-db':{q:1,t:1},'log-db':{q:1,t:1}},
+  zhaoliu:{'prod-user-db':{q:1,t:1}},
+  qianqi:{'log-db':{q:1,t:0}},
+  sunjiu:{},
+};
+
 /* 工作台演示 SQL 样例 */
 const DEMOS={
   select:"-- 查询近 7 天待支付订单（只读语句：客户端直连执行）\nSELECT o.order_no, o.amount, o.status, u.nickname, o.created_at\nFROM t_order o\nJOIN t_user u ON u.id = o.user_id\nWHERE o.status = 'PENDING_PAY'\n  AND o.created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)\nORDER BY o.created_at DESC\nLIMIT 100;",

@@ -3,6 +3,8 @@
 ============================================================ */
 
 let curAdminTab='users';
+let curPermRole='USER';      /* 角色权限页：当前选中角色 */
+let curGrantUser='zhangsan'; /* 数据源授权页：当前选中用户 */
 
 /* 页面私有数据 */
 const ADMIN_USERS=[
@@ -41,7 +43,8 @@ function renderAdmin(k){
         }</select></td>
         <td><span class="switch ${u[4]?'on':''}" onclick="this.classList.toggle('on');toast('账号状态已切换（演示）')"></span></td>
         <td class="num">${u[5]}</td>
-        <td><button class="btn btn-sm" onclick="toast('已下发角色变更（演示）')">保存</button></td></tr>`).join('')}
+        <td><button class="btn btn-sm" onclick="openGrant('${u[1]}')">数据源授权</button>
+            <button class="btn btn-sm" onclick="toast('已下发角色变更（演示）')">保存</button></td></tr>`).join('')}
       </tbody></table></div>
       <div class="pager">角色按企微部门初始映射，管理员可手动调整 · 离职账号随企微自动失效</div>`;
   }
@@ -60,6 +63,72 @@ function renderAdmin(k){
       </tbody></table></div>
       <div class="pager">分级决定管控强度：L1 核心生产库最强（强制脱敏 + DB 侧采集 + 服务端执行），L3 开发测试库最轻 —— 分级是为了保护采用率，不是放松底线</div>`;
   }
+  /* ---------- 角色与功能权限（FR-6.6：角色能用哪些功能） ---------- */
+  if(k==='role'){
+    const role=ROLES.find(r=>r.code===curPermRole)||ROLES[0];
+    const locked=PERM_LOCKED[role.code]||[];
+    el.innerHTML=`<div class="perm-layout">
+      <div class="perm-side">
+        <div class="cap">角色（${ROLES.length}）</div>
+        ${ROLES.map(r=>{
+          const cnt=ADMIN_USERS.filter(u=>u[3]===r.code).length;
+          return `<div class="item ${r.code===curPermRole?'on':''}" onclick="pickRole('${r.code}')">${r.name}${
+            r.sys?'<span class="badge b-gray" style="margin-left:auto">系统</span>'
+                 :`<span style="margin-left:auto;color:var(--text-3);font-size:11px">${cnt} 人</span>`
+          }</div>`;
+        }).join('')}
+        <div class="foot"><button class="btn btn-sm" style="width:100%;justify-content:center" onclick="toast('新建角色（P1，演示）')">＋ 新建角色</button></div>
+      </div>
+      <div class="perm-main">
+        <div style="display:flex;align-items:center;gap:8px;flex:none">
+          <b style="font-size:14px">${role.name}</b>${role.sys?'<span class="badge b-blue">系统角色</span>':'<span class="badge b-purple">自定义</span>'}
+          <span style="color:var(--text-3);font-size:12px">角色 = 功能权限集合；系统角色核心权限锁定</span>
+          <button class="btn btn-primary btn-sm" style="margin-left:auto" onclick="toast('角色权限已保存，实时生效（演示）')">保存</button>
+        </div>
+        <table class="table perm-table"><thead><tr><th style="width:90px">权限点</th><th>功能说明</th><th style="width:70px">授权</th></tr></thead><tbody>
+        ${PERMS.map(p=>{
+          const on=role.perms.includes(p[0]);
+          const lock=locked.includes(p[0]);
+          return `<tr><td class="num">${p[0]}</td><td>${p[1]}${lock?'<span class="lock">🔒 锁定</span>':''}</td>
+          <td><input type="checkbox" ${on?'checked':''} ${lock?'disabled':''} onclick="permToggle('${role.code}','${p[0]}')"></td></tr>`;
+        }).join('')}
+        </tbody></table>
+        <div style="color:var(--text-3);font-size:11.5px;flex:none">权限点双层控制：客户端按权限隐藏菜单（体验层）；服务端逐接口校验角色（强制层，防越权直调 API）。</div>
+      </div>
+    </div>`;
+  }
+
+  /* ---------- 用户数据源授权（FR-6.7：用户能操作哪些库） ---------- */
+  if(k==='grant'){
+    const u=ADMIN_USERS.find(x=>x[1]===curGrantUser)||ADMIN_USERS[0];
+    const g=USER_DS_GRANTS[u[1]]||{};
+    el.innerHTML=`<div class="perm-layout">
+      <div class="perm-side">
+        <div class="cap">用户（${ADMIN_USERS.length}）</div>
+        ${ADMIN_USERS.map(x=>`<div class="item ${x[1]===curGrantUser?'on':''}" onclick="pickGrantUser('${x[1]}')">${x[0]}<span style="margin-left:auto;font-size:11px;color:var(--text-3)">${x[2]}</span></div>`).join('')}
+      </div>
+      <div class="perm-main">
+        <div style="display:flex;align-items:center;gap:8px;flex:none">
+          <b style="font-size:14px">${u[0]}</b><span class="badge b-blue">${u[3]}</span>
+          <span style="color:var(--text-3);font-size:12px">${u[2]} · ${u[1]}</span>
+          <button class="btn btn-primary btn-sm" style="margin-left:auto" onclick="toast('授权已保存，客户端下次登录生效（演示）')">保存</button>
+        </div>
+        <div class="perm-tip">未授权的数据源在客户端<b>不可见</b>：不下发数据源清单与只读凭证、提单页不可选；服务端对凭证下发与工单提交做二次校验。新用户默认无任何数据源权限。</div>
+        <table class="table"><thead><tr><th>数据源</th><th>类型 / 主机</th><th style="width:110px">可查询（直连）</th><th style="width:110px">可提单（变更）</th><th>生效状态</th></tr></thead><tbody>
+        ${ADMIN_DS.map(d=>{
+          const gr=g[d[0]]||{q:0,t:0};
+          return `<tr><td><b>${d[0]}</b> <span class="g-tier t${d[7].slice(1)}">${d[7]}</span>${d[5]==='停用'?' <span class="badge b-gray">停用</span>':''}</td>
+          <td style="color:var(--text-2)">${d[1]} · ${d[2]}</td>
+          <td><span class="switch ${gr.q?'on':''}" onclick="toggleGrant('${u[1]}','${d[0]}','q')"></span></td>
+          <td><span class="switch ${gr.t?'on':''}" onclick="toggleGrant('${u[1]}','${d[0]}','t')"></span></td>
+          <td>${gr.q?(gr.t?'<span class="badge b-green">查询 + 提单</span>':'<span class="badge b-blue">仅查询</span>'):'<span class="badge b-gray">未授权（不可见）</span>'}</td></tr>`;
+        }).join('')}
+        </tbody></table>
+        <div style="color:var(--text-3);font-size:11.5px;flex:none">开启「可提单」自动开启「可查询」；关闭「可查询」联动关闭「可提单」。写操作的细粒度授权（表 / 行 / 列 / 语句模板，L1–L3 分级）在「授权管理台」配置；按部门 / 角色批量授权为 P1。</div>
+      </div>
+    </div>`;
+  }
+
   if(k==='grants'){el.innerHTML=renderAdminGrants()}
   if(k==='sensitive'){el.innerHTML=renderAdminSensitive()}
   if(k==='converge'){el.innerHTML=renderAdminConverge()}
@@ -102,4 +171,24 @@ function renderAdmin(k){
     </div>
     <div class="pager" style="padding:10px 16px">阈值只允许「收紧不允许放宽」：把 L3 阈值从 1 调到 10 意味着一个人可以一次改 10 行而不经审批，属于高危变更，需双人确认</div>`;
   }
+}
+
+/* ---------- 权限页交互（角色权限 / 数据源授权） ---------- */
+function pickRole(code){curPermRole=code;renderAdmin('role');}
+function permToggle(code,perm){
+  const r=ROLES.find(x=>x.code===code);
+  if(!r)return;
+  const i=r.perms.indexOf(perm);
+  if(i>=0)r.perms.splice(i,1);else r.perms.push(perm);
+  renderAdmin('role');
+}
+function pickGrantUser(uid){curGrantUser=uid;renderAdmin('grant');}
+function openGrant(uid){curGrantUser=uid;adminTab('grant');}
+function toggleGrant(uid,ds,type){
+  if(!USER_DS_GRANTS[uid])USER_DS_GRANTS[uid]={};
+  if(!USER_DS_GRANTS[uid][ds])USER_DS_GRANTS[uid][ds]={q:0,t:0};
+  const g=USER_DS_GRANTS[uid][ds];
+  if(type==='q'){g.q=g.q?0:1;if(!g.q)g.t=0;}          /* 关查询联动关提单 */
+  else{if(!g.q){toast('请先开启「可查询」权限','warn');return}g.t=g.t?0:1;}
+  renderAdmin('grant');
 }
