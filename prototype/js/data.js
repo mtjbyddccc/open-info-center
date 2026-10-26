@@ -42,6 +42,7 @@ const ACT={
   G_REQ:{t:'申请授权',c:'amber'},G_OK:{t:'授权生效',c:'green'},G_NO:{t:'授权驳回',c:'red'},
   G_REVOKE:{t:'授权撤销',c:'red'},G_HIT:{t:'授权命中',c:'green'},
   EXPORT:{t:'导出数据',c:'amber'},VIOLATION:{t:'越权尝试',c:'red'},
+  BACKUP:{t:'执行前备份',c:'blue'},ROLLBACK:{t:'发起回滚',c:'amber'},
 };
 /* 审计来源（可信度标记）：CLIENT=客户端上报（体验层）/ DB=数据库侧采集（强制层）/ SERVER=服务端记录 */
 const SRC={CLIENT:{t:'客户端',c:'gray'},DB:{t:'DB 侧',c:'blue'},SERVER:{t:'服务端',c:'purple'}};
@@ -84,6 +85,13 @@ let tickets=[
   flow:[{t:'10-21 15:20',u:'张三',a:'提交工单',cls:'',note:'预检通过 · 可回退结构变更，不触及存量行 · 低风险'},
         {t:'10-21 15:41',u:'李四',a:'审批通过',cls:'t-green',note:'同意。'},
         {t:'10-21 15:41',u:'系统',a:'执行成功',cls:'t-green',note:'耗时 0.86s · 已通知提交人与审核人（企微）'}]},
+ {no:'T202610220003',title:'修正订单金额精度误差',ds:'prod-order-db',submitter:'张三',risk:'LOW',status:'SUCCESS',createdAt:'10-22 10:15',auditor:'李四',
+  reason:'第三方支付回调存在分位舍入误差，导致 1 笔订单金额与对账文件差 0.01 元。',expect:'审核通过后立即执行',risks:[],
+  level:'L3',blast:'≤ 1 行',grantId:'G2026102001',autoApproved:true,
+  sqls:[{type:'UPDATE',est:'~1',exec:{status:'SUCCESS',rows:1,dur:'0.12s'},text:"UPDATE t_order SET amount = 299.00, updated_at = NOW()\nWHERE order_no = 'SO202610220091';"}],
+  flow:[{t:'10-22 10:15',u:'张三',a:'提交工单',cls:'',note:'预检通过 · 可写集合 ≤ 1 行（L3 单行级）· 命中授权 G2026102001 → 免审'},
+        {t:'10-22 10:15',u:'系统',a:'命中授权自动审批',cls:'t-green',note:'命中生效授权 G2026102001（order_no 模板），跳过人工审批，自动入执行队列'},
+        {t:'10-22 10:16',u:'系统',a:'执行成功',cls:'t-green',note:'耗时 0.12s · 影响 1 行 · 已通知提交人（企微）'}]},
  {no:'T202610180023',title:'订单表加状态索引',ds:'prod-order-db',submitter:'钱七',risk:'LOW',status:'FAILED',createdAt:'10-18 14:02',auditor:'李四',
   reason:'客服后台按状态筛选慢查询，需要补索引。',expect:'审核通过后立即执行',risks:[],
   level:'L2',blast:'表结构（可回退）',grantId:'',
@@ -177,8 +185,8 @@ const RECONCILE=[
 ];
 
 /* 审计操作（前端写入演示用） */
-function pushAudit(user,dept,action,ds,detail,src){
-  auditLogs.unshift([nowStamp(),user,dept,action,ds,detail,'192.168.3.21',src||'CLIENT']);
+function pushAudit(user,dept,action,ds,detail,src,ts){
+  auditLogs.unshift([ts||nowStamp(),user,dept,action,ds,detail,'192.168.3.21',src||'CLIENT']);
   if(auditLogs.length>120)auditLogs.pop();
 }
 

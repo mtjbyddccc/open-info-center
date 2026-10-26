@@ -10,7 +10,7 @@ let curAuditTab='all';
 const AUDIT_TABS={
   all:     {filter:()=>true},
   query:   {filter:l=>l[3]==='QUERY'},
-  change:  {filter:l=>['SUBMIT','APPROVE','REJECT','EXEC','CANCEL','G_REQ','G_OK','G_NO','G_REVOKE','G_HIT'].includes(l[3])},
+  change:  {filter:l=>['SUBMIT','APPROVE','REJECT','EXEC','CANCEL','G_REQ','G_OK','G_NO','G_REVOKE','G_HIT','BACKUP','ROLLBACK'].includes(l[3])},
   export:  {filter:l=>l[3]==='EXPORT'},
   db:      {filter:l=>l[7]==='DB'},
   alert:   {filter:l=>l[3]==='VIOLATION'},
@@ -55,7 +55,7 @@ function renderAudit(){
   const tips={
     all:'仅追加不可篡改 · 变更 / 授权 / 导出保留 3 年，查询日志保留 6 个月',
     query:'客户端上报为体验层（快、字段丰富）；L1 核心库另有 DB 侧兜底采集作为最终可信源',
-    change:'工单与授权生命周期天然发生在服务端，<b>不可绕过</b> · 自动审批的变更标注命中授权编号',
+    change:'工单与授权生命周期天然发生在服务端，<b>不可绕过</b> · 自动审批的变更标注命中授权编号 · 执行前备份与回滚发起同样留痕',
     export:'导出是最大的数据外带通道，<b>独立审计并永久留痕</b> · 可追溯"谁把哪批数据带出了系统"',
     db:'DB 侧采集（general_log / pgaudit）是<b>最终可信源</b>，客户端被改包也绕不过',
     alert:'越权尝试（识别到伪 WHERE / 参数越界）单独成表，保留 3 年',

@@ -22,5 +22,5 @@ function closeModal(id){$(id).classList.remove('show');}
 function nowStamp(){
   const n=new Date();
   const p=v=>String(v).padStart(2,'0');
-  return `10-22 ${p(n.getHours())}:${p(n.getMinutes())}`;
+  return `${p(n.getMonth()+1)}-${p(n.getDate())} ${p(n.getHours())}:${p(n.getMinutes())}`;
 }

@@ -34,7 +34,8 @@ function renderTickets(){
   $('pageTotal').textContent=list.length;
   $('ticketBody').innerHTML=list.length?list.map(t=>`<tr class="clickable" onclick="openTicket('${t.no}')">
     <td class="num" style="color:var(--primary)">${t.no}</td>
-    <td><b>${t.title}</b>${t.autoApproved?' <span class="badge b-green">免审</span>':''}</td>
+    <td><b>${t.title}</b>${t.kind==='ROLLBACK'?' <span class="badge b-amber">回滚</span>':''}${t.autoApproved?' <span class="badge b-green">免审</span>':''}${
+      t.rollbackOf?`<div style="color:var(--text-3);font-size:11.5px">来源工单 ${t.rollbackOf}</div>`:''}</td>
     <td>${t.ds}</td>
     <td>${t.submitter}</td>
     <td><span class="badge b-gray">${t.sqls.length} 条 · ${t.sqls[0].type}</span></td>
@@ -64,6 +65,13 @@ function renderDetail(no){
   if(['PENDING','APPROVED'].includes(t.status)&&isMine)actions+=`<button class="btn" onclick="cancelTicket('${no}')">取消工单</button>`;
   if(t.status==='APPROVED'&&(isMine||canAudit))actions+=`<button class="btn" onclick="simulateExec('${no}')">⚡ 演示：触发执行</button>`;
   if(t.status==='FAILED'&&isMine)actions+=`<button class="btn btn-primary" onclick="resubmit('${no}')">修正后重新提审</button>`;
+  /* FR-4.16 一键回滚：执行成功且有备份快照时可发起 */
+  if(t.status==='SUCCESS'&&t.backup&&(isMine||canAudit)){
+    const exist=tickets.find(x=>x.rollbackOf===no);
+    actions+=exist
+      ?`<button class="btn" onclick="openTicket('${exist.no}')">↩ 已发起回滚 ${exist.no}</button>`
+      :`<button class="btn btn-primary" onclick="openRollback('${no}')">↩ 一键回滚</button>`;
+  }
 
   /* 危险项（规则分三级：硬阻断 / 强管控 / 提示） */
   const riskLines=t.risks.length
@@ -92,8 +100,14 @@ function renderDetail(no){
       ${t.status==='EXECUTING'?'<div style="padding:8px 0;color:var(--text-3);font-size:12px"><span class="spinner"></span>正在执行 · 纯 DML 单事务，任一条失败整体回滚</div>':''}
     </div></div>`:'';
 
+  /* 回滚工单横幅（FR-4.16：回滚走独立的低门槛审批通道） */
+  const rbBanner=t.kind==='ROLLBACK'?`<div class="rb-banner"><span class="ic">↩</span><div>
+    本工单由「一键回滚」生成 · 来源工单 <b>${t.rollbackOf}</b> · 走<b>回滚快速审批通道</b>（单人审批即可执行，不占用 L1 二级审批名额）·
+    回滚执行前同样会再做一次备份，因此<b>回滚也可再回滚</b>；全流程进审计日志。</div></div>`:'';
+
   $('detailWrap').innerHTML=`
     <span class="back-link" onclick="go('tickets')">← 返回工单列表</span>
+    ${rbBanner}
     <div class="d-head">
       <div>
         <div class="no">${t.no} · 创建于 2026-${t.createdAt}</div>
@@ -115,6 +129,7 @@ function renderDetail(no){
           </div>
         </div>
         ${execCard}
+        ${backupCardHTML(t)}
       </div>
       <div class="r">
         <div class="card"><div class="card-title">可写集合<span class="sub">平台保证触及的行集合上界</span></div><div class="card-body">
@@ -124,6 +139,7 @@ function renderDetail(no){
             t.level==='L1'?'L1 级变更须走<b>二级审批</b>，执行前强制备份 + 生成回滚 SQL。'
             :t.level==='L2'?'L2 级变更走<b>一级审批</b>；若已持有覆盖该范围的生效授权，命中后免审自动通过。'
             :'L3 级变更可命中单行级授权，<b>免人工审批</b>由服务端直接排队执行。'}</div>`:''}
+          ${t.backup?`<div style="font-size:11.5px;color:var(--text-3);line-height:1.7;margin-top:6px">已生成执行前备份快照 <b class="num">${t.backup.id}</b>（${t.backup.modeText}）· 可回滚 SQL ${t.backup.rbsqls.length} 条 · 保留至 ${t.backup.keepUntil}</div>`:''}
         </div></div>
         <div class="card"><div class="card-title">危险项预检</div><div class="card-body">${riskLines}
           <div style="color:var(--text-3);font-size:11.5px;margin-top:8px;line-height:1.7">规则 R1–R10 内置，分三级：硬阻断 / 强管控 / 提示（仅记录）。阈值由管理员配置；影响行数为 EXPLAIN 预估值，仅作审批参考。</div></div></div>
@@ -137,8 +153,9 @@ function renderDetail(no){
 
 /* ---------- 审批 / 取消 / 重新提审 ---------- */
 function openApprove(no){
+  const t=tickets.find(x=>x.no===no);
   $('apOpinion').value='';
-  $('apTitle').textContent=`审批工单 ${no}`;
+  $('apTitle').textContent=t&&t.kind==='ROLLBACK'?`审批回滚工单 ${no}（快速通道 · 单人审批即可执行）`:`审批工单 ${no}`;
   openModal('mApprove');
 }
 function doApprove(to){
@@ -147,7 +164,8 @@ function doApprove(to){
   closeModal('mApprove');
   const t=tickets.find(x=>x.no===curTicketNo);
   t.status=to;
-  t.flow.push({t:nowStamp(),u:curUser.name,a:to==='APPROVED'?'审批通过':'审批驳回',cls:to==='APPROVED'?'t-green':'t-red',note:op});
+  const extra=t.kind==='ROLLBACK'?' · 回滚走单人快速审批通道，不占用 L1 二级审批名额':'';
+  t.flow.push({t:nowStamp(),u:curUser.name,a:to==='APPROVED'?'审批通过':'审批驳回',cls:to==='APPROVED'?'t-green':'t-red',note:op+extra});
   toast(to==='APPROVED'?'已通过 · 工单进入执行队列，已企微通知提交人':'已驳回（终态），已企微通知提交人');
   renderDetail(t.no);applyRole();
 }
@@ -168,6 +186,14 @@ function resubmit(no){
 function simulateExec(no){
   const t=tickets.find(x=>x.no===no);
   t.status='EXECUTING';
+  /* FR-4.13 执行前备份：备份方式由「可写集合等级 + 数据源分级」决定；
+     L1 强制备份，备份失败即阻断执行（演示中备份恒成功） */
+  const bk=genBackup(t);
+  t.backup=bk;
+  t.flow.push({t:nowStamp(),u:'系统',a:'执行前备份完成',cls:'t-blue',
+    note:`${bk.modeText} · 快照 ${bk.id} · 备份 ${bk.rows.toLocaleString()} 行 · 耗时 ${bk.dur} · 保留至 ${bk.keepUntil} · 已生成 ${bk.rbsqls.length} 条回滚 SQL`});
+  pushAudit('系统','平台组','BACKUP',t.ds,
+    `工单 ${t.no} 执行前备份完成（${bk.modeText} · 快照 ${bk.id} · ${bk.rows.toLocaleString()} 行）`,'SERVER');
   t.sqls.forEach((s,i)=>s.exec={status:i===0?'RUN':'WAIT',rows:null});
   t.flow.push({t:nowStamp(),u:'系统',a:'开始执行',cls:'t-gray',note:'Executor 取出队列 · 变更账号连接 · 开始逐条执行'});
   renderDetail(no);

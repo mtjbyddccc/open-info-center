@@ -20,9 +20,9 @@ const ADMIN_DS=[
 ];
 /* 数据源分级 → 管控强度（保护采用率：核心库强管控，业务库中等，开发库宽松） */
 const DS_TIER_CFG={
-  L1:{name:'核心生产库',ctrl:'变更必须经服务端执行 + 审批；查询限行数；敏感列默认脱敏；DB 侧兜底采集',badge:'全量审计 + DB 侧采集'},
-  L2:{name:'业务库',ctrl:'变更走审批但可自审批；查询限行数；导出阈值管控',badge:'全量审计'},
-  L3:{name:'开发测试库',ctrl:'变更走工单即可；不强制脱敏；仅客户端上报',badge:'轻量审计'},
+  L1:{name:'核心生产库',ctrl:'变更必须经服务端执行 + 审批；查询限行数；敏感列默认脱敏；DB 侧兜底采集；强制备份 + 一键回滚',badge:'全量审计 + DB 侧采集'},
+  L2:{name:'业务库',ctrl:'变更走审批但可自审批；查询限行数；导出阈值管控；默认执行前备份',badge:'全量审计'},
+  L3:{name:'开发测试库',ctrl:'变更走工单即可；不强制脱敏；仅客户端上报；轻量留痕不生成快照',badge:'轻量审计'},
 };
 
 function adminTab(k){
@@ -89,6 +89,13 @@ function renderAdmin(k){
       <div class="field"><label>授权默认有效期（天）</label><input class="input" value="30"></div>
       <div class="field"><label>授权到期前提醒（天）</label><input class="input" value="3"></div>
       <div class="field"><label>免审命中后自动审批</label><select class="select"><option>开启</option><option>关闭</option></select></div>
+      <div style="grid-column:1/-1;margin-top:6px;padding-top:10px;border-top:1px dashed var(--border-2)">
+        <div style="font-size:12.5px;color:var(--text-2);margin-bottom:8px"><b>备份与回滚</b> —— 回滚是采纳率的关键杠杆：有回滚，审批人敢通过、员工敢用</div>
+      </div>
+      <div class="field"><label>回滚窗口保留天数（天）</label><input class="input" value="7"></div>
+      <div class="field"><label>回滚审批通道</label><select class="select"><option>单人快速审批（默认）</option><option>与原工单同级</option></select></div>
+      <div class="field"><label>L1 核心库强制备份</label><select class="select"><option>开启（备份失败阻断执行）</option><option>关闭</option></select></div>
+      <div class="field"><label>回滚前二次备份</label><select class="select"><option>开启（回滚也可再回滚）</option><option>关闭</option></select></div>
       <div style="grid-column:1/-1;display:flex;gap:8px;justify-content:flex-end">
         <button class="btn">重置</button>
         <button class="btn btn-primary" onclick="toast('系统参数已保存并下发（演示）')">保存</button></div>

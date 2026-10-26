@@ -66,6 +66,24 @@ require('fs').mkdirSync(OUT,{recursive:true});
   // 12. 导出管控
   await page.evaluate(()=>{go('workbench');doExport();});
   await shot('12-导出管控');
+  await page.evaluate(()=>closeModal('mExport'));
+
+  // 13. 工单详情（已成功 · 备份与回滚卡）
+  await page.evaluate(()=>{switchRole('USER');openTicket('T202610210006');});
+  await shot('13-工单详情-备份与回滚');
+
+  // 14. 一键回滚弹窗
+  await page.evaluate(()=>openRollback('T202610210006'));
+  await shot('14-一键回滚弹窗');
+  await page.evaluate(()=>closeModal('mRollback'));
+
+  // 15. 回滚工单详情
+  await page.evaluate(()=>{const t=tickets.find(x=>x.kind==='ROLLBACK');openTicket(t.no);});
+  await shot('15-回滚工单详情');
+
+  // 16. 工单列表（含回滚工单标记）
+  await page.evaluate(()=>{go('tickets');});
+  await shot('16-工单列表');
 
   console.log('\n错误:',errs.length);
   errs.forEach(e=>console.log(e));

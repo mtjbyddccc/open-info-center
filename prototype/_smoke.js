@@ -108,6 +108,57 @@ const path=require('path');
     const t=await page.evaluate(()=>document.getElementById('detailWrap').innerText.replace(/\n/g,' | '));
     console.log('   详情:',t.slice(0,160));
   });
+
+  /* ---------- 回滚（P0.5：FR-4.13 执行前备份 / FR-4.16 一键回滚） ---------- */
+  await step('预置回滚工单（种子数据）',async()=>{
+    const r=await page.evaluate(()=>{
+      const nt=tickets.find(x=>x.kind==='ROLLBACK');
+      return nt?nt.no+' / 来源 '+nt.rollbackOf+' / '+nt.status+' / SQL='+nt.sqls.length:'无';
+    });
+    console.log('   ',r);
+    if(r.indexOf('无')>=0)throw new Error('未预置回滚工单');
+  });
+  await step('回滚工单详情（横幅 + 反向 SQL）',async()=>{
+    const no=await page.evaluate(()=>tickets.find(x=>x.kind==='ROLLBACK').no);
+    await page.evaluate(n=>openTicket(n),no);
+    const t=await page.evaluate(()=>document.getElementById('detailWrap').innerText.replace(/\n/g,' | '));
+    console.log('   详情:',t.slice(0,200));
+    if(t.indexOf('回滚快速审批通道')<0)throw new Error('缺少回滚横幅');
+  });
+  await step('备份与回滚卡片（已成功工单）',async()=>{
+    await page.evaluate(()=>openTicket('T202610210006'));
+    const r=await page.evaluate(()=>{
+      const x=tickets.find(v=>v.no==='T202610210006');
+      return '备份='+(x.backup?x.backup.id:'无')+' 方式='+(x.backup?x.backup.modeText:'—')+' 回滚SQL='+(x.backup?x.backup.rbsqls.length:0);
+    });
+    console.log('   ',r);
+    if(r.indexOf('备份=无')>=0)throw new Error('缺少备份快照');
+    const t=await page.evaluate(()=>document.getElementById('detailWrap').innerText);
+    if(t.indexOf('备份与回滚')<0)throw new Error('详情未渲染备份卡');
+  });
+  await step('一键回滚 → 生成回滚工单（低门槛通道）',async()=>{
+    await page.evaluate(()=>{openTicket('T202610210006');openRollback('T202610210006');});
+    const body=await page.evaluate(()=>document.getElementById('rbBody').innerText.replace(/\n/g,' | '));
+    console.log('   弹窗:',body.slice(0,160));
+    if(body.indexOf('低门槛')<0)throw new Error('弹窗未说明低门槛通道');
+    await page.evaluate(()=>confirmRollback());
+    const r=await page.evaluate(()=>{
+      const nt=tickets.find(x=>x.kind==='ROLLBACK'&&x.rollbackOf==='T202610210006');
+      return nt?nt.no+' / '+nt.status+' / SQL='+nt.sqls.length+' / '+nt.flow[1].a:'无';
+    });
+    console.log('   回滚工单:',r);
+    if(r.indexOf('PENDING')<0)throw new Error('回滚工单未创建');
+  });
+  await step('执行前备份（触发执行时自动生成快照）',async()=>{
+    await page.evaluate(()=>{openTicket('T202610200011');simulateExec('T202610200011');});
+    const r=await page.evaluate(()=>{
+      const x=tickets.find(v=>v.no==='T202610200011');
+      return '备份='+(x.backup?x.backup.id:'无')+' 方式='+(x.backup?x.backup.modeText:'—')+' 行数='+(x.backup?x.backup.rows:'—')+' 回滚SQL='+(x.backup?x.backup.rbsqls.length:0);
+    });
+    console.log('   ',r);
+    if(r.indexOf('备份=无')>=0)throw new Error('执行前未生成备份');
+    await page.waitForTimeout(1800);
+  });
   await step('工作台 demo 按钮 ×5（张三 USER）',async()=>{
     await page.evaluate(()=>{switchRole('USER');go('workbench');});
     for(const k of ['select','update','danger','pseudo','single']){
