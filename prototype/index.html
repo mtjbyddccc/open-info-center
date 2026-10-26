@@ -9,10 +9,12 @@
 <link rel="stylesheet" href="css/layout.css">
 <link rel="stylesheet" href="css/workbench.css">
 <link rel="stylesheet" href="css/ticket.css">
+<link rel="stylesheet" href="css/grant.css">
 <!-- 逻辑组件（defer 按序执行；file:// 双击可直接打开） -->
 <script defer src="js/data.js"></script>
 <script defer src="js/utils.js"></script>
 <script defer src="js/editor.js"></script>
+<script defer src="js/grant.js"></script>
 <script defer src="js/router.js"></script>
 <script defer src="js/workbench.js"></script>
 <script defer src="js/tickets.js"></script>
@@ -35,11 +37,12 @@
       <ul>
         <li>SELECT 等只读语句直连目标库，秒级响应</li>
         <li>UPDATE / DELETE / DDL 一律提交工单审核</li>
+        <li>权限按「可写集合」分级授予：单行免审 · 行集自动 · 全表二级审批</li>
         <li>变更仅由服务端执行，高权限账号绝不下发</li>
-        <li>登录、查询、工单全生命周期集中审计</li>
+        <li>登录、查询、导出、工单、授权全生命周期集中审计</li>
         <li>企业微信扫码登录 + 审批消息通知</li>
       </ul>
-      <div class="ver">本地客户端 v0.2.0 · 演示原型</div>
+      <div class="ver">本地客户端 v1.0.0 · 演示原型</div>
     </div>
     <div class="login-panel">
       <h2>企业微信扫码登录</h2>
@@ -87,6 +90,12 @@
         <div class="nav-item" data-page="tickets" onclick="go('tickets')">
           <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="16" x2="13" y2="16"/></svg>变更工单<span class="badge b-red hidden" id="navTicketBadge">0</span>
         </div>
+        <div class="nav-item" data-page="mygrants" onclick="go('mygrants')">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 8.8-8.8"/><path d="m17 6 3 3"/><path d="m14 9 3 3"/></svg>我的权限
+        </div>
+        <div class="nav-item" data-page="grantapprovals" onclick="go('grantapprovals')" id="navGrantAppr">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="m16 11 2 2 4-4"/></svg>授权审批<span class="badge b-amber hidden" id="navGrantBadge">0</span>
+        </div>
         <div class="nav-item" data-page="audit" onclick="go('audit')" id="navAudit">
           <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>审计日志
         </div>
@@ -99,7 +108,7 @@
       </div>
       <div class="side-foot">
         <div><i></i>只读直连 · 正常</div>
-        <div>客户端 v0.2.0（最新）</div>
+        <div>客户端 v1.0.0（最新）</div>
       </div>
     </div>
 
@@ -114,14 +123,14 @@
         <div class="wb-main">
           <div class="wb-topbar">
             <span style="color:var(--text-3);font-size:12px">数据源</span>
-            <select><option>prod-order-db · MySQL（生产）</option><option>prod-user-db · MySQL（生产）</option><option>log-db · MySQL</option></select>
+            <select id="wbDs" onchange="curDs=this.value.split(' ')[0];renderTree();updateStmtLit()"><option>prod-order-db · MySQL（生产）</option><option>prod-user-db · MySQL（生产）</option><option>log-db · MySQL</option></select>
             <span style="color:var(--text-3);font-size:12px">库</span>
             <select><option>order_center</option><option>information_schema</option></select>
             <div class="divider"></div>
             <button class="btn btn-primary btn-sm" onclick="runSQL()">▶ 执行</button>
             <button class="btn btn-sm" onclick="formatSQL()">格式化</button>
             <button class="btn btn-sm" onclick="toast('查询已中断（演示）','warn')">■ 停止</button>
-            <button class="btn btn-sm" onclick="toast('已导出 CSV 到本地（演示）')">导出</button>
+            <button class="btn btn-sm" onclick="doExport()">导出</button>
             <div class="spacer"></div>
             <div class="run-tip">执行 <span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> · 超时 30s · 最多加载 1000 行</div>
           </div>
@@ -138,10 +147,13 @@
             <div class="stmt-bar">
               <span>语句识别：</span>
               <span class="lit" id="stmtLit"></span>
-              <span style="margin-left:14px" class="ok">本地 SqlGuard · node-sql-parser</span>
+              <span class="lit" id="stmtLv"></span>
+              <span style="margin-left:auto" class="ok">本地 SqlGuard · node-sql-parser</span>
               <div class="demo-btns">
                 <button onclick="loadDemo('select')">示例：查询</button>
                 <button onclick="loadDemo('update')">示例：变更</button>
+                <button onclick="loadDemo('single')">示例：L3 单行</button>
+                <button onclick="loadDemo('pseudo')">示例：伪 WHERE</button>
                 <button onclick="loadDemo('danger')">示例：高危 DELETE</button>
               </div>
             </div>
@@ -178,7 +190,7 @@
         </div>
         <div class="list-card">
           <div class="list-scroll"><table class="table"><thead><tr>
-            <th>工单号</th><th>标题</th><th>数据源</th><th>提交人</th><th>语句</th><th>风险</th><th>状态</th><th>创建时间</th><th>审核人</th><th></th>
+            <th>工单号</th><th>标题</th><th>数据源</th><th>提交人</th><th>语句</th><th>可写集合</th><th>等级</th><th>风险</th><th>状态</th><th>创建时间</th><th>审核人</th><th></th>
           </tr></thead><tbody id="ticketBody"></tbody></table></div>
           <div class="pager">共 <span id="pageTotal">0</span> 条 · 每页 20 条 · 服务端记录全生命周期，不可篡改</div>
         </div>
@@ -232,30 +244,143 @@
       <!-- ============ 工单详情 ============ -->
       <section id="pg-detail" class="page"><div class="detail-wrap" id="detailWrap"></div></section>
 
+      <!-- ============ 我的权限 ============ -->
+      <section id="pg-mygrants" class="page">
+        <div class="page-head"><h2>我的权限</h2><span class="desc">授权 = 主体 · 操作 · 对象 · 可写集合 · 规模上限 · 时效 · 审批级别</span>
+          <div class="spacer"></div>
+          <button class="btn btn-primary" onclick="go('grantapply')">＋ 申请授权</button></div>
+        <div class="lv-legend">
+          <span><span class="g-lv L1">L1<i>表级</i></span> 可写集合 = 全表 / 不可逆 DDL —— 二级审批</span>
+          <span><span class="g-lv L2">L2<i>行集级</i></span> 谓词限定的行集合 —— 自动审批</span>
+          <span><span class="g-lv L3">L3<i>单行级</i></span> ≤ 1 行 —— 命中免审</span>
+          <span style="flex:0 0 100%"><b>可写集合</b> = 平台执行时能保证触及的行集合上界，是唯一的风险度量 —— 所有等级判定、审批强度、备份要求都由它推导</span>
+        </div>
+        <div class="stat-row" id="mgStats"></div>
+        <div class="list-card">
+          <div class="list-scroll"><table class="table"><thead><tr>
+            <th>授权编号</th><th>等级</th><th>数据源</th><th>操作</th><th>表</th><th>可写集合</th><th>规模上限</th><th>有效期</th><th>免审</th><th>命中</th><th>状态</th><th></th>
+          </tr></thead><tbody id="mgBody"></tbody></table></div>
+          <div class="pager" id="mgPager"></div>
+        </div>
+      </section>
+
+      <!-- ============ 申请授权 ============ -->
+      <section id="pg-grantapply" class="page">
+        <div class="page-head"><span class="back-link" onclick="go('mygrants')">← 返回我的权限</span><h2 style="margin-left:6px">申请授权</h2>
+          <span class="desc">申请的是「一个可写集合」，不是「一条 SQL」 · L3 单行级自动通过 · L2 一级审批 · L1 二级审批</span></div>
+        <div class="detail-wrap">
+          <div class="d-grid">
+            <div class="l">
+              <div class="card">
+                <div class="card-title">授权定义</div>
+                <div class="card-body">
+                  <div style="display:flex;gap:12px">
+                    <div class="field" style="flex:1"><label>目标数据源 <span class="req">*</span></label><select class="select" id="gaDs" onchange="fillGaTables()"><option>prod-order-db</option><option>prod-user-db</option><option>log-db</option></select></div>
+                    <div class="field" style="flex:1"><label>目标表 <span class="req">*</span></label><select class="select" id="gaTable"></select></div>
+                    <div class="field" style="flex:1"><label>操作类型 <span class="req">*</span></label><select class="select" id="gaOp"><option>UPDATE</option><option>DELETE</option><option>INSERT</option><option>SELECT</option></select></div>
+                  </div>
+                  <div class="field"><label>变更 SQL <span class="req">*</span>　<span style="color:var(--text-3);font-weight:400">用于计算可写集合，平台按 AST 解析（不按文本匹配）</span></label>
+                    <div class="editor" style="flex:none;height:150px">
+                      <div class="ed-body">
+                        <div class="gutter" id="gaGutter"></div>
+                        <div class="ed-scroll"><pre id="gaPre"></pre><textarea id="gaTa" spellcheck="false" wrap="off"></textarea></div>
+                      </div>
+                    </div>
+                  </div>
+                  <div style="display:flex;gap:12px">
+                    <div class="field" style="flex:1"><label>可写集合实现方式 <span class="req">*</span></label><select class="select" id="gaScopeKind">
+                      <option value="VIEW">视图代理（MySQL · WITH CHECK OPTION）</option>
+                      <option value="RLS">PG RLS 行级安全策略</option>
+                      <option value="TEMPLATE">语句模板（参数化）</option>
+                      <option value="TABLE">整表（不限制行范围）</option>
+                    </select></div>
+                    <div class="field" style="flex:1"><label>行范围 / 视图名 / 策略键</label><input class="input" id="gaScopeName" placeholder="如 v_t_order_dept7 或 rls:dept=7"></div>
+                  </div>
+                  <div class="field"><label>可写集合说明</label><input class="input" id="gaScopeDesc" placeholder="如：dept_id = 7 的行"></div>
+                  <div style="display:flex;gap:12px">
+                    <div class="field" style="flex:1"><label>规模上限（行）</label><input class="input" id="gaMaxRows" value="1"></div>
+                    <div class="field" style="flex:1"><label>预估授权等级（可上调不可下调）</label><select class="select" id="gaLevel"><option value="L3">L3 单行级</option><option value="L2">L2 行集级</option><option value="L1">L1 表级</option></select></div>
+                  </div>
+                  <div style="display:flex;gap:12px">
+                    <div class="field" style="flex:1"><label>生效日期</label><input class="input" type="date" id="gaFrom" value="2026-10-26"></div>
+                    <div class="field" style="flex:1"><label>失效日期</label><input class="input" type="date" id="gaTo" value="2026-11-26"></div>
+                  </div>
+                  <div class="field"><label>业务理由 <span class="req">*</span></label><textarea class="textarea" rows="3" id="gaReason" placeholder="说明为什么需要这个范围的范围与时效，审批人据此判断"></textarea></div>
+                  <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-2);cursor:pointer">
+                    <span class="switch on" id="gaAutoApprove" onclick="this.classList.toggle('on')"></span>
+                    命中该授权的变更免人工审批（服务端执行 + 自动审批，保留唯一写入口与审计）
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div class="r">
+              <div class="card precheck">
+                <div class="card-title">服务端可写集合评估<button class="btn btn-sm sql-text-btn" onclick="gaRefresh()">运行评估</button></div>
+                <div class="card-body" id="gaPrecheck">
+                  <div style="color:var(--text-3);padding:20px 0;text-align:center">填写 SQL 后点击「运行评估」<br><span style="font-size:12px">服务端将重新解析 SQL（不信任客户端结论）</span></div>
+                </div>
+              </div>
+              <div class="card">
+                <div class="card-body" style="display:flex;gap:8px;justify-content:flex-end">
+                  <button class="btn" onclick="go('mygrants')">取消</button>
+                  <button class="btn btn-primary" onclick="grantSubmit()">提交授权申请</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 授权审批 ============ -->
+      <section id="pg-grantapprovals" class="page">
+        <div class="page-head"><h2>授权审批</h2><span class="desc">分级审批：L3 自动通过 · L2 一级审批 · L1 人工二级审批（授权审核人 + 安全合规）</span></div>
+        <div class="stat-row" id="gaStats2"></div>
+        <div class="list-card">
+          <div class="list-scroll"><table class="table"><thead><tr>
+            <th>申请单号</th><th>申请人</th><th>数据源</th><th>操作</th><th>表</th><th>等级</th><th>申请的可写集合</th><th>实际可写集合</th><th>有效期</th><th>状态</th><th>审批路径</th>
+          </tr></thead><tbody id="gaBody2"></tbody></table></div>
+          <div class="pager">授权审批与工单审批分离 · 授权变更全程写审计，保留期与变更日志一致</div>
+        </div>
+      </section>
+
+      <!-- ============ 授权申请详情 ============ -->
+      <section id="pg-grantdetail" class="page"><div class="detail-wrap" id="grantDetailWrap"></div></section>
+
       <!-- ============ 审计日志 ============ -->
       <section id="pg-audit" class="page">
-        <div class="page-head"><h2>审计日志</h2><span class="desc">服务端集中记录 · 仅追加不可篡改 · 保留 ≥ 1 年</span>
+        <div class="page-head"><h2>审计日志</h2><span class="desc">客户端上报（体验层）+ 数据库侧采集（强制层）双源对账 · 仅追加不可篡改</span>
           <div class="spacer"></div><button class="btn" onclick="toast('审计日志导出任务已创建（P1，演示）')">导出</button></div>
         <div class="stat-row">
           <div class="stat-card c-blue"><div class="v">1,284</div><div class="k">今日查询次数</div></div>
           <div class="stat-card c-amber"><div class="v">3</div><div class="k">待审核工单</div></div>
           <div class="stat-card c-purple"><div class="v">12</div><div class="k">本周变更执行</div></div>
           <div class="stat-card c-green"><div class="v">92%</div><div class="k">审批通过率</div></div>
+          <div class="stat-card c-red"><div class="v">14</div><div class="k">双源对账差异（条）</div></div>
+        </div>
+        <div class="tabs" style="background:#fff;border:1px solid var(--border);border-radius:6px 6px 0 0;margin-bottom:-1px">
+          <div class="tab on" data-at="all" onclick="auditTab('all')">全部<span class="cnt" id="acAll">0</span></div>
+          <div class="tab" data-at="query" onclick="auditTab('query')">查询日志</div>
+          <div class="tab" data-at="change" onclick="auditTab('change')">变更与授权</div>
+          <div class="tab" data-at="export" onclick="auditTab('export')">导出事件</div>
+          <div class="tab" data-at="db" onclick="auditTab('db')">DB 侧采集</div>
+          <div class="tab" data-at="alert" onclick="auditTab('alert')">告警</div>
+          <div class="tab" data-at="recon" onclick="auditTab('recon')">双源对账</div>
         </div>
         <div class="filters">
           <select><option>全部人员</option><option>张三</option><option>李四</option><option>赵六</option><option>钱七</option></select>
-          <select><option>全部动作</option><option>登录</option><option>查询上报</option><option>提交工单</option><option>审批通过</option><option>审批驳回</option><option>执行变更</option></select>
+          <select><option>全部动作</option><option>登录</option><option>查询上报</option><option>提交工单</option><option>审批通过</option><option>申请授权</option><option>授权生效</option><option>导出数据</option><option>越权尝试</option></select>
           <select><option>全部数据源</option><option>prod-order-db</option><option>prod-user-db</option><option>log-db</option></select>
-          <input class="input" style="width:160px" type="date" value="2026-10-22"><span style="color:var(--text-3)">至</span><input class="input" style="width:160px" type="date" value="2026-10-22">
-          <input class="input" placeholder="SQL 关键词" style="width:160px">
+          <select id="fSrc"><option value="">全部来源</option><option value="CLIENT">客户端上报</option><option value="DB">DB 侧采集</option><option value="SERVER">服务端记录</option></select>
+          <input class="input" style="width:150px" type="date" value="2026-10-22"><span style="color:var(--text-3)">至</span><input class="input" style="width:150px" type="date" value="2026-10-26">
+          <input class="input" placeholder="SQL 关键词" style="width:150px">
           <button class="btn btn-primary btn-sm" onclick="toast('已按条件刷新（演示数据）')">查询</button>
-          <button class="btn btn-sm">重置</button>
+          <button class="btn btn-sm" onclick="toast('已重置筛选条件（演示）')">重置</button>
         </div>
-        <div class="list-card">
+        <div class="list-card" id="auditListCard">
           <div class="list-scroll"><table class="table"><thead><tr>
-            <th>时间</th><th>人员</th><th>部门</th><th>动作</th><th>数据源</th><th>详情</th><th>来源 IP</th>
+            <th>时间</th><th>人员</th><th>部门</th><th>动作</th><th>数据源</th><th>详情</th><th>来源</th><th>来源 IP</th>
           </tr></thead><tbody id="auditBody"></tbody></table></div>
-          <div class="pager">共 15 条（演示数据） · 客户端查询日志断网时本地排队，恢复后自动补报</div>
+          <div class="pager" id="auditPager"></div>
         </div>
       </section>
 
@@ -265,6 +390,9 @@
         <div class="admin-tabs tabs">
           <div class="tab on" data-at="users" onclick="adminTab('users')">用户与角色</div>
           <div class="tab" data-at="ds" onclick="adminTab('ds')">数据源管理</div>
+          <div class="tab" data-at="grants" onclick="adminTab('grants')">授权管理台</div>
+          <div class="tab" data-at="sensitive" onclick="adminTab('sensitive')">敏感表管理</div>
+          <div class="tab" data-at="converge" onclick="adminTab('converge')">权限收敛看板</div>
           <div class="tab" data-at="auditor" onclick="adminTab('auditor')">审核人配置</div>
           <div class="tab" data-at="cfg" onclick="adminTab('cfg')">系统参数</div>
         </div>
@@ -283,15 +411,23 @@
                   <div class="row"><span class="k">登录方式</span><span class="v">企业微信扫码（wecom: zhangsan）</span></div>
                   <div class="row"><span class="k">登录时间</span><span class="v">2026-10-22 09:12:35</span></div>
                   <div class="row"><span class="k">有效期至</span><span class="v">2026-10-22 21:12（12h，超时需重新扫码）</span></div>
-                  <div class="row"><span class="k">设备</span><span class="v">Windows 11 · InfoCenter Client v0.2.0</span></div>
-                  <div class="row"><span class="k">凭证状态</span><span class="v"><span class="badge b-green">只读凭证已下发（仅内存）</span></span></div>
+                  <div class="row"><span class="k">设备</span><span class="v">Windows 11 · InfoCenter Client v1.0.0</span></div>
+                  <div class="row"><span class="k">凭证状态</span><span class="v"><span class="badge b-green">只读凭证已下发（仅内存 · 绑定客户端网段 IP 白名单）</span></span></div>
+                  <div class="row"><span class="k">写账号</span><span class="v"><span class="badge b-red">客户端永不下发 —— 唯一写入口在服务端</span></span></div>
                 </div>
               </div>
               <div class="card"><div class="card-title">客户端版本</div>
                 <div class="card-body" style="display:flex;align-items:center;gap:10px">
-                  <span class="badge b-green">v0.2.0 已是最新</span>
-                  <button class="btn btn-sm" onclick="toast('已检查：当前为最新版本 v0.2.0')">检查更新</button>
+                  <span class="badge b-green">v1.0.0 已是最新</span>
+                  <button class="btn btn-sm" onclick="toast('已检查：当前为最新版本 v1.0.0')">检查更新</button>
                   <span style="color:var(--text-3);font-size:12px;margin-left:auto">更新走内网更新服务器 · 安装包签名校验</span>
+                </div>
+              </div>
+              <div class="card"><div class="card-title">我的授权<span class="sub">可写集合与命中统计</span></div>
+                <div class="card-body info-list">
+                  <div class="row"><span class="k">生效授权</span><span class="v" id="ssGrants">—</span></div>
+                  <div class="row"><span class="k">免审命中</span><span class="v" id="ssHits">—</span></div>
+                  <div class="row"><span class="k">行范围强制</span><span class="v">视图代理（MySQL）· PG RLS —— 数据库层强制，客户端绕不过</span></div>
                 </div>
               </div>
               <div class="card"><div class="card-body"><button class="btn btn-danger" onclick="logout()">退出登录（吊销会话并销毁内存凭证）</button></div></div>
@@ -315,15 +451,18 @@
 
 <!-- ============ 弹窗：变更拦截 ============ -->
 <div class="modal-mask" id="mBlock">
-  <div class="modal">
+  <div class="modal wide">
     <div class="modal-h" style="color:var(--red)">⚠ 已拦截：包含变更语句</div>
     <div class="modal-b">
       检测到 <b id="blkTotal">0</b> 条语句，其中 <b id="blkWrite" style="color:var(--red)">0</b> 条为<b>变更操作</b>。变更语句不允许在客户端直接执行，请提交工单，审核通过后由服务端统一执行。
       <div class="block-list" id="blkList"></div>
+      <div id="blkScope"></div>
+      <div id="blkHit"></div>
       <div class="guard-tip">双层防御：本地解析仅为体验层拦截；即使被绕过，只读账号在数据库层也将直接拒绝写入（解析失败按变更处理）。</div>
     </div>
     <div class="modal-f">
       <button class="btn" onclick="closeModal('mBlock')">返回修改</button>
+      <button class="btn" onclick="blockToGrant()">申请此范围权限</button>
       <button class="btn btn-primary" onclick="blockToTicket()">转为工单，提交审核 →</button>
     </div>
   </div>
@@ -364,6 +503,18 @@
     <div class="modal-h" id="schemaTitle">表结构</div>
     <div class="modal-b" style="padding:0"><table class="table"><thead><tr><th>字段</th><th>类型</th><th>可空</th><th>键</th><th>默认值</th><th>说明</th></tr></thead><tbody id="schemaBody"></tbody></table></div>
     <div class="modal-f"><button class="btn" onclick="closeModal('mSchema')">关闭</button></div>
+  </div>
+</div>
+
+<!-- ============ 弹窗：导出管控 ============ -->
+<div class="modal-mask" id="mExport">
+  <div class="modal">
+    <div class="modal-h">数据导出管控</div>
+    <div class="modal-b" id="expBody"></div>
+    <div class="modal-f">
+      <button class="btn" onclick="closeModal('mExport')">取消</button>
+      <button class="btn btn-primary" id="expOk">确认导出</button>
+    </div>
   </div>
 </div>
 

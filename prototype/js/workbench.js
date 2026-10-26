@@ -26,14 +26,22 @@ function closeTab(i){
 function syncTabSql(){wbTabs[wbCur].sql=wbEd.get();}
 function loadDemo(k){wbEd.set(DEMOS[k]);syncTabSql();updateStmtLit();}
 
-/* ---------- 语句识别指示条 ---------- */
+/* ---------- 语句识别指示条（含授权等级 / 可写集合 / 命中授权） ---------- */
 function updateStmtLit(){
   const st=classify(wbEd.get());
-  const lit=$('stmtLit');
-  if(!st.length){lit.className='lit';lit.textContent='—';return}
+  const lit=$('stmtLit'),lv=$('stmtLv');
+  if(!st.length){lit.className='lit';lit.textContent='—';lv.innerHTML='';return}
   const writes=st.filter(s=>!s.readonly);
-  if(writes.length===0){lit.className='lit ok';lit.innerHTML=`✔ 查询语句（${st.length} 条，可直连执行）`;}
-  else{lit.className='lit bad';lit.innerHTML=`✘ 变更语句（${writes.map(w=>w.type).join(' / ')}，将被拦截）`;}
+  if(writes.length===0){
+    lit.className='lit ok';lit.innerHTML=`✔ 查询语句（${st.length} 条，可直连执行）`;
+    lv.innerHTML='';return;
+  }
+  lit.className='lit bad';lit.innerHTML=`✘ 变更语句（${writes.map(w=>w.type).join(' / ')}，将被拦截）`;
+  const a=assess(wbEd.get());
+  const one=a.stmts.find(x=>!x.readonly);
+  const g=matchGrant(one,curUser.name,curDs);
+  lv.innerHTML=`<span class="g-lv ${one.level}">${LEVEL[one.level].t.split(' ')[0]}<i>可写集合 ${esc(one.blast)}</i></span>`+
+    (g?` <span style="color:#5ec894">· 命中授权 ${g.id}${g.autoApprove?'（免审）':''}</span>`:' <span style="color:#8b93a1">· 未命中授权</span>');
 }
 
 /* ---------- 执行 ---------- */
@@ -67,6 +75,13 @@ function showBlock(st,writes){
   }<code>${esc(s.sql.replace(/\s+/g,' ').slice(0,90))}</code>${
     s.readonly?'':'<span style="color:var(--red);font-size:11px;flex:none">禁止直连执行</span>'
   }</div>`).join('');
+
+  /* 可写集合分析 + 命中授权（服务端 AST 判定，不按文本匹配） */
+  const a=assess(wbEd.get());
+  const one=a.stmts.find(x=>!x.readonly);
+  $('blkScope').innerHTML=one?blastBox(one):'';
+  $('blkHit').innerHTML=one?hitStrip(one,curUser.name,curDs):'';
+
   openModal('mBlock');
 }
 function blockToTicket(){
@@ -77,7 +92,32 @@ function blockToTicket(){
   t.value='【来自工作台拦截】'+(t.value.replace('【来自工作台拦截】','')||'变更申请');
   toast('SQL 已带入新建工单，请补充信息并提交审核');
 }
+/* 拦截 → 直接申请该范围的权限（一次授权、多次合规执行） */
+function blockToGrant(){
+  const sql=wbEd.get();
+  closeModal('mBlock');
+  go('grantapply');
+  gaEd.set(sql);
+  initGrantApply();
+  const a=assess(sql);
+  const one=a.stmts.find(x=>!x.readonly);
+  if(one){
+    $('gaOp').value=one.type;
+    $('gaTable').value=one.table||$('gaTable').value;
+  }
+  gaRefresh();
+  toast('SQL 已带入授权申请 · 请确认可写集合与有效期后提交');
+}
 function formatSQL(){toast('SQL 已格式化（演示）');}
+
+/* 导出管控（行数阈值 + 敏感表 + 独立审计） */
+function doExport(){
+  const a=assess(wbEd.get());
+  const one=a.stmts.find(x=>x.readonly);
+  const table=one&&one.table?one.table:'t_order';
+  const cols=one?ORDER_COLS:['order_no','amount'];
+  openExportGate(ORDER_ROWS.length,cols,table);
+}
 
 /* ---------- 本地查询历史 ---------- */
 function pushHistory(st,isWrite){
@@ -111,13 +151,19 @@ function switchRes(k){
   }
 }
 
-/* ---------- 对象树 ---------- */
+/* ---------- 对象树（按数据源分级 + 我的授权范围渲染） ---------- */
 function renderTree(){
-  $('tree').innerHTML=Object.entries(TABLES).map(([ds,tbls])=>`
-    <div class="ds"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/></svg>${ds}</div>
-    ${tbls.map(t=>`<div class="tbl" onclick="insertTable('${t[0]}')"><svg class="ic" style="width:13px;height:13px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>${t[0]}<span class="rows">${t[1]} 行</span><span class="st" onclick="event.stopPropagation();showSchema('${t[0]}')">结构</span></div>`).join('')}`
-  ).join('')+
-  `<div class="hint">库 / 表 / 字段元数据由客户端用只读账号直连 information_schema 获取<br>点击表名：插入查询 · 悬停点「结构」：查看表结构</div>`;
+  $('tree').innerHTML=Object.entries(TABLES).map(([ds,tbls])=>{
+    const tier=DS_TIER[ds];
+    return `
+    <div class="ds ${ds===curDs?'cur':''}"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/></svg>${ds}${tier?` <span class="g-tier t${tier.tier.slice(1)}" title="${tier.name}">${tier.tier}</span>`:''}${ds===curDs?'<span class="cur-mark">当前</span>':''}</div>
+    ${tbls.map(t=>{
+      /* 该表上我有行范围授权 → 标记「受限」，只能看到授权范围内的行 */
+      const g=GRANTS.find(x=>x.status==='APPROVED'&&x.subject===curUser.name&&x.ds===ds&&x.table===t[0]&&x.scopeKind!=='TABLE');
+      return `<div class="tbl" onclick="insertTable('${t[0]}')"><svg class="ic" style="width:13px;height:13px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>${t[0]}${g?`<span class="g-tier t3" style="margin-left:4px" title="你的行范围授权：${esc(g.scopeDesc)}">受限</span>`:''}<span class="rows">${t[1]} 行</span><span class="st" onclick="event.stopPropagation();showSchema('${t[0]}')">结构</span></div>`;
+    }).join('')}`
+  }).join('')+
+  `<div class="hint">库 / 表 / 字段元数据由客户端用只读账号直连 information_schema 获取<br>点击表名：插入查询 · 悬停点「结构」：查看表结构<br><br><b style="color:var(--text-2)">「受限」</b> = 你在该表上有行范围授权，只能看到授权范围内的行（视图代理 / PG RLS，数据库层强制）</div>`;
 }
 function insertTable(t){
   wbEd.set(`SELECT *\nFROM ${t}\nLIMIT 100;`);

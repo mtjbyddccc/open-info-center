@@ -9,7 +9,9 @@
 .tree .grp{padding:4px 8px;color:var(--text-2);display:flex;align-items:center;gap:6px;cursor:default}
 .tree .ds{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:4px;cursor:pointer;color:var(--text);font-weight:600}
 .tree .ds:hover{background:var(--gray-bg)}
-.tree .ds svg{color:var(--primary)}
+.tree .ds.cur{background:var(--primary-bg);color:var(--primary)}
+.tree .ds.cur svg{color:var(--primary)}
+.tree .ds .cur-mark{margin-left:auto;font-size:10.5px;color:var(--primary);background:#fff;border:1px solid var(--primary);border-radius:3px;padding:0 4px;font-weight:500}
 .tree .tbl{display:flex;align-items:center;gap:6px;padding:4px 8px 4px 26px;border-radius:4px;cursor:pointer;color:var(--text-2)}
 .tree .tbl:hover{background:var(--primary-bg);color:var(--primary)}
 .tree .tbl .rows{margin-left:auto;font-size:11px;color:var(--text-3);font-family:var(--mono)}

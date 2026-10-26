@@ -59,6 +59,7 @@
 .page.on{display:block}
 #pg-workbench.on{display:flex}
 #pg-detail.on,#pg-newticket.on,#pg-audit.on,#pg-admin.on,#pg-settings.on{display:flex;flex-direction:column}
+#pg-mygrants.on,#pg-grantapply.on,#pg-grantapprovals.on,#pg-grantdetail.on{display:flex;flex-direction:column}
 .page-head{display:flex;align-items:center;gap:10px;margin-bottom:10px;flex:none}
 .page-head h2{font-size:16px}
 .page-head .desc{color:var(--text-3);font-size:12px}

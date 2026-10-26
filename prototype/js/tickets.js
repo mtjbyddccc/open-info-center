@@ -34,16 +34,18 @@ function renderTickets(){
   $('pageTotal').textContent=list.length;
   $('ticketBody').innerHTML=list.length?list.map(t=>`<tr class="clickable" onclick="openTicket('${t.no}')">
     <td class="num" style="color:var(--primary)">${t.no}</td>
-    <td><b>${t.title}</b></td>
+    <td><b>${t.title}</b>${t.autoApproved?' <span class="badge b-green">免审</span>':''}</td>
     <td>${t.ds}</td>
     <td>${t.submitter}</td>
     <td><span class="badge b-gray">${t.sqls.length} 条 · ${t.sqls[0].type}</span></td>
+    <td class="scope-cell">${t.blast?esc(t.blast):'—'}${t.grantId?`<span class="sq">命中 ${t.grantId}</span>`:''}</td>
+    <td>${t.level?`<span class="g-lv ${t.level}">${LEVEL[t.level].t.split(' ')[0]}<i>${LEVEL[t.level].t.split(' ')[1]}</i></span>`:'—'}</td>
     <td>${badge(RISK[t.risk])}</td>
     <td>${badge(ST[t.status])}</td>
     <td class="num">${t.createdAt}</td>
     <td>${t.auditor}</td>
     <td><button class="btn btn-sm">详情</button></td></tr>`).join('')
-   :'<tr><td colspan="10" style="text-align:center;color:var(--text-3);padding:30px">暂无符合条件的工单</td></tr>';
+   :'<tr><td colspan="12" style="text-align:center;color:var(--text-3);padding:30px">暂无符合条件的工单</td></tr>';
   applyRole();
 }
 
@@ -63,9 +65,13 @@ function renderDetail(no){
   if(t.status==='APPROVED'&&(isMine||canAudit))actions+=`<button class="btn" onclick="simulateExec('${no}')">⚡ 演示：触发执行</button>`;
   if(t.status==='FAILED'&&isMine)actions+=`<button class="btn btn-primary" onclick="resubmit('${no}')">修正后重新提审</button>`;
 
-  /* 危险项 */
+  /* 危险项（规则分三级：硬阻断 / 强管控 / 提示） */
   const riskLines=t.risks.length
-    ?t.risks.map(r=>`<div class="risk-line risk-${(r==='R1'||r==='R2')?'HIGH':'MID'}"><b style="flex:none">${r}</b><span>${RISK_TXT[r]}</span></div>`).join('')
+    ?t.risks.map(r=>{
+        const sev=RISK_SEV[r]||'warn';
+        const cls=sev==='err'?'HIGH':sev==='warn'?'MID':'LOW';
+        return `<div class="risk-line risk-${cls}"><b style="flex:none">${r}</b><span>${RISK_TXT[r]||''}<br><span style="opacity:.75;font-size:11.5px">${SEV_TXT[sev]}</span></span></div>`;
+      }).join('')
     :'<div class="risk-line risk-LOW"><b style="flex:none">✓</b><span>未触发危险规则</span></div>';
 
   /* 执行结果卡 */
@@ -91,7 +97,7 @@ function renderDetail(no){
     <div class="d-head">
       <div>
         <div class="no">${t.no} · 创建于 2026-${t.createdAt}</div>
-        <h3>${t.title} &nbsp;${badge(ST[t.status])} ${badge(RISK[t.risk])}</h3>
+        <h3>${t.title} &nbsp;${badge(ST[t.status])} ${badge(RISK[t.risk])} ${t.level?`<span class="g-lv ${t.level}">${LEVEL[t.level].t}</span>`:''}</h3>
         <div class="meta"><span>数据源：<b>${t.ds}</b></span><span>提交人：${t.submitter}</span><span>审核人：${t.auditor}</span><span>期望执行：${t.expect}</span></div>
       </div>
       <div class="actions">${actions}</div>
@@ -111,8 +117,16 @@ function renderDetail(no){
         ${execCard}
       </div>
       <div class="r">
+        <div class="card"><div class="card-title">可写集合<span class="sub">平台保证触及的行集合上界</span></div><div class="card-body">
+          ${t.level?blastBox({level:t.level,blast:t.blast,est:null,scope:{label:LEVEL[t.level].desc}}):'<div class="risk-line risk-LOW"><b style="flex:none">—</b><span>旧版本工单未记录可写集合</span></div>'}
+          ${t.grantId?`<div class="hit-strip hit" style="margin:0"><span class="ic">✓</span><div>命中授权 <b>${t.grantId}</b> → 跳过人工审批，服务端自动排队执行</div></div>`:''}
+          ${t.level?`<div style="font-size:11.5px;color:var(--text-3);line-height:1.7">${
+            t.level==='L1'?'L1 级变更须走<b>二级审批</b>，执行前强制备份 + 生成回滚 SQL。'
+            :t.level==='L2'?'L2 级变更走<b>一级审批</b>；若已持有覆盖该范围的生效授权，命中后免审自动通过。'
+            :'L3 级变更可命中单行级授权，<b>免人工审批</b>由服务端直接排队执行。'}</div>`:''}
+        </div></div>
         <div class="card"><div class="card-title">危险项预检</div><div class="card-body">${riskLines}
-          <div style="color:var(--text-3);font-size:11.5px;margin-top:8px">规则 R1–R5 内置，阈值由管理员配置；影响行数为 EXPLAIN 预估值，仅作审批参考。</div></div></div>
+          <div style="color:var(--text-3);font-size:11.5px;margin-top:8px;line-height:1.7">规则 R1–R10 内置，分三级：硬阻断 / 强管控 / 提示（仅记录）。阈值由管理员配置；影响行数为 EXPLAIN 预估值，仅作审批参考。</div></div></div>
         <div class="card"><div class="card-title">变更原因</div><div class="card-body" style="color:var(--text-2)">${t.reason}</div></div>
         <div class="card"><div class="card-title">流转记录<span class="sub">每次流转写 ticket_flow</span></div><div class="card-body"><div class="timeline">
           ${t.flow.map(f=>`<div class="tl-item ${f.cls||''}"><div class="tl-dot"></div><div class="tl-body"><b>${f.a}</b> · ${f.u} <span class="t">${f.t}</span>${f.note?`<div class="note">${f.note}</div>`:''}</div></div>`).join('')}
@@ -167,34 +181,66 @@ function simulateExec(no){
 }
 
 /* ================= 新建工单 ================= */
-let __ntRisk='LOW',__ntHits=[],__ntWrites=0;
+let __ntRisk='LOW',__ntHits=[],__ntWrites=0,__ntAssess=null,__ntGrant=null;
+
+/* 工单页当前数据源（与工作台解耦，授权匹配以工单里选的数据源为准） */
+function ntDs(){
+  const el=$('ntDs');
+  return el&&el.value?el.value.split(' / ')[0]:curDs;
+}
 
 function runPrecheck(){
-  const st=classify(ntEd.get());
-  if(!st.length){$('precheckBody').innerHTML='<div style="color:var(--red);padding:14px 0;text-align:center">请先填写 SQL</div>';return}
-  const writes=st.filter(s=>!s.readonly);
-  const hits=[];
-  st.forEach(s=>{
-    if(['UPDATE','DELETE'].includes(s.type)&&!/\bWHERE\b/i.test(s.sql))hits.push(['err','R1',RISK_TXT.R1]);
-    if(['DROP','TRUNCATE'].includes(s.type))hits.push(['err','R2',RISK_TXT.R2]);
-    if(/DROP\s+COLUMN|MODIFY\s+COLUMN|CHANGE\s+COLUMN/i.test(s.sql))hits.push(['warn','R5',RISK_TXT.R5]);
-    if(['UPDATE','DELETE'].includes(s.type)&&/\bWHERE\b/i.test(s.sql))hits.push(['ok','R3','影响行数预估 ~1,240 行（未超阈值 10,000）']);
-  });
-  if(st.length>10)hits.push(['warn','R4',RISK_TXT.R4]);
-  __ntRisk=hits.some(h=>h[1]==='R1'||h[1]==='R2')?'HIGH':(writes.length||hits.some(h=>h[0]==='warn'))?'MID':'LOW';
-  __ntHits=hits;__ntWrites=writes.length;
+  const sql=ntEd.get();
+  if(!sql.trim()){$('precheckBody').innerHTML='<div style="color:var(--red);padding:14px 0;text-align:center">请先填写 SQL</div>';return}
+
+  /* 服务端独立 AST 解析（不信任客户端结论） */
+  const a=assess(sql);
+  __ntAssess=a;
+  const one=a.stmts.find(x=>!x.readonly);
+  const g=one?matchGrant(one,curUser.name,ntDs()):null;
+  __ntGrant=g;
+
+  /* 类型已用色块单列，预览文本去掉开头动词，避免 "UPDATE UPDATE ..." */
+  const items=a.stmts.map(s=>{
+    const raw=s.sql.replace(/\s+/g,' ').trim().replace(/^[A-Za-z_]+\s+/,'');
+    const cut=raw.length>46?raw.slice(0,46)+'…':raw;
+    return `
+    ${badge({t:s.type,c:s.readonly?'green':'red'})} <span style="font:11px var(--mono);color:var(--text-3)">${esc(cut)}</span>
+    ${s.readonly?'':`<br><span style="font-size:11.5px;color:var(--text-2)">可写集合：${esc(s.blast)}</span>`}<br>`;
+  }).join('');
+
+  const hits=a.hits.map(h=>`<div class="item ${h.sev==='ok'?'ok':h.sev}">${h.sev==='ok'?'✓':h.sev==='err'?'✗':'!'} <div><b>${h.code}</b> · ${esc(h.text)}</div></div>`).join('');
+
+  const lv=one?one.level:'RO';
+  __ntRisk=lv==='L1'?'HIGH':lv==='L2'?'MID':'LOW';
+  __ntHits=a.hits.filter(h=>h.sev!=='ok').map(h=>h.code);
+  __ntWrites=a.writeCount;
+
   $('precheckBody').innerHTML=`
-    <div class="item ${writes.length===0?'ok':'err'}">${writes.length===0?'✓':'✗'} <div><b>语法校验</b>：${st.length} 条语句解析通过（服务端 tidb-parser 重新解析，不信任客户端结论）</div></div>
-    <div class="item ${writes.length?'warn':'ok'}">▣ <div><b>语句清单</b>：<br>${st.map(s=>
-      `${badge({t:s.type,c:s.readonly?'green':'red'})} <span style="font:11px var(--mono);color:var(--text-3)">${esc(s.sql.replace(/\s+/g,' ').slice(0,46))}…</span><br>`).join('')}</div></div>
-    ${hits.map(h=>`<div class="item ${h[0]}">${h[0]==='ok'?'✓':h[0]==='err'?'✗':'!'} <div><b>${h[1]}</b> · ${h[2]}</div></div>`).join('')||'<div class="item ok">✓ <div>未触发危险规则</div></div>'}
-    <div class="item ${__ntRisk==='HIGH'?'err':__ntRisk==='MID'?'warn':'ok'}">⚑ <div><b>综合风险等级：${badge(RISK[__ntRisk])}</b>　${__ntRisk==='HIGH'?'提交时将要求二次确认，审核人会重点核查':''}</div></div>`;
+    <div class="item ${a.writeCount?'err':'ok'}">${a.writeCount?'✗':'✓'} <div><b>语法校验</b>：${a.stmts.length} 条语句解析通过（服务端 tidb-parser 重新解析，<b>不信任客户端结论</b>）</div></div>
+    <div class="item ${a.writeCount?'warn':'ok'}">▣ <div><b>语句清单</b>：<br>${items}</div></div>
+    ${one?blastBox(one):''}
+    ${one?`<div class="item ${lv==='L1'?'err':lv==='L2'?'warn':'ok'}">⚑ <div><b>预估授权等级</b>：<span class="g-lv ${lv}">${LEVEL[lv].t}</span><br>
+      <span style="color:var(--text-2)">${LEVEL_HELP[lv]}</span>
+      ${lv==='L1'?'<br><b style="color:var(--red)">L1 须走二级审批</b>':''}</div></div>`:''}
+    ${one?hitStrip(one,curUser.name,ntDs()):''}
+    ${hits||'<div class="item ok">✓ <div>未触发危险规则</div></div>'}
+    <div class="item ${__ntRisk==='HIGH'?'err':__ntRisk==='MID'?'warn':'ok'}">◈ <div><b>综合风险等级：${badge(RISK[__ntRisk])}</b>　${
+      __ntRisk==='HIGH'?'提交时将要求二次确认，审核人会重点核查':(__ntRisk==='MID'?'需一级审批':'')}</div></div>`;
 }
 function submitTicket(){
   runPrecheck();
+  if(__ntGrant&&__ntGrant.autoApprove){
+    $('cfBody').innerHTML=`<b style="color:var(--green)">该变更命中生效授权 ${__ntGrant.id}</b>（${esc(__ntGrant.scopeDesc)}）<br><br>
+      提交后将由服务端<b>自动审批</b>并进入执行队列，<b>无需等待人工审批</b>。<br>
+      <span style="color:var(--text-3);font-size:12px">客户端仍不持有写账号 —— 唯一写入口始终在服务端，执行前会做备份与审计。</span>`;
+    $('mConfirm').querySelector('.modal-h').textContent='命中授权 · 可免审执行';
+    $('mConfirm').querySelector('.modal-f .btn-danger').textContent='确认提交';
+    openModal('mConfirm');return;
+  }
   if(__ntRisk==='HIGH'){
     $('cfBody').innerHTML=`本工单包含<b style="color:var(--red)">高危操作</b>：<br>${
-      __ntHits.filter(h=>h[0]!=='ok').map(h=>`· <b>${h[1]}</b> ${h[2]}`).join('<br>')
+      __ntHits.map(c=>`· <b>${c}</b> ${RISK_TXT[c]||''}`).join('<br>')
     }<br><br>确认要提交审核吗？`;
     openModal('mConfirm');return;
   }
@@ -203,16 +249,23 @@ function submitTicket(){
 function doSubmitTicket(){
   const seq=100+tickets.filter(t=>t.no.startsWith('T20261022')).length;
   const no='T20261022'+String(seq).padStart(4,'0');
-  const st=classify(ntEd.get());
+  const a=__ntAssess||assess(ntEd.get());
+  const one=a.stmts.find(x=>!x.readonly);
+  const auto=!!(__ntGrant&&__ntGrant.autoApprove);
   tickets.unshift({
     no,title:$('ntTitle').value||'（未命名）',
     ds:$('ntDs').value.split(' / ')[0],submitter:curUser.name,
-    risk:__ntRisk,status:'PENDING',createdAt:nowStamp(),auditor:'李四',
+    risk:__ntRisk,status:auto?'APPROVED':'PENDING',createdAt:nowStamp(),auditor:auto?'系统（自动审批）':'李四',
     reason:$('ntReason').value,expect:'审核通过后立即执行',
-    risks:__ntHits.filter(h=>h[0]!=='ok').map(h=>h[1]),
-    sqls:st.map(s=>({type:s.type,est:s.readonly?'只读':'~1,240',text:s.sql+';'})),
-    flow:[{t:nowStamp(),u:curUser.name,a:'提交工单',cls:'',note:'服务端预检完成 · 风险等级：'+RISK[__ntRisk].t}],
+    risks:__ntHits,
+    level:one?one.level:'RO',blast:one?one.blast:'—',grantId:__ntGrant?__ntGrant.id:'',autoApproved:auto,
+    sqls:a.stmts.map(s=>({type:s.type,est:s.readonly?'只读':(s.est!=null?'~ '+s.est.toLocaleString():s.blast),text:s.sql+';'})),
+    flow:[
+      {t:nowStamp(),u:curUser.name,a:'提交工单',cls:'',note:`服务端预检完成 · 风险等级：${RISK[__ntRisk].t} · 可写集合：${one?esc(one.blast):'—'}`},
+      ...(auto?[{t:nowStamp(),u:'系统',a:'命中授权自动审批',cls:'t-green',note:`命中生效授权 ${__ntGrant.id}（${esc(__ntGrant.scopeDesc)}），跳过人工审批，自动入执行队列`}]:[])
+    ],
   });
-  toast('工单已提交 · 已通过企微通知审核人李四');
+  if(auto)pushAudit(curUser.name,curUser.dept,'G_HIT',$('ntDs').value.split(' / ')[0],`变更命中授权 ${__ntGrant.id} · 自动审批后由服务端执行（工单 ${no}）`);
+  toast(auto?'工单已提交 · 命中授权，已自动审批并进入执行队列':'工单已提交 · 已通过企微通知审核人李四');
   go('tickets');ticketFilter('all');
 }

@@ -1,0 +1,105 @@
+/* ============================================================
+   grant.css · 权限与授权体系（V1.0 新增）
+   授权等级 / 可写集合分析 / 授权卡片 / 收敛看板 / 敏感表
+============================================================ */
+
+/* ---------- 授权等级徽章 ---------- */
+.g-lv{display:inline-flex;align-items:center;gap:5px;padding:1px 8px;border-radius:4px;font-size:12px;line-height:18px;font-weight:600;white-space:nowrap}
+.g-lv.L1{color:var(--red);background:var(--red-bg)}
+.g-lv.L2{color:var(--amber);background:var(--amber-bg)}
+.g-lv.L3{color:var(--green);background:var(--green-bg)}
+.g-lv.RO{color:var(--blue);background:var(--blue-bg)}
+.g-lv i{font-style:normal;opacity:.62;font-weight:400;font-size:11px}
+
+/* 数据源分级徽章 */
+.g-tier{display:inline-block;padding:0 6px;border-radius:3px;font:600 11px/17px var(--mono);border:1px solid}
+.g-tier.t1{color:#a33;background:var(--red-bg);border-color:#f2c4c4}
+.g-tier.t2{color:#8a5a10;background:var(--amber-bg);border-color:#f3dcae}
+.g-tier.t3{color:#12694a;background:var(--green-bg);border-color:#bfe5d3}
+
+/* ---------- 可写集合分析框 ---------- */
+.blast{border:1px solid var(--border);border-radius:6px;overflow:hidden;margin-bottom:8px;background:#fff}
+.blast .bh{padding:6px 10px;background:#fafbfc;border-bottom:1px solid var(--border);font-size:11.5px;color:var(--text-3)}
+.blast .bm{display:flex;align-items:center;gap:10px;padding:9px 10px}
+.blast .bm .num{font:700 16px var(--mono);letter-spacing:-.3px}
+.blast .bm .sub{font-size:11.5px;color:var(--text-3);line-height:1.5}
+.blast .bm .spacer{flex:1}
+.blast .bw{padding:6px 10px;border-top:1px dashed var(--border);font-size:11.5px;color:var(--text-2);background:#fafbfc;line-height:1.6}
+.blast.L1{border-color:#f2c4c4}.blast.L1 .bm .num{color:var(--red)}
+.blast.L2{border-color:#f3dcae}.blast.L2 .bm .num{color:var(--amber)}
+.blast.L3{border-color:#bfe5d3}.blast.L3 .bm .num{color:var(--green)}
+.blast.RO{border-color:#c9d8f5}.blast.RO .bm .num{color:var(--blue)}
+.blast b{font-weight:600}
+
+/* ---------- 授权范围说明块 ---------- */
+.scope-box{border:1px solid var(--border);border-left:3px solid var(--primary);border-radius:5px;padding:8px 10px;background:#f8fafd;font-size:12.5px;line-height:1.7;margin-bottom:8px}
+.scope-box .t{font-weight:600;display:flex;align-items:center;gap:6px;margin-bottom:3px}
+.scope-box code{font:11.5px var(--mono);background:#eef1f5;padding:1px 5px;border-radius:3px;color:var(--text-2)}
+
+/* 对比说明（与直接给表权限的差异） */
+.cmp{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+.cmp>div{border:1px solid var(--border);border-radius:6px;padding:9px 11px;font-size:12px;line-height:1.7}
+.cmp .h{font-weight:600;margin-bottom:4px;display:flex;align-items:center;gap:5px}
+.cmp .bad{border-color:#f2c4c4;background:var(--red-bg)}
+.cmp .bad .h{color:var(--red)}
+.cmp .good{border-color:#bfe5d3;background:var(--green-bg)}
+.cmp .good .h{color:var(--green)}
+.cmp ul{margin:0;padding-left:16px;color:var(--text-2)}
+.cmp li{margin-bottom:2px}
+
+/* ---------- 授权判定链（匹配过程可视化） ---------- */
+.match-chain{display:flex;flex-direction:column;gap:0;font-size:12px}
+.match-chain .step{display:flex;gap:9px;align-items:flex-start;padding:6px 0;position:relative}
+.match-chain .step::before{content:"";position:absolute;left:8px;top:20px;bottom:0;width:2px;background:var(--border)}
+.match-chain .step:last-child::before{display:none}
+.match-chain .step .dot{width:18px;height:18px;border-radius:50%;background:#fff;border:2px solid var(--border-2);flex:none;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;color:var(--text-3);z-index:1}
+.match-chain .step.pass .dot{border-color:var(--green);color:var(--green)}
+.match-chain .step.fail .dot{border-color:var(--red);color:var(--red)}
+.match-chain .step.warn .dot{border-color:var(--amber);color:var(--amber)}
+.match-chain .step .tx{padding-top:1px;line-height:1.6}
+.match-chain .step .tx b{font-weight:600}
+.match-chain .step .tx span{color:var(--text-3)}
+
+/* ---------- 授权表格 ---------- */
+.grant-id{font:12px var(--mono);color:var(--primary);font-weight:600}
+.scope-cell{font-size:12px;line-height:1.55}
+.scope-cell .sq{font:11.5px var(--mono);color:var(--text-2);display:block;margin-top:1px}
+.expire-soon{color:var(--amber);font-weight:600}
+
+/* ---------- 收敛看板 ---------- */
+.conv-bar{display:flex;gap:8px;margin-bottom:10px;flex:none}
+.conv-card{flex:1;background:#fff;border:1px solid var(--border);border-left:3px solid var(--border-2);border-radius:var(--radius);padding:11px 13px}
+.conv-card.ok{border-left-color:var(--green)}
+.conv-card.part{border-left-color:var(--amber)}
+.conv-card.no{border-left-color:var(--red)}
+.conv-card .v{font-size:19px;font-weight:700;font-family:var(--mono)}
+.conv-card.ok .v{color:var(--green)}.conv-card.part .v{color:var(--amber)}.conv-card.no .v{color:var(--red)}
+.conv-card .k{color:var(--text-3);font-size:11.5px;margin-top:2px}
+.conv-note{background:var(--red-bg);border:1px solid #f2c4c4;border-radius:6px;padding:9px 12px;font-size:12.5px;color:#a33;line-height:1.7;margin-bottom:10px}
+.conv-note b{font-weight:700}
+
+/* ---------- 敏感表 / 脱敏 ---------- */
+.mask-chip{display:inline-block;padding:0 6px;border-radius:3px;background:var(--purple-bg);color:var(--purple);font:11.5px var(--mono);margin:1px 3px 1px 0}
+.pii-tag{padding:0 6px;border-radius:3px;font-size:11px;line-height:17px}
+
+/* ---------- 导出管控 ---------- */
+.exp-row{display:flex;align-items:center;gap:9px;padding:7px 0;border-bottom:1px dashed var(--border);font-size:12.5px}
+.exp-row:last-child{border-bottom:0}
+.exp-row .k{width:76px;color:var(--text-3);flex:none}
+.exp-row .v{flex:1;word-break:break-all}
+.export-lock{display:flex;gap:10px;align-items:flex-start;padding:10px;border-radius:6px;font-size:12.5px;line-height:1.7;margin-bottom:10px}
+.export-lock.deny{background:var(--red-bg);border:1px solid #f2c4c4;color:#a33}
+.export-lock.review{background:var(--amber-bg);border:1px solid #f3dcae;color:#8a5a10}
+.export-lock.allow{background:var(--green-bg);border:1px solid #bfe5d3;color:#12694a}
+
+/* ---------- 免审命中提示条 ---------- */
+.hit-strip{display:flex;align-items:center;gap:9px;padding:9px 11px;border-radius:6px;font-size:12.5px;line-height:1.6;margin-bottom:8px}
+.hit-strip.hit{background:var(--green-bg);border:1px solid #bfe5d3;color:#12694a}
+.hit-strip.miss{background:var(--gray-bg);border:1px solid var(--border);color:var(--text-2)}
+.hit-strip .ic{font-size:14px;flex:none}
+.hit-strip b{font-weight:700}
+
+/* ---------- 等级说明图例 ---------- */
+.lv-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--text-3);padding:8px 12px;background:#fafbfc;border:1px solid var(--border);border-radius:var(--radius);margin-bottom:10px}
+.lv-legend span{display:flex;align-items:center;gap:5px}
+.lv-legend b{color:var(--text-2);font-weight:600}

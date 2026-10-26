@@ -38,10 +38,17 @@ window.addEventListener('DOMContentLoaded',()=>{
   ntEd=makeEditor({gut:'ntGutter',pre:'ntPre',ta:'ntTa'});
   ntEd.set(DEMOS.update);
 
+  /* 授权申请页编辑器 */
+  gaEd=makeEditor({gut:'gaGutter',pre:'gaPre',ta:'gaTa'});
+  gaEd.set(DEMOS.update);
+  initGrantApply();
+
   /* 各页面初始渲染 */
   renderTickets();
   renderAudit();
   renderAdmin('users');
+  renderMyGrants();
+  renderGrantApprovals();
   applyRole();
 
   /* 点击遮罩关闭弹窗 */
