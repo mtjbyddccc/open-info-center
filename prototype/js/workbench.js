@@ -24,7 +24,16 @@ function closeTab(i){
   wbTabs.splice(i,1);wbCur=0;wbEd.set(wbTabs[0].sql);renderWbTabs();updateStmtLit();
 }
 function syncTabSql(){wbTabs[wbCur].sql=wbEd.get();}
-function loadDemo(k){wbEd.set(DEMOS[k]);syncTabSql();updateStmtLit();}
+function loadDemo(k){
+  /* L3 直连演示：自动把工作台切到 dev-order-db（L3 开发测试库） */
+  if(k==='devwrite'){
+    const s=$('wbDs');
+    const opt=[...s.options].find(o=>o.value.startsWith('dev-order-db'));
+    if(opt)s.value=opt.value;
+    curDs='dev-order-db';renderTree();
+  }
+  wbEd.set(DEMOS[k]);syncTabSql();updateStmtLit();
+}
 
 /* ---------- 语句识别指示条（含授权等级 / 可写集合 / 命中授权） ---------- */
 function updateStmtLit(){
@@ -36,12 +45,19 @@ function updateStmtLit(){
     lit.className='lit ok';lit.innerHTML=`✔ 查询语句（${st.length} 条，可直连执行）`;
     lv.innerHTML='';return;
   }
-  lit.className='lit bad';lit.innerHTML=`✘ 变更语句（${writes.map(w=>w.type).join(' / ')}，将被拦截）`;
+  /* L3 开发测试库：写操作允许客户端直连执行（不过工单、不经服务端，仅记录操作日志） */
+  if(dsDirectWrite(curDs)){
+    lit.className='lit ok';lit.innerHTML=`✔ 变更语句（${writes.map(w=>w.type).join(' / ')}）· L3 ${DS_TIER[curDs].name}可直连执行`;
+  }else{
+    lit.className='lit bad';lit.innerHTML=`✘ 变更语句（${writes.map(w=>w.type).join(' / ')}，将被拦截）`;
+  }
   const a=assess(wbEd.get());
   const one=a.stmts.find(x=>!x.readonly);
   const g=matchGrant(one,curUser.name,curDs);
   lv.innerHTML=`<span class="g-lv ${one.level}">${LEVEL[one.level].t.split(' ')[0]}<i>可写集合 ${esc(one.blast)}</i></span>`+
-    (g?` <span style="color:#5ec894">· 命中授权 ${g.id}${g.autoApprove?'（免审）':''}</span>`:' <span style="color:#8b93a1">· 未命中授权</span>');
+    (dsDirectWrite(curDs)
+      ?` <span style="color:var(--amber)">· 直连执行 · 仅记录操作日志</span>`
+      :(g?` <span style="color:#5ec894">· 命中授权 ${g.id}${g.autoApprove?'（免审）':''}</span>`:' <span style="color:#8b93a1">· 未命中授权</span>'));
 }
 
 /* ---------- 执行 ---------- */
@@ -50,14 +66,38 @@ function runSQL(){
   const st=classify(wbEd.get());
   if(!st.length)return toast('请输入 SQL','warn');
   const writes=st.filter(s=>!s.readonly);
-  pushHistory(st,writes.length>0);
-  if(writes.length){showBlock(st,writes);return}   /* 变更拦截 */
+  /* L3 开发测试库：写操作允许直连执行（不过工单、不经服务端，仅记录操作日志） */
+  if(writes.length&&dsDirectWrite(curDs)){pushHistory(st,'直连执行');directRun(st,writes);return}
+  pushHistory(st,writes.length>0?'已拦截':'成功');
+  if(writes.length){showBlock(st,writes);return}   /* 变更拦截（L1/L2 生产库） */
   switchRes('result');
   $('resBody').innerHTML='<div class="loading-cell"><span class="spinner"></span>正在以只读账号直连 prod-order-db 执行…</div>';
   $('resStatus').innerHTML='<span class="dot" style="background:var(--amber)"></span>执行中…';
   setTimeout(()=>{
     renderResultTable();
     $('resStatus').innerHTML=`<span class="dot"></span>成功 · ${ORDER_ROWS.length} 行 · 0.32s · prod-order-db 直连（只读账号）<span style="margin-left:auto">首屏 1000 行上限内 · 滚动可续取</span>`;
+  },700);
+}
+
+/* L3 库直连执行：SQL 台直接展示执行结果，操作仅记录操作日志（客户端上报），不经服务端 */
+function directRun(st,writes){
+  switchRes('result');
+  const dsName=curDs;
+  $('resBody').innerHTML=`<div class="loading-cell"><span class="spinner"></span>正在直连 ${dsName}（L3 ${DS_TIER[dsName].name} · 读写账号）执行变更…</div>`;
+  $('resStatus').innerHTML='<span class="dot" style="background:var(--amber)"></span>执行中…';
+  setTimeout(()=>{
+    const a=assess(wbEd.get());
+    const one=a.stmts.find(x=>!x.readonly);
+    const rows=one&&one.est!=null?one.est:1;
+    $('resBody').innerHTML=`<div class="msg-log">${
+      writes.map((s,i)=>`<span class="t">[${nowStamp()}]</span> <b style="color:var(--green)">[${dsName} · L3 直连]</b> #${i+1} ${s.type} 执行完成 · 影响 ${rows} 行 · 0.1${i+2}s`
+      ).join('\n')}
+<span class="t">[${nowStamp()}]</span> 本库为 L3 ${DS_TIER[dsName].name}：不进入工单流程、不经服务端执行器
+<span class="t">[${nowStamp()}]</span> 操作日志已写入本地 outbox · 异步上报审计（仅留痕，不拦截）</div>`;
+    $('resStatus').innerHTML=`<span class="dot"></span>成功 · ${writes.length} 条变更 · 直连 ${dsName}（L3 · 读写账号）<span style="margin-left:auto;color:var(--amber)">已记录操作日志（客户端上报）</span>`;
+    pushAudit(curUser.name,curUser.dept,'DIRECT',dsName,
+      `${String(wbEd.get()).replace(/--[^\n]*/g,'').replace(/\s+/g,' ').trim().slice(0,90)}…（L3 库直连执行 · 影响 ${rows} 行 · 未经服务端）`,'CLIENT');
+    toast('L3 开发测试库 · 变更已直连执行，仅记录操作日志');
   },700);
 }
 function renderResultTable(){
@@ -120,9 +160,9 @@ function doExport(){
 }
 
 /* ---------- 本地查询历史 ---------- */
-function pushHistory(st,isWrite){
+function pushHistory(st,status){
   const first=st[0]?st[0].sql.replace(/\s+/g,' ').slice(0,60):'';
-  queryHist.unshift([nowStamp(),'prod-order-db',first,isWrite?'已拦截':'成功']);
+  queryHist.unshift([nowStamp(),curDs,first,status]);
   if(queryHist.length>30)queryHist.pop();
   $('histCnt').textContent=queryHist.length;
 }
@@ -144,7 +184,9 @@ function switchRes(k){
   if(k==='hist'){
     $('resBody').innerHTML=`<table class="table"><thead><tr><th>时间</th><th>数据源</th><th>SQL</th><th>状态</th></tr></thead><tbody>${
       queryHist.map(h=>`<tr><td class="num">${h[0]}</td><td>${h[1]}</td><td><code style="font:11.5px var(--mono);color:var(--text-2)">${esc(h[2])}</code></td><td>${
-        h[3]==='已拦截'?'<span class="badge b-red">已拦截</span>':`<span class="badge b-green">${h[3]}</span>`
+        h[3]==='已拦截'?'<span class="badge b-red">已拦截</span>'
+        :h[3]==='直连执行'?'<span class="badge b-amber">直连执行 · L3</span>'
+        :`<span class="badge b-green">${h[3]}</span>`
       }</td></tr>`).join('')
     }</tbody></table>`;
     $('resStatus').innerHTML=`<span class="dot"></span>本地 SQLite 保存 · 仅本机可见 · 最近 ${queryHist.length} 条`;
@@ -163,7 +205,7 @@ function renderTree(){
       return `<div class="tbl" onclick="insertTable('${t[0]}')"><svg class="ic" style="width:13px;height:13px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>${t[0]}${g?`<span class="g-tier t3" style="margin-left:4px" title="你的行范围授权：${esc(g.scopeDesc)}">受限</span>`:''}<span class="rows">${t[1]} 行</span><span class="st" onclick="event.stopPropagation();showSchema('${t[0]}')">结构</span></div>`;
     }).join('')}`
   }).join('')+
-  `<div class="hint">库 / 表 / 字段元数据由客户端用只读账号直连 information_schema 获取<br>点击表名：插入查询 · 悬停点「结构」：查看表结构<br><br><b style="color:var(--text-2)">「受限」</b> = 你在该表上有行范围授权，只能看到授权范围内的行（视图代理 / PG RLS，数据库层强制）</div>`;
+  `<div class="hint">库 / 表 / 字段元数据由客户端用只读账号直连 information_schema 获取<br>点击表名：插入查询 · 悬停点「结构」：查看表结构<br><br><b style="color:var(--text-2)">「受限」</b> = 你在该表上有行范围授权，只能看到授权范围内的行（视图代理 / PG RLS，数据库层强制）<br><b style="color:var(--amber)">L3 库</b> = 开发测试库，写操作可直连执行：不过工单、不经服务端，仅记录操作日志</div>`;
 }
 function insertTable(t){
   wbEd.set(`SELECT *\nFROM ${t}\nLIMIT 100;`);

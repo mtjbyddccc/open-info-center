@@ -37,6 +37,7 @@ window.addEventListener('DOMContentLoaded',()=>{
   /* 新建工单编辑器 */
   ntEd=makeEditor({gut:'ntGutter',pre:'ntPre',ta:'ntTa'});
   ntEd.set(DEMOS.update);
+  renderNtAuditors();
 
   /* 授权申请页编辑器 */
   gaEd=makeEditor({gut:'gaGutter',pre:'gaPre',ta:'gaTa'});

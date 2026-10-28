@@ -10,7 +10,7 @@ let curAuditTab='all';
 const AUDIT_TABS={
   all:     {filter:()=>true},
   query:   {filter:l=>l[3]==='QUERY'},
-  change:  {filter:l=>['SUBMIT','APPROVE','REJECT','EXEC','CANCEL','G_REQ','G_OK','G_NO','G_REVOKE','G_HIT','BACKUP','ROLLBACK'].includes(l[3])},
+  change:   {filter:l=>['SUBMIT','APPROVE','REJECT','EXEC','DIRECT','CANCEL','G_REQ','G_OK','G_NO','G_REVOKE','G_HIT','BACKUP','ROLLBACK'].includes(l[3])},
   export:  {filter:l=>l[3]==='EXPORT'},
   db:      {filter:l=>l[7]==='DB'},
   alert:   {filter:l=>l[3]==='VIOLATION'},

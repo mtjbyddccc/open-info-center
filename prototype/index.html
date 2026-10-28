@@ -39,8 +39,11 @@
       <ul>
         <li>SELECT 等只读语句直连目标库，秒级响应</li>
         <li>UPDATE / DELETE / DDL 一律提交工单审核</li>
+        <li>一个库可配多个审核人，提单时选择；多人会签须全部通过</li>
+        <li>审核通过后由<b>提交人</b>点击执行，服务端统一变更</li>
+        <li>L3 开发测试库写操作可直连执行，仅记录操作日志</li>
         <li>权限按「可写集合」分级授予：单行免审 · 行集自动 · 全表二级审批</li>
-        <li>变更仅由服务端执行，高权限账号绝不下发</li>
+        <li>变更仅由服务端执行，高权限账号绝不下发（L3 库除外）</li>
         <li>登录、查询、导出、工单、授权全生命周期集中审计</li>
         <li>企业微信扫码登录 + 审批消息通知</li>
       </ul>
@@ -125,7 +128,7 @@
         <div class="wb-main">
           <div class="wb-topbar">
             <span style="color:var(--text-3);font-size:12px">数据源</span>
-            <select id="wbDs" onchange="curDs=this.value.split(' ')[0];renderTree();updateStmtLit()"><option>prod-order-db · MySQL（生产）</option><option>prod-user-db · MySQL（生产）</option><option>log-db · MySQL</option></select>
+            <select id="wbDs" onchange="curDs=this.value.split(' ')[0];renderTree();updateStmtLit()"><option>prod-order-db · MySQL（生产）</option><option>prod-user-db · MySQL（生产）</option><option>log-db · MySQL</option><option>dev-order-db · MySQL（开发测试 · L3 可直连写）</option></select>
             <span style="color:var(--text-3);font-size:12px">库</span>
             <select><option>order_center</option><option>information_schema</option></select>
             <div class="divider"></div>
@@ -157,6 +160,7 @@
                 <button onclick="loadDemo('single')">示例：L3 单行</button>
                 <button onclick="loadDemo('pseudo')">示例：伪 WHERE</button>
                 <button onclick="loadDemo('danger')">示例：高危 DELETE</button>
+                <button onclick="loadDemo('devwrite')">示例：L3 库直连变更</button>
               </div>
             </div>
           </div>
@@ -176,7 +180,7 @@
       <!-- ============ 工单列表 ============ -->
       <section id="pg-tickets" class="page">
         <div class="page-head">
-          <h2>变更工单</h2><span class="desc">写操作一律工单化，审核通过后由服务端统一执行</span>
+          <h2>变更工单</h2><span class="desc">写操作一律工单化 · 多审核人会签，全部通过后由提交人点击执行</span>
           <div class="spacer"></div>
           <button class="btn btn-primary" onclick="go('newticket')">＋ 新建工单</button>
         </div>
@@ -209,8 +213,11 @@
                 <div class="card-body">
                   <div class="field"><label>标题 <span class="req">*</span></label><input class="input" id="ntTitle" placeholder="一句话说明本次变更目的" value="订单超时状态批量修正"></div>
                   <div style="display:flex;gap:12px">
-                    <div class="field" style="flex:1"><label>目标数据源 / 库 <span class="req">*</span></label><select class="select" id="ntDs"><option>prod-order-db / order_center</option><option>prod-user-db / user_center</option><option>log-db / logs</option></select></div>
-                    <div class="field" style="flex:1"><label>期望执行时间</label><select class="select"><option>审核通过后立即执行</option><option>今日 22:00 低峰执行（P1）</option></select></div>
+                    <div class="field" style="flex:1"><label>目标数据源 / 库 <span class="req">*</span></label><select class="select" id="ntDs" onchange="renderNtAuditors()"><option>prod-order-db / order_center</option><option>prod-user-db / user_center</option><option>log-db / logs</option><option>dev-order-db / dev_order</option></select></div>
+                    <div class="field" style="flex:1"><label>期望执行时间</label><select class="select"><option>审核全部通过后，由我点击执行</option><option>今日 22:00 低峰执行（P1）</option></select></div>
+                  </div>
+                  <div class="field"><label>审核人 <span class="req">*</span>　<span style="color:var(--text-3);font-weight:400">来自该数据源配置的可选审核人 · 可多选：多人 = 会签，须全部通过后才可执行；任一驳回即终态</span></label>
+                    <div id="ntAuditors" style="display:flex;flex-wrap:wrap;gap:8px"></div>
                   </div>
                   <div class="field"><label>变更 SQL <span class="req">*</span>　<span style="color:var(--text-3);font-weight:400">支持多条，以 ; 分隔</span></label>
                     <div class="editor" style="flex:none;height:190px">
@@ -277,7 +284,7 @@
                 <div class="card-title">授权定义</div>
                 <div class="card-body">
                   <div style="display:flex;gap:12px">
-                    <div class="field" style="flex:1"><label>目标数据源 <span class="req">*</span></label><select class="select" id="gaDs" onchange="fillGaTables()"><option>prod-order-db</option><option>prod-user-db</option><option>log-db</option></select></div>
+                    <div class="field" style="flex:1"><label>目标数据源 <span class="req">*</span></label><select class="select" id="gaDs" onchange="fillGaTables()"><option>prod-order-db</option><option>prod-user-db</option><option>log-db</option><option>dev-order-db</option></select></div>
                     <div class="field" style="flex:1"><label>目标表 <span class="req">*</span></label><select class="select" id="gaTable"></select></div>
                     <div class="field" style="flex:1"><label>操作类型 <span class="req">*</span></label><select class="select" id="gaOp"><option>UPDATE</option><option>DELETE</option><option>INSERT</option><option>SELECT</option></select></div>
                   </div>
@@ -369,9 +376,9 @@
           <div class="tab" data-at="recon" onclick="auditTab('recon')">双源对账</div>
         </div>
         <div class="filters">
-          <select><option>全部人员</option><option>张三</option><option>李四</option><option>赵六</option><option>钱七</option></select>
-          <select><option>全部动作</option><option>登录</option><option>查询上报</option><option>提交工单</option><option>审批通过</option><option>申请授权</option><option>授权生效</option><option>导出数据</option><option>越权尝试</option></select>
-          <select><option>全部数据源</option><option>prod-order-db</option><option>prod-user-db</option><option>log-db</option></select>
+          <select><option>全部人员</option><option>张三</option><option>李四</option><option>王五</option><option>周八</option><option>赵六</option><option>钱七</option></select>
+          <select><option>全部动作</option><option>登录</option><option>查询上报</option><option>提交工单</option><option>审批通过</option><option>申请授权</option><option>授权生效</option><option>导出数据</option><option>直连变更</option><option>越权尝试</option></select>
+          <select><option>全部数据源</option><option>prod-order-db</option><option>prod-user-db</option><option>log-db</option><option>dev-order-db</option></select>
           <select id="fSrc"><option value="">全部来源</option><option value="CLIENT">客户端上报</option><option value="DB">DB 侧采集</option><option value="SERVER">服务端记录</option></select>
           <input class="input" style="width:150px" type="date" value="2026-10-22"><span style="color:var(--text-3)">至</span><input class="input" style="width:150px" type="date" value="2026-10-26">
           <input class="input" placeholder="SQL 关键词" style="width:150px">
@@ -458,7 +465,8 @@
   <div class="modal wide">
     <div class="modal-h" style="color:var(--red)">⚠ 已拦截：包含变更语句</div>
     <div class="modal-b">
-      检测到 <b id="blkTotal">0</b> 条语句，其中 <b id="blkWrite" style="color:var(--red)">0</b> 条为<b>变更操作</b>。变更语句不允许在客户端直接执行，请提交工单，审核通过后由服务端统一执行。
+      检测到 <b id="blkTotal">0</b> 条语句，其中 <b id="blkWrite" style="color:var(--red)">0</b> 条为<b>变更操作</b>。当前数据源为生产库（L1/L2），变更语句不允许在客户端直接执行，请提交工单，审核全部通过后由你点击执行。<br>
+      <span style="font-size:12px;color:var(--text-3)">提示：L3 开发测试库（如 dev-order-db）的写操作可直连执行，仅记录操作日志 —— 可在左上角切换数据源体验。</span>
       <div class="block-list" id="blkList"></div>
       <div id="blkScope"></div>
       <div id="blkHit"></div>
@@ -477,9 +485,10 @@
   <div class="modal">
     <div class="modal-h" id="apTitle">审批工单</div>
     <div class="modal-b">
+      <div id="apSign" style="margin-bottom:10px"></div>
       <div class="field" style="margin-bottom:8px"><label>审批意见 <span class="req">*</span>（通过 / 驳回均需填写）</label>
         <textarea class="textarea" id="apOpinion" rows="3" placeholder="填写审批意见，将随企微消息通知提交人"></textarea></div>
-      <div style="color:var(--text-3);font-size:12px">通过后工单进入执行队列（同数据源串行执行）；驳回为终态。</div>
+      <div style="color:var(--text-3);font-size:12px">会签模式：须<b>全部</b>审核人通过；<b>任一驳回即终态</b>。全部通过后工单进入「待执行」，由提交人在客户端点击执行。</div>
     </div>
     <div class="modal-f">
       <button class="btn" onclick="closeModal('mApprove')">取消</button>
@@ -530,6 +539,37 @@
     <div class="modal-f">
       <button class="btn" onclick="closeModal('mExport')">取消</button>
       <button class="btn btn-primary" id="expOk">确认导出</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 弹窗：新增数据源 ============ -->
+<div class="modal-mask" id="mNewDs">
+  <div class="modal wide">
+    <div class="modal-h">＋ 新增数据源</div>
+    <div class="modal-b">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div class="field"><label>名称 <span class="req">*</span></label><input class="input" id="ndName" placeholder="如 dev-user-db"></div>
+        <div class="field"><label>类型</label><select class="select" id="ndType"><option>MySQL</option><option>PostgreSQL</option></select></div>
+        <div class="field"><label>主机：端口 <span class="req">*</span></label><input class="input" id="ndHost" placeholder="10.30.0.22:3306"></div>
+        <div class="field"><label>库名 <span class="req">*</span></label><input class="input" id="ndDb" placeholder="dev_user"></div>
+        <div class="field"><label>分级 <span class="req">*</span></label><select class="select" id="ndTier" onchange="ndTierTip()">
+          <option value="L1">L1 核心生产库（最强管控）</option>
+          <option value="L2">L2 业务库（中等管控）</option>
+          <option value="L3" selected>L3 开发测试库（写可直连 · 仅记录操作日志）</option>
+        </select></div>
+        <div class="field"><label>下发账号（凭证加密，不回显）</label><input class="input" id="ndAccount" placeholder="L1/L2 只读账号 · L3 读写账号"></div>
+        <div class="field" style="grid-column:1/-1"><label>可选审核人 <span class="req">*</span>　<span style="color:var(--text-3);font-weight:400">至少 1 人 · 多人时提交人提单可多选（会签，须全部通过）</span></label>
+          <div id="ndAuditors" style="display:flex;flex-wrap:wrap;gap:8px"></div>
+        </div>
+      </div>
+      <div id="ndTierTip" class="risk-line risk-MID" style="margin-top:4px"><b style="flex:none">分级</b><span id="ndTierTipTxt"></span></div>
+      <div style="color:var(--text-3);font-size:12px;margin-top:8px">账号分离：L1/L2 只读账号登录后下发客户端、变更执行账号仅服务端持有；L3 下发读写账号（写操作直连执行，仅客户端上报操作日志）。保存后数据源清单实时下发，已登录客户端下次刷新生效。</div>
+    </div>
+    <div class="modal-f">
+      <button class="btn" onclick="closeModal('mNewDs')">取消</button>
+      <button class="btn" onclick="toast('连接测试通过 · 延迟 2ms（演示）')">测试连接</button>
+      <button class="btn btn-primary" onclick="saveNewDs()">保存</button>
     </div>
   </div>
 </div>
