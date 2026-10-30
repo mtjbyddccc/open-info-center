@@ -1,0 +1,62 @@
+/* ============================================================
+   workbench.css · SQL 工作台（对象树 / 编辑器 / 结果集）
+============================================================ */
+
+/* ---------- 左侧对象树 ---------- */
+.wb-left{width:225px;flex:none;display:flex;flex-direction:column;background:#fff;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+.wb-left .hd{padding:9px 12px;border-bottom:1px solid var(--border);font-weight:600;font-size:12.5px;display:flex;align-items:center;gap:6px;color:var(--text-2)}
+.tree{flex:1;overflow:auto;padding:6px 4px;font-size:12.5px}
+.tree .grp{padding:4px 8px;color:var(--text-2);display:flex;align-items:center;gap:6px;cursor:default}
+.tree .ds{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:4px;cursor:pointer;color:var(--text);font-weight:600}
+.tree .ds:hover{background:var(--gray-bg)}
+.tree .ds.cur{background:var(--primary-bg);color:var(--primary)}
+.tree .ds.cur svg{color:var(--primary)}
+.tree .ds .cur-mark{margin-left:auto;font-size:10.5px;color:var(--primary);background:#fff;border:1px solid var(--primary);border-radius:3px;padding:0 4px;font-weight:500}
+.tree .tbl{display:flex;align-items:center;gap:6px;padding:4px 8px 4px 26px;border-radius:4px;cursor:pointer;color:var(--text-2)}
+.tree .tbl:hover{background:var(--primary-bg);color:var(--primary)}
+.tree .tbl .rows{margin-left:auto;font-size:11px;color:var(--text-3);font-family:var(--mono)}
+.tree .tbl .st{opacity:0;margin-left:auto;cursor:pointer;color:var(--text-3)}
+.tree .tbl:hover .st{opacity:1}
+.tree .tbl:hover .rows{display:none}
+.tree .hint{padding:10px;color:var(--text-3);font-size:11.5px;line-height:1.7;border-top:1px dashed var(--border);margin-top:6px}
+
+/* ---------- 顶部工具栏 ---------- */
+.wb-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px}
+.wb-topbar{display:flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--border);border-radius:var(--radius);padding:7px 10px;flex:none}
+.wb-topbar select{padding:4px 8px;border:1px solid var(--border-2);border-radius:5px;background:#fff}
+.wb-topbar .divider{width:1px;height:18px;background:var(--border);margin:0 2px}
+.wb-topbar .spacer{flex:1}
+.run-tip{color:var(--text-3);font-size:11.5px;display:flex;align-items:center;gap:4px}
+
+/* ---------- SQL 编辑器（深色） ---------- */
+.editor{flex:1.05;min-height:120px;display:flex;flex-direction:column;background:#21232b;border:1px solid #2c2f38;border-radius:var(--radius);overflow:hidden}
+.ed-tabs{display:flex;background:#1b1d24;border-bottom:1px solid #2c2f38;flex:none}
+.ed-tab{display:flex;align-items:center;gap:8px;padding:6px 12px;font-size:12px;color:#8b93a1;cursor:pointer;border-right:1px solid #2c2f38}
+.ed-tab.on{background:#21232b;color:#e8eaf0}
+.ed-tab.on::before{content:"";width:7px;height:7px;border-radius:2px;background:var(--primary)}
+.ed-tab .x{opacity:.5;font-size:13px}
+.ed-tab .x:hover{opacity:1;color:var(--red)}
+.ed-body{flex:1;display:flex;min-height:0;position:relative}
+.gutter{width:42px;flex:none;background:#1b1d24;color:#565b66;text-align:right;padding:10px 8px 10px 0;font:13px/1.6 var(--mono);overflow:hidden;border-right:1px solid #2c2f38;user-select:none}
+.ed-scroll{flex:1;position:relative;overflow:hidden}
+.ed-scroll pre,.ed-scroll textarea{position:absolute;inset:0;margin:0;padding:10px 12px;font:13px/1.6 var(--mono);white-space:pre;overflow:auto;border:0;background:transparent}
+.ed-scroll pre{pointer-events:none;color:#d4d4d4;overflow:hidden}
+.ed-scroll textarea{color:transparent;caret-color:#7db2ff;resize:none;outline:none;tab-size:2}
+.tok-kw{color:#6cb2ff;font-weight:600}.tok-str{color:#d99a6c}.tok-num{color:#b8d7a0}.tok-cmt{color:#6a737d;font-style:italic}.tok-fn{color:#e0d089}
+.stmt-bar{flex:none;display:flex;align-items:center;gap:8px;background:#1b1d24;border-top:1px solid #2c2f38;padding:4px 12px;font-size:12px;color:#8b93a1}
+.stmt-bar .lit{display:flex;align-items:center;gap:6px}
+.stmt-bar .ok{color:#5ec894}.stmt-bar .bad{color:#ff7b72}
+.stmt-bar .demo-btns{margin-left:auto;display:flex;gap:6px}
+.demo-btns button{background:#2b2f3a;border:1px solid #3a3f4d;color:#aab3c2;font-size:11px;padding:2px 8px;border-radius:4px}
+.demo-btns button:hover{border-color:var(--primary);color:#9fc0ff}
+
+/* ---------- 结果集 ---------- */
+.wb-result{flex:1;min-height:120px;display:flex;flex-direction:column;background:#fff;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+.res-tabs{display:flex;gap:2px;padding:0 8px;border-bottom:1px solid var(--border);flex:none}
+.res-tab{padding:7px 12px;font-size:12.5px;color:var(--text-2);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
+.res-tab.on{color:var(--primary);border-color:var(--primary);font-weight:600}
+.res-body{flex:1;overflow:auto;min-height:0}
+.res-status{flex:none;display:flex;align-items:center;gap:14px;padding:5px 12px;border-top:1px solid var(--border);background:#fafbfc;color:var(--text-3);font-size:12px}
+.res-status .dot{width:7px;height:7px;border-radius:50%;background:var(--green)}
+.msg-log{padding:10px 14px;font:12px/1.9 var(--mono);color:var(--text-2);white-space:pre-wrap}
+.msg-log .t{color:var(--text-3)}

@@ -1,0 +1,72 @@
+/* ============================================================
+   layout.css · 登录页 / 应用框架（顶栏、侧边栏、主区）/ 页面通用
+============================================================ */
+
+/* ---------- 登录页 ---------- */
+#pg-login{position:fixed;inset:0;background:linear-gradient(160deg,#16202e 0%,#1c2c44 60%,#24406b 100%);display:flex;align-items:center;justify-content:center;z-index:100}
+.login-wrap{display:flex;gap:0;background:#fff;border-radius:10px;overflow:hidden;width:720px;box-shadow:0 20px 60px rgba(0,0,0,.35)}
+.login-brand{width:300px;background:#1b2531;color:#fff;padding:36px 30px;display:flex;flex-direction:column}
+.login-brand h1{font-size:20px;margin:14px 0 6px}
+.login-brand .slogan{color:#8fa0b5;font-size:12.5px;line-height:1.8}
+.login-brand ul{margin-top:26px;list-style:none;flex:1}
+.login-brand li{display:flex;gap:8px;align-items:flex-start;color:#c4cedb;font-size:12.5px;margin-bottom:14px;line-height:1.6}
+.login-brand li::before{content:"✓";color:#3fa272;font-weight:700;flex:none}
+.login-brand .ver{color:#5c6b7d;font-size:11px}
+.login-panel{flex:1;padding:36px 40px;display:flex;flex-direction:column;align-items:center}
+.login-panel h2{font-size:16px;margin-bottom:4px}
+.login-panel .tip{color:var(--text-3);font-size:12px;margin-bottom:20px}
+.qr-box{width:190px;height:190px;padding:12px;border:1px solid var(--border);border-radius:8px;position:relative}
+.qr-box canvas{display:block;width:100%;height:100%;image-rendering:pixelated}
+.qr-refresh{position:absolute;inset:12px;background:rgba(255,255,255,.94);display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--text-2)}
+.login-status{margin-top:14px;font-size:12.5px;color:var(--text-2)}
+.login-status .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:5px;animation:pulse 1.6s infinite}
+@keyframes pulse{50%{opacity:.35}}
+.login-actions{margin-top:18px;display:flex;flex-direction:column;gap:8px;width:220px}
+.role-pick{margin-top:16px;width:220px}
+.role-pick select{width:100%;padding:6px 10px;border:1px solid var(--border-2);border-radius:6px}
+
+/* ---------- 应用框架 ---------- */
+#app{display:flex;flex-direction:column;height:100vh}
+.topbar{height:48px;background:#fff;border-bottom:1px solid var(--border);display:flex;align-items:center;padding:0 14px;gap:14px;flex:none;z-index:20}
+.logo{display:flex;align-items:center;gap:9px;font-weight:700;font-size:14.5px}
+.logo .mark{width:26px;height:26px;border-radius:6px;background:var(--primary);color:#fff;display:flex;align-items:center;justify-content:center;font-size:14px}
+.logo small{font-weight:400;color:var(--text-3);font-size:11.5px;margin-left:2px}
+.topbar-right{margin-left:auto;display:flex;align-items:center;gap:14px}
+.srv-status{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);padding:3px 10px;border:1px solid var(--border);border-radius:20px}
+.srv-status i{width:7px;height:7px;border-radius:50%;background:var(--green);animation:pulse 2s infinite}
+.role-switch{padding:4px 8px;border:1px solid var(--border-2);border-radius:6px;background:#fff;font-size:12px;color:var(--text-2)}
+.user-chip{display:flex;align-items:center;gap:8px;cursor:pointer;padding:3px 8px;border-radius:6px}
+.user-chip:hover{background:var(--gray-bg)}
+.avatar{width:28px;height:28px;border-radius:50%;background:linear-gradient(135deg,#4a7bec,#2b5fd9);color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;flex:none}
+.user-chip .info{line-height:1.25}
+.user-chip .info b{font-size:12.5px;display:block}
+.user-chip .info span{font-size:11px;color:var(--text-3)}
+
+.shell{display:flex;flex:1;min-height:0}
+.sidebar{width:190px;background:var(--side-bg);display:flex;flex-direction:column;flex:none}
+.nav{padding:8px 0;flex:1}
+.nav-item{display:flex;align-items:center;gap:10px;padding:0 14px;height:40px;color:var(--side-text);cursor:pointer;border-left:3px solid transparent;font-size:13px;position:relative}
+.nav-item:hover{color:#fff;background:rgba(255,255,255,.05)}
+.nav-item.on{color:#fff;background:var(--side-active);border-left-color:#7ba4ff}
+.nav-item .badge{margin-left:auto}
+.nav-item .badge.b-red{color:#fff;background:var(--red)}
+.side-foot{padding:12px 14px;border-top:1px solid rgba(255,255,255,.08);color:#61708a;font-size:11px;line-height:1.9}
+.side-foot i{display:inline-block;width:6px;height:6px;border-radius:50%;background:#3fa272;margin-right:5px}
+
+/* ---------- 主区 / 页面通用 ---------- */
+.main{flex:1;min-width:0;padding:12px;display:flex;flex-direction:column;overflow:hidden}
+.page{display:none;height:100%;overflow:auto}
+.page.on{display:block}
+#pg-workbench.on{display:flex}
+#pg-detail.on,#pg-newticket.on,#pg-audit.on,#pg-admin.on,#pg-settings.on{display:flex;flex-direction:column}
+#pg-mygrants.on,#pg-grantapply.on,#pg-grantapprovals.on,#pg-grantdetail.on{display:flex;flex-direction:column}
+.page-head{display:flex;align-items:center;gap:10px;margin-bottom:10px;flex:none}
+.page-head h2{font-size:16px}
+.page-head .desc{color:var(--text-3);font-size:12px}
+.page-head .spacer{flex:1}
+.filters{display:flex;gap:8px;align-items:center;background:#fff;border:1px solid var(--border);border-radius:var(--radius);padding:9px 12px;margin-bottom:10px;flex:none;flex-wrap:wrap}
+.filters select,.filters .input{width:auto;padding:5px 8px;border:1px solid var(--border-2);border-radius:5px;background:#fff}
+.filters .input{width:200px}
+.list-card{flex:1;min-height:0;display:flex;flex-direction:column;background:#fff;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+.list-scroll{flex:1;overflow:auto}
+.pager{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;border-top:1px solid var(--border);color:var(--text-3);font-size:12px}

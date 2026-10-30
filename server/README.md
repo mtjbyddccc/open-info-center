@@ -9,7 +9,7 @@
 
 ## 规划目录
 
-```
+```text
 server/
 ├─ cmd/server/main.go        # 入口
 ├─ internal/

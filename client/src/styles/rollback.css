@@ -1,0 +1,31 @@
+/* ============================================================
+   rollback.css · 备份与回滚（备份卡 / 回滚工单标记 / 回滚弹窗）
+   对应需求文档 V1.0 P0.5：FR-4.13 执行前备份 · FR-4.16 一键回滚
+============================================================ */
+
+/* 回滚工单横幅 */
+.rb-banner{display:flex;gap:8px;align-items:flex-start;padding:9px 12px;border:1px solid #f3dcae;background:var(--amber-bg);border-radius:var(--radius);font-size:12.5px;color:#8a5a10;line-height:1.7}
+.rb-banner .ic{flex:none;font-weight:700}
+
+/* 备份卡 */
+.rb-mode{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.rb-mode .desc{color:var(--text-2);font-size:12px;line-height:1.6;flex:1;min-width:180px}
+.rb-kv .k{width:76px}
+.rb-kv .v{color:var(--text)}
+
+/* 回滚 SQL 折叠区 */
+.rb-sql{margin-top:10px;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+.rb-sql summary{cursor:pointer;padding:7px 12px;background:#fafbfc;font-size:12.5px;color:var(--text-2);user-select:none;list-style:none}
+.rb-sql summary::-webkit-details-marker{display:none}
+.rb-sql summary:before{content:"▸ ";color:var(--text-3)}
+.rb-sql[open] summary:before{content:"▾ "}
+.rb-sql summary:hover{color:var(--primary)}
+.rb-sql-item{padding:9px 12px;border-top:1px solid var(--border)}
+.rb-sql-item .hd{display:flex;gap:8px;align-items:center;margin-bottom:5px}
+.rb-sql-item pre{padding:8px 10px;background:#f7f8fa;border:1px solid var(--border);border-radius:4px;font:11.5px/1.7 var(--mono);white-space:pre-wrap;word-break:break-all;color:var(--text)}
+.rb-sql-item .note{margin-top:5px;color:var(--text-3);font-size:11.5px;line-height:1.6}
+.rb-sql-item .note b{color:var(--text-2)}
+
+/* 机制说明块 */
+.rb-steps{margin-top:10px;padding:9px 12px;background:var(--blue-bg);border-radius:5px;font-size:12px;color:#3a5c9e;line-height:1.8}
+.rb-steps b{color:#2b4f8f}

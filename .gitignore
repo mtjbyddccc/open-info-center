@@ -1,0 +1,58 @@
+# ============ 依赖（绝对不进 git） ============
+node_modules/
+**/node_modules/
+.pnpm-store/
+
+# ============ 构建产物 ============
+dist/
+dist-electron/
+release/
+release*/
+rel-*/
+out/
+build/Release/
+*.tsbuildinfo
+
+# ============ 打包中间产物 ============
+client/release/
+client/release*/
+client/dist/
+client/dist-electron/
+
+# ============ 日志 ============
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+logs/
+
+# ============ 编辑器 / 系统 ============
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ============ 环境变量 / 密钥（绝不进 git） ============
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*.p12
+*.pfx
+!**/certs/.gitkeep
+
+# ============ Go 编译产物 ============
+server/bin/
+server/server
+server/server.exe
+
+# ============ 临时脚本 ============
+_shot.js
+_smoke.js
+*-shot.png
+*-smoke.png
