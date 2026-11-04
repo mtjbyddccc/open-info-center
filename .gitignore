@@ -56,3 +56,10 @@ _shot.js
 _smoke.js
 *-shot.png
 *-smoke.png
+
+# ============ 原型截图产物（不入库） ============
+prototype/_shots/
+
+# ============ 文档配图产物（不入库） ============
+# doc/img/ 下的 PNG/SVG 由 Mermaid 源码生成，属可再生产物，不纳入版本库
+doc/img/
