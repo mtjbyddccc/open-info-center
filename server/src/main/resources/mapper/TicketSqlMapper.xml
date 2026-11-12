@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.infocenter.mapper.TicketSqlMapper">
+
+    <!-- 工单语句列清单 -->
+    <sql id="cols">
+        `id`, `ticket_id`, `seq_no`, `sql_text`, `stmt_template`, `stmt_hash`, `statement_type`, `stmt_class`,
+        `target_table`, `read_tables`, `where_clause`, `set_columns`, `is_tautology`, `has_where`,
+        `est_affected_rows`, `est_scan_rows`, `danger_rule_codes`, `judge_detail`, `exec_status`,
+        `affected_rows`, `error_code`, `error_msg`, `executed_at`, `duration_ms`, `created_at`
+    </sql>
+
+    <!-- 联表场景用的列清单（带 ticket_sql 别名前缀） -->
+    <sql id="colsTs">
+        ts.`id`, ts.`ticket_id`, ts.`seq_no`, ts.`sql_text`, ts.`stmt_template`, ts.`stmt_hash`,
+        ts.`statement_type`, ts.`stmt_class`, ts.`target_table`, ts.`read_tables`, ts.`where_clause`,
+        ts.`set_columns`, ts.`is_tautology`, ts.`has_where`, ts.`est_affected_rows`, ts.`est_scan_rows`,
+        ts.`danger_rule_codes`, ts.`judge_detail`, ts.`exec_status`, ts.`affected_rows`, ts.`error_code`,
+        ts.`error_msg`, ts.`executed_at`, ts.`duration_ms`, ts.`created_at`
+    </sql>
+
+    <select id="selectByTicketId" resultType="cn.infocenter.domain.entity.TicketSql">
+        SELECT <include refid="cols"/> FROM `ticket_sql` WHERE `ticket_id` = #{ticketId} ORDER BY `seq_no`
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `ticket_sql`
+          (`ticket_id`, `seq_no`, `sql_text`, `stmt_template`, `stmt_hash`, `statement_type`, `stmt_class`,
+           `target_table`, `read_tables`, `where_clause`, `set_columns`, `is_tautology`, `has_where`,
+           `est_affected_rows`, `est_scan_rows`, `danger_rule_codes`, `judge_detail`, `exec_status`)
+        VALUES
+          (#{ticketId}, COALESCE(#{seqNo}, 1), #{sqlText}, #{stmtTemplate}, #{stmtHash}, #{statementType},
+           #{stmtClass}, #{targetTable}, #{readTables}, #{whereClause}, #{setColumns},
+           COALESCE(#{isTautology}, 0), COALESCE(#{hasWhere}, 0), #{estAffectedRows}, #{estScanRows},
+           #{dangerRuleCodes}, #{judgeDetail}, COALESCE(#{execStatus}, 'PENDING'))
+    </insert>
+
+    <!-- 执行结果回写：同时置 executed_at = NOW(3) -->
+    <update id="updateExecResult">
+        UPDATE `ticket_sql`
+        SET `exec_status` = #{execStatus},
+            `affected_rows` = #{affectedRows},
+            `error_code` = #{errorCode},
+            `error_msg` = #{errorMsg},
+            `duration_ms` = #{durationMs},
+            `executed_at` = NOW(3)
+        WHERE `id` = #{id}
+    </update>
+
+    <!--
+      D14 语句放行名单匹配：
+        ① 个人专属 ticket.created_by = userId
+        ② 限本库   ticket.ds_id = dsId
+        ③ 限本表   ticket_sql.target_table = targetTable
+        ④ 限本模板 ticket_sql.stmt_hash = stmtHash
+        并且工单已通过（APPROVED/SUCCESS）且未被撤销（revoked_at IS NULL）
+      命中即代表该语句可免审直接执行。走 idx_lookup (target_table, stmt_hash) 索引，ref 命中。
+    -->
+    <select id="selectWhitelistHit" resultType="cn.infocenter.domain.entity.TicketSql">
+        SELECT <include refid="colsTs"/>
+        FROM `ticket_sql` ts
+        INNER JOIN `ticket` t ON t.`id` = ts.`ticket_id`
+        WHERE t.`created_by` = #{userId}
+          AND t.`ds_id` = #{dsId}
+          AND t.`status` IN ('APPROVED', 'SUCCESS')
+          AND t.`revoked_at` IS NULL
+          AND ts.`target_table` = #{targetTable}
+          AND ts.`stmt_hash` = #{stmtHash}
+        LIMIT 1
+    </select>
+
+</mapper>

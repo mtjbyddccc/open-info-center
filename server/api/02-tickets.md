@@ -1,0 +1,412 @@
+# 02 · 工单域接口契约
+
+> **版本** V1.0 ｜ **日期** 2026-11-10
+> **覆盖**：判定预检 1 + 工单 10 = **11 个接口**（`GET /tickets?scope=pending` 承载待审列表，不单设接口）。字段名以 `db/migration/V4__ticket_domain.sql` 为准（camelCase 为响应键名）。
+> **状态机**：`DRAFT→PENDING→APPROVED→EXECUTING→SUCCESS/FAILED`，`PENDING→REJECTED/CANCELED`、`APPROVED→CANCELED`、`FAILED→PENDING`。非法流转一律 `40902`。
+
+---
+
+## 目录
+
+- [1. 范围与模型红线](#1-范围与模型红线)
+- [2. 判定预检](#2-判定预检)
+- [3. 提交工单](#3-提交工单)
+  - [3.1 提单前选审核人](#31-提单前选审核人)
+- [4. 工单列表](#4-工单列表)
+- [5. 工单详情](#5-工单详情)
+- [6. 审批](#6-审批)
+- [7. 取消工单](#7-取消工单)
+- [8. 提交人触发执行 / 重新提审 / 撤销放行](#8-提交人触发执行--重新提审--撤销放行)
+- [9. 工单流转时间线](#9-工单流转时间线)
+- [10. FR 对照](#10-fr-对照)
+
+---
+
+## 1. 范围与模型红线
+
+| 红线 | 本域体现 |
+|---|---|
+| **服务端重做解析** | `assess` 与 `submit` 请求体**不收**任何等级 / 可写集合 / 危险项字段；响应中的判定结论全部由服务端独立计算 |
+| **判定结果快照** | 提交时写入 `ticket.stmtClass / minApprovers / requireOwner / dangerSnapshot`，之后规则改动不影响已提工单 |
+| **会签是硬约束** | 放行条件恒为 `approved_count == approver_count`；任一驳回即终态，其余审批人转 `SKIPPED` |
+| **审批 ≠ 执行** | 全部通过只到 `APPROVED`；由提交人点「立即执行」才转 `EXECUTING` |
+| **工单通过 = 进放行名单** | `APPROVED` 且未撤销的工单，其 `ticketSql.stmtHash` 即提交人后续免审依据（D14） |
+| **自审禁止** | 提交时服务端剔除提交人本人；勾选中若混入提交人返回 `42202` |
+| **免审批仍建单** | `minApprovers=0`（L3 普通语句）时提交直接 `APPROVED`，工单照建、审计照写 |
+
+---
+
+## 2. 判定预检
+
+### POST `/api/v1/tickets/assess`
+
+提交前预览判定结论（**不落库、不建工单**）。客户端建单页实时调用，渲染「等级 / 危险项 / 可写集合 / 建议审核人数」面板。
+
+- 权限点：`submit`
+- 幂等：纯计算，无副作用
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|:-:|---|
+| `dsId` | integer | ✔ | 目标数据源 ID（用于取 tier 与授权闸门预检） |
+| `sql` | string | ✔ | SQL 文本，支持多语句（`;` 分隔） |
+
+**响应 `data`（Assessment）**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `stmts` | [StmtAssessItem](#stmtassessitem)[] | 逐条语句判定 |
+| `stmtCount` | integer | 语句条数（R4 阈值 10） |
+| `stmtClass` | string | 整单语句类别（取最严）：`READ_ONLY` / `NORMAL` / `HIGH_RISK` |
+| `minApprovers` | integer | 按矩阵得出的审批人数下限（0=免审批 / 1=单人 / ≥2=会签） |
+| `requireOwner` | boolean | 是否必须含 1 名数据 Owner |
+| `estAffectedRows` | integer\|null | 预估影响行数（EXPLAIN，取所有写语句最大值） |
+| `estScanRows` | integer\|null | 预估扫描行数 |
+| `isFullTable` | boolean | 是否全表变更 |
+| `dangerRuleCodes` | string[] | 命中的规则码（R1~R8） |
+| `whitelistHit` | boolean | **整单是否命中放行名单**（全部语句的 `stmtHash` 都命中 → true） |
+| `writeCount` | integer | 变更语句条数（0 = 全部只读，提交接口会拒绝） |
+
+**StmtAssessItem**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `seqNo` | integer | 工单内序号 |
+| `sqlText` | string | SQL 原文 |
+| `statementType` | string | `SELECT` / `INSERT` / `UPDATE` / `DELETE` / `DDL` / `OTHER` |
+| `stmtClass` | string | 本条语句类别 |
+| `targetTable` | string | 写目标表（SELECT 取主表） |
+| `readTables` | string[] | 涉及的其它表（JOIN） |
+| `hasWhere` | boolean | 是否有 WHERE |
+| `isTautology` | boolean | 谓词是否恒真 |
+| `estAffectedRows` | integer\|null | 本条预估影响行数 |
+| `dangerRuleCodes` | string[] | 本条命中的规则码 |
+| `whitelistHit` | boolean | 本条模板是否已放行 |
+
+**失败语义**
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 422 | 42201 | SQL 为空 / 超 10 条语句 |
+| 422 | 42203 | 命中 BLOCK 类规则（R7 存储过程 / 动态 SQL）——**提示改写，不进工单** |
+| 403 | 40302 | 对该数据源无 `can_submit` 授权 |
+
+**判定链路顺序**（服务端内部，与 [03-审批策略域.md §2](../../doc/db_design/03-审批策略域.md) 一致）：授权闸门 → 解析 → 高危判定 → **放行名单** → 查矩阵。解析失败 / `sp_` / 动态 SQL 一律 fail-safe 判 `HIGH_RISK`。
+
+---
+
+## 3. 提交工单
+
+### POST `/api/v1/tickets`
+
+权限点：`submit`。服务端完整重跑判定链路（不信任客户端预检结果），生成 `DRAFT` → 校验审批人数 → `PENDING`（或免审批直接 `APPROVED`）。
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|:-:|---|
+| `dsId` | integer | ✔ | 目标数据源 |
+| `title` | string(255) | ✔ | 工单标题 |
+| `reason` | string(1024) | ✔ | 变更原因（驳回归因时审批人会对照） |
+| `sql` | string | ✔ | SQL 文本（多语句，变更与只读可混合；提交时只校验**至少 1 条变更语句**） |
+| `auditorUserIds` | integer[] | ✔ | 勾选的审核人（≥ `minApprovers`；含提交人本人 → `42202`） |
+| `expectExecAt` | string\|null | — | 期望执行时间 `yyyy-MM-dd HH:mm:ss`（P1 定时执行预留） |
+
+**服务端动作顺序**
+
+1. 授权闸门：`sys_user_ds_grant` 校验 `can_submit=1` 且数据源 `ENABLED`（不过 → `40302`）
+2. 判定链路（同 [§2](#2-判定预检)）→ 得 `stmtClass / minApprovers / requireOwner / whitelistHit`
+3. 审批人数校验：`auditorUserIds.length ≥ minApprovers`；`requireOwner=1` 时至少 1 名 `OWNER`（不过 → `42202`，msg 指明缺人还是缺 Owner）
+4. 写 `ticket`（判定快照 + `submittedAt=NOW(3)`）+ `ticket_sql`（逐条：`stmtTemplate / stmtHash / targetTable / judgeDetail / dangerRuleCodes`）
+5. 写 `ticket_approver`（每人 `PENDING`，`auditorKind` 从 `ds_auditor` 带出）
+6. `whitelistHit=true` 或 `minApprovers=0` → 状态直接 `APPROVED`（`approvedAt=NOW(3)`）
+7. 写 `audit_change_log(category='TICKET', action='SUBMIT')`；企微通知审核人（`notify_auditors=1` 时）
+
+**响应 `data`（TicketView）**：见 [§5 工单详情](#5-工单详情)。
+
+**失败语义**
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 422 | 42201 | 标题 / 理由 / SQL 为空等参数问题 |
+| 422 | 42202 | 无变更语句 / 审核人数不足 / 缺 Owner / 勾了提交人本人 |
+| 422 | 42203 | 命中 BLOCK 类规则（R7），禁止提交 |
+| 403 | 40302 | 数据源未授权或已停用 |
+| 429 | 42901 | 30 秒内重复提交同一 SQL |
+
+---
+
+### 3.1 提单前选审核人
+
+#### GET `/api/v1/datasources/{dsId}/auditors`
+
+返回该数据源的**候选审核人池**（`ds_auditor` 中 `is_active=1`），供建单页勾选。排除当前登录人（自审禁止）。
+
+权限点：`submit`。
+
+**响应 `data`**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `minApprovers` | integer | 该库 `tier × stmtClass` 对应的下限（按当前登录人预选的语句类别给出；语句未定时返回 `NORMAL` 行的值） |
+| `requireOwner` | boolean | 是否必须含 Owner |
+| `whitelistEnabled` | boolean | 该库 `is_stmt_whitelist_enabled`（false 时前端提示「本库已关停放行，全部语句需审批」） |
+| `auditors` | [AuditorOption](#auditoroption)[] | 候选池 |
+
+**AuditorOption**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `userId` | integer | `sys_user.id` |
+| `name` | string | 姓名 |
+| `deptName` | string\|null | 部门 |
+| `auditorKind` | string | `AUDITOR` / `OWNER` |
+
+> 候选池人数不足 `minApprovers` 时接口**正常返回**（不报错），由前端按 FR 提示「该库审核人不足 N 人，请联系管理员」——不做静默降级（[06 域 §5 结论](../../doc/db_design/06-通用规范与流程.md)）。
+
+---
+
+## 4. 工单列表
+
+### GET `/api/v1/tickets`
+
+**查询参数**
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|:-:|---|
+| `scope` | string | — | `mine`（默认，我提交的）/ `pending`（待我审核）/ `all`（审核人与管理员可见全部） |
+| `status` | string | — | 按 `TicketStatus` 过滤，多值逗号分隔 |
+| `dsId` | integer | — | 按数据源过滤 |
+| `bizType` | string | — | `CHANGE` / `EXPORT` |
+| `page` / `size` | integer | — | 分页，默认 `page=1, size=20` |
+
+**鉴权**：登录即可（不用 `approve` 权限点——提交人要看自己的单）；`scope=all` 需 `approve`，否则 `40301`。
+
+**响应 `data`（PageResult\<TicketListItem\>）**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `records[].ticketNo` | string | `T + yyyyMMdd + 6 位序号` |
+| `records[].bizType` | string | `CHANGE` / `EXPORT` |
+| `records[].title` | string | |
+| `records[].dsName` | string | 快照 |
+| `records[].submitterName` | string | 快照 |
+| `records[].status` | string | `TicketStatus` |
+| `records[].stmtClass` | string | 判定快照 |
+| `records[].approverCount` | integer | 勾选人数 |
+| `records[].approvedCount` | integer | 已通过 |
+| `records[].rejectedCount` | integer | 已驳回 |
+| `records[].myApprovalStatus` | string\|null | 当前登录人在此单上的 `ApproverStatus`（非审批人时省略） |
+| `records[].createdAt` | string | |
+| `total` / `page` / `size` | | 分页元信息 |
+
+---
+
+## 5. 工单详情
+
+### GET `/api/v1/tickets/{ticketNo}`
+
+**鉴权**：提交人、被勾选审批人、`approve` 权限持有者之外 → `40301`。
+
+**响应 `data`（TicketView）**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `ticketNo` | string | |
+| `bizType` | string | |
+| `dsId` / `dsName` / `dbType` | | 快照 |
+| `title` / `reason` | string | |
+| `status` | string | `TicketStatus` |
+| `submitter` | object | `{ userId, name, deptName }` |
+| `stmtClass` | string | 判定快照 |
+| `minApprovers` / `requireOwner` | | 判定快照 |
+| `estAffectedRows` / `estScanRows` / `isFullTable` | | 判定快照 |
+| `dangerSnapshot` | object | 判定明细快照（服务端判定内核输出原样） |
+| `exportPayload` | object\|null | 仅 `bizType='EXPORT'`：`{ tableName, columns[], rowCount, filter }` |
+| `expectExecAt` | string\|null | |
+| `submittedAt` / `approvedAt` / `executedAt` | string\|null | |
+| `execBatchNo` | integer | 重试递增批次 |
+| `revokedAt` / `revokedBy` | string\|integer\|null | 放行撤销标记（非空 = 放行已失效） |
+| `errorMsg` | string\|null | 执行失败原因 / DDL 断点 |
+| `approvers` | [ApproverItem](#approveritem)[] | 会签进度 |
+| `sqls` | [TicketSqlItem](#ticketsqlitem)[] | 语句明细 + 执行结果 |
+| `createdAt` / `updatedAt` | string | |
+
+**ApproverItem**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `userId` / `name` / `deptName` | | 快照 |
+| `auditorKind` | string | `AUDITOR` / `OWNER` |
+| `seqNo` | integer | 勾选顺序 |
+| `status` | string | `ApproverStatus` |
+| `opinion` | string\|null | 审批意见（驳回必填） |
+| `rejectReasonCode` | string\|null | `SCOPE_TOO_LARGE` / `REASON_INSUFFICIENT` / `TIMING_UNSUITABLE` / `USE_SCRIPT` / `OTHER` |
+| `actedAt` | string\|null | |
+
+**TicketSqlItem**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `seqNo` | integer | 执行顺序 |
+| `sqlText` | string | SQL 全文 |
+| `stmtTemplate` | string | 归一化模板（字面量→`?`，表名列名保留小写） |
+| `statementType` / `stmtClass` | string | 判定快照 |
+| `targetTable` | string | 与授权表名对齐 |
+| `hasWhere` / `isTautology` | boolean | |
+| `estAffectedRows` / `estScanRows` | integer\|null | |
+| `dangerRuleCodes` | string[] | 如 `["R1","R3"]` |
+| `execStatus` | string | `ExecStatus` |
+| `affectedRows` | integer\|null | 实际影响行数 |
+| `errorCode` / `errorMsg` | string\|null | |
+| `executedAt` | string\|null | |
+| `durationMs` | integer\|null | |
+
+---
+
+## 6. 审批
+
+### POST `/api/v1/tickets/{ticketNo}/approve`
+
+权限点：`approve`。会签动作：通过或驳回。**驳回即终态**（工单转 `REJECTED`，其余 `PENDING` 审批人全部转 `SKIPPED`）。
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|:-:|---|
+| `decision` | string | ✔ | `APPROVED` / `REJECTED` |
+| `opinion` | string(1024) | △ | 驳回时**必填**（FR-4.10） |
+| `rejectReasonCode` | string | △ | 驳回时必填，取值见 ApproverItem |
+
+**服务端动作**
+
+1. 校验当前登录人是该单 `ticket_approver` 之一且 `status='PENDING'`（否 → `40301` / `40902`）
+2. 行级守卫更新 `ticket_approver`（`opinion / rejectReasonCode / actedAt=NOW(3)`）
+3. 计数回写 `ticket.approvedCount / rejectedCount`
+4. `decision=REJECTED`：工单 `PENDING→REJECTED` + 其余审批人 `SKIPPED`
+5. `decision=APPROVED` 且 `approvedCount == approverCount`：工单 `PENDING→APPROVED`（此时该单全部 `ticketSql` 自动进入提交人的放行名单，D14）
+6. 写 `audit_change_log(category='TICKET', action='APPROVE'/'REJECT'/'SKIP')`；企微通知剩余审核人与提交人
+
+**响应 `data`**：最新 `TicketView`。
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 403 | 40301 | 不是本单审批人 |
+| 409 | 40902 | 工单不在 `PENDING` / 本人已审过 / 会签已终止 |
+| 422 | 42201 | 驳回未填意见或归因 |
+
+---
+
+## 7. 取消工单
+
+### POST `/api/v1/tickets/{ticketNo}/cancel`
+
+权限点：`submit`。仅提交人本人，且工单处于 `PENDING` 或 `APPROVED`。
+
+**请求体**：无（空对象亦可）。
+
+**服务端动作**：状态守卫流转 → 写 `audit_change_log(action='CANCEL')` → 企微通知审核人。
+取消 `APPROVED` 的工单**不回收已产生的放行资格以外的任何东西**——该单若已 `APPROVED`，其放行条目随 `status` 离开名单（放行只认 `APPROVED`/`SUCCESS`）。
+
+**响应 `data`**：最新 `TicketView`。
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 403 | 40301 | 非提交人 |
+| 409 | 40902 | 状态为 `EXECUTING` 及之后（`SUCCESS/FAILED/REJECTED/CANCELED` 均不可取消） |
+
+---
+
+## 8. 提交人触发执行 / 重新提审 / 撤销放行
+
+### 8.1 执行
+
+#### POST `/api/v1/tickets/{ticketNo}/execute`
+
+权限点：`submit`。**仅提交人本人**，且工单处于 `APPROVED`。
+
+**服务端动作**（Executor）
+
+1. 状态守卫 `APPROVED→EXECUTING`，`execBatchNo++`
+2. 同数据源 FIFO 串行（`idx_ds_status` 取队列，锁该 ds 执行槽）；已有工单在执行 → 本单排队，接口同步返回 `EXECUTING` 态即可（排队进度走轮询，见下）
+3. 纯 DML → 单事务，任一失败整体回滚、其余 `SKIPPED`；含 DDL → 逐条执行、失败即停、后续 `SKIPPED`、断点记 `ticket.errorMsg`
+4. 逐条回写 `ticket_sql.exec_status / affected_rows / error_code / error_msg / executed_at / duration_ms`
+5. 终态：全部成功 → `SUCCESS`；有失败 → `FAILED`
+6. 写 `audit_change_log(action='EXECUTE'/'EXEC_SUCCESS'/'EXEC_FAIL')`；企微通知提交人与审核人
+
+**响应 `data`**：最新 `TicketView`。工单**不会在本次 HTTP 响应里等待执行完成**——若同步执行很快（毫秒级 DML）则直接返回终态，否则返回 `EXECUTING`，客户端轮询 `GET /tickets/{ticketNo}`。
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 403 | 40301 | 非提交人 |
+| 409 | 40902 | 不在 `APPROVED` 态 |
+
+### 8.2 重新提审
+
+#### POST `/api/v1/tickets/{ticketNo}/resubmit`
+
+权限点：`submit`。仅提交人，且工单处于 `FAILED`。
+
+**服务端动作**：`FAILED→PENDING`，`approvedCount/rejectedCount` 清零，全部 `ticket_approver` 重置 `PENDING`；`ticket_sql` 的 `exec_*` 清空；写 `audit_change_log(action='RESUBMIT')`。**`execBatchNo` 保留累计值。**
+
+**响应 `data`**：最新 `TicketView`。
+
+### 8.3 撤销语句放行
+
+#### POST `/api/v1/tickets/{ticketNo}/revoke-whitelist`
+
+权限点：`cfg`（管理员专属，[01 域 §2](../../doc/db_design/01-用户与权限域.md) 权限枚举「撤销语句放行」）。
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|:-:|---|
+| `reason` | string(255) | — | 撤销原因（写审计 `detail`） |
+
+**服务端动作**：`UPDATE ticket SET revoked_at=NOW(3), revoked_by=? WHERE id=? AND revoked_at IS NULL`；**不改变 status**；写 `audit_change_log(category='TICKET', action='REVOKE')`。已撤销过则幂等成功。
+
+**响应 `data`**：最新 `TicketView`（重点字段 `revokedAt / revokedBy`）。
+
+> **语义**：撤销后，该提交人再提交同模板语句时放行名单查不到 → 重新走审批。已 `SUCCESS` 的工单同样可撤（防止「批过一次长期能跑」失控），撤销的是**放行资格**而非工单本身。
+
+---
+
+## 9. 工单流转时间线
+
+### GET `/api/v1/tickets/{ticketNo}/flow`
+
+工单详情页时间线。数据源为 `audit_change_log`（`category='TICKET'`），按 `seq_no` 排序——**无需 JOIN**（原 `ticket_flow` 已并入审计表，D15）。
+
+**鉴权**：同 [§5 详情](#5-工单详情)。
+
+**响应 `data`（FlowItem[]）**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `seqNo` | integer | 工单内流水号 |
+| `eventTime` | string | `yyyy-MM-dd HH:mm:ss` |
+| `action` | string | `SUBMIT` / `RESUBMIT` / `APPROVE` / `REJECT` / `SKIP` / `CANCEL` / `EXECUTE` / `EXEC_SUCCESS` / `EXEC_FAIL` / `REVOKE` |
+| `operatorName` | string\|null | 系统动作时为 `null`（`operatorRole='SYSTEM'`） |
+| `operatorRole` | string | `USER` / `AUDITOR` / `ADMIN` / `SYSTEM` |
+| `fromValue` / `toValue` | string\|null | 状态迁移（如 `PENDING` → `APPROVED`；`REVOKE` 恒为 `APPROVED→APPROVED`） |
+| `detail` | string\|null | 审批意见 / 驳回原因 / 撤销理由 |
+| `extra` | object\|null | 扩展明细 |
+
+---
+
+## 10. FR 对照
+
+| 接口 | 需求编号 |
+|---|---|
+| `POST /tickets/assess` | FR-4.2（预检展示：语句类型 / 可写集合估计 / 危险项 / 预估等级） |
+| `POST /tickets` | FR-4.1（工单内容）、FR-4.3（高危二次确认，前端）、FR-4.17（选审核人） |
+| `GET /datasources/{dsId}/auditors` | FR-6.3（候选池 ≥1 人）、FR-4.17 |
+| `GET /tickets` | FR-4.1 列表、会签进度角标 |
+| `GET /tickets/{ticketNo}` | FR-4.2（判定快照展示）、FR-4.17（会签进度）、执行结果逐条影响行数 |
+| `POST /tickets/{ticketNo}/approve` | FR-4.9（分级审批下限）、FR-4.10（意见必填）、FR-4.17（会签全通过/任一驳回终态）、FR-4.8（驳回归因） |
+| `POST /tickets/{ticketNo}/cancel` | FR-4.18（执行前取消） |
+| `POST /tickets/{ticketNo}/execute` | FR-4.12（提交人点击执行）、FR-4.14（同库串行）、FR-4.15（失败记断点） |
+| `POST /tickets/{ticketNo}/resubmit` | FR-4.15（修正后重新提审，会签重置） |
+| `POST /tickets/{ticketNo}/revoke-whitelist` | D14 撤销放行（[db_design README §4.2 第 1 条](../../doc/db_design/README.md)） |
+| `GET /tickets/{ticketNo}/flow` | FR-5.1（工单全生命周期留痕）、D15（流转日志并入审计表） |

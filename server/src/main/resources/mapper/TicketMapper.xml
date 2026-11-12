@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.infocenter.mapper.TicketMapper">
+
+    <!-- 工单主表列清单 -->
+    <sql id="cols">
+        `id`, `ticket_no`, `biz_type`, `ds_id`, `ds_name_snapshot`, `db_type_snapshot`, `title`, `reason`,
+        `status`, `stmt_class`, `min_approvers`, `require_owner`, `est_affected_rows`, `est_scan_rows`,
+        `is_full_table`, `danger_snapshot`, `approver_count`, `approved_count`, `rejected_count`,
+        `export_payload`, `expect_exec_at`, `submitted_at`, `approved_at`, `executed_at`, `exec_batch_no`,
+        `revoked_at`, `revoked_by`, `error_msg`, `created_by`, `created_at`, `updated_at`
+    </sql>
+
+    <!-- 联表场景用的列清单（带 ticket 别名前缀，避免与 ticket_approver 的 id 歧义） -->
+    <sql id="colsT">
+        t.`id`, t.`ticket_no`, t.`biz_type`, t.`ds_id`, t.`ds_name_snapshot`, t.`db_type_snapshot`,
+        t.`title`, t.`reason`, t.`status`, t.`stmt_class`, t.`min_approvers`, t.`require_owner`,
+        t.`est_affected_rows`, t.`est_scan_rows`, t.`is_full_table`, t.`danger_snapshot`,
+        t.`approver_count`, t.`approved_count`, t.`rejected_count`, t.`export_payload`,
+        t.`expect_exec_at`, t.`submitted_at`, t.`approved_at`, t.`executed_at`, t.`exec_batch_no`,
+        t.`revoked_at`, t.`revoked_by`, t.`error_msg`, t.`created_by`, t.`created_at`, t.`updated_at`
+    </sql>
+
+    <select id="selectById" resultType="cn.infocenter.domain.entity.Ticket">
+        SELECT <include refid="cols"/> FROM `ticket` WHERE `id` = #{id}
+    </select>
+
+    <select id="selectByNo" resultType="cn.infocenter.domain.entity.Ticket">
+        SELECT <include refid="cols"/> FROM `ticket` WHERE `ticket_no` = #{ticketNo}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `ticket`
+          (`ticket_no`, `biz_type`, `ds_id`, `ds_name_snapshot`, `db_type_snapshot`, `title`, `reason`,
+           `status`, `stmt_class`, `min_approvers`, `require_owner`, `est_affected_rows`, `est_scan_rows`,
+           `is_full_table`, `danger_snapshot`, `approver_count`, `approved_count`, `rejected_count`,
+           `export_payload`, `expect_exec_at`, `created_by`)
+        VALUES
+          (#{ticketNo}, COALESCE(#{bizType}, 'CHANGE'), #{dsId}, #{dsNameSnapshot}, #{dbTypeSnapshot},
+           #{title}, #{reason}, COALESCE(#{status}, 'DRAFT'), #{stmtClass}, COALESCE(#{minApprovers}, 1),
+           COALESCE(#{requireOwner}, 0), #{estAffectedRows}, #{estScanRows}, COALESCE(#{isFullTable}, 0),
+           #{dangerSnapshot}, COALESCE(#{approverCount}, 0), COALESCE(#{approvedCount}, 0),
+           COALESCE(#{rejectedCount}, 0), #{exportPayload}, #{expectExecAt}, #{createdBy})
+    </insert>
+
+    <!-- 状态流转守卫：当前状态必须等于 fromStatus，返回 0 即非法流转 -->
+    <update id="updateStatus">
+        UPDATE `ticket`
+        SET `status` = #{toStatus}
+        WHERE `id` = #{id} AND `status` = #{fromStatus}
+    </update>
+
+    <update id="updateApprovalCounters">
+        UPDATE `ticket`
+        SET `approver_count` = #{approverCount},
+            `approved_count` = #{approvedCount},
+            `rejected_count` = #{rejectedCount}
+        WHERE `id` = #{id}
+    </update>
+
+    <!-- 撤销放行：已撤销过的工单不重复覆盖 -->
+    <update id="markRevoked">
+        UPDATE `ticket`
+        SET `revoked_at` = NOW(3), `revoked_by` = #{revokedBy}
+        WHERE `id` = #{id} AND `revoked_at` IS NULL
+    </update>
+
+    <select id="selectByDsIdAndCreator" resultType="cn.infocenter.domain.entity.Ticket">
+        SELECT <include refid="cols"/> FROM `ticket`
+        <where>
+            `ds_id` = #{dsId}
+            AND `created_by` = #{createdBy}
+            <if test="status != null">AND `status` = #{status}</if>
+        </where>
+        ORDER BY `created_at` DESC, `id` DESC
+        LIMIT #{offset}, #{size}
+    </select>
+
+    <select id="countByDsIdAndCreator" resultType="long">
+        SELECT COUNT(*) FROM `ticket`
+        <where>
+            `ds_id` = #{dsId}
+            AND `created_by` = #{createdBy}
+            <if test="status != null">AND `status` = #{status}</if>
+        </where>
+    </select>
+
+    <!-- 待我审核：工单待审 + 本人在该工单下仍为待审批 -->
+    <select id="selectPendingForAuditor" resultType="cn.infocenter.domain.entity.Ticket">
+        SELECT <include refid="colsT"/>
+        FROM `ticket` t
+        INNER JOIN `ticket_approver` ta ON ta.`ticket_id` = t.`id`
+        <where>
+            ta.`user_id` = #{userId}
+            AND ta.`status` = 'PENDING'
+            AND t.`status` = 'PENDING'
+        </where>
+        ORDER BY t.`submitted_at` ASC, t.`id` ASC
+        LIMIT #{offset}, #{size}
+    </select>
+
+    <select id="countPendingForAuditor" resultType="long">
+        SELECT COUNT(*)
+        FROM `ticket` t
+        INNER JOIN `ticket_approver` ta ON ta.`ticket_id` = t.`id`
+        WHERE ta.`user_id` = #{userId}
+          AND ta.`status` = 'PENDING'
+          AND t.`status` = 'PENDING'
+    </select>
+
+</mapper>

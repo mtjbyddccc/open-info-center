@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.infocenter.mapper.AuditChangeLogMapper">
+
+    <!--
+      append-only：本文件只提供 INSERT 与 SELECT，绝不提供 UPDATE / DELETE。
+      本表仅服务端写入，兼工单流转日志职责。
+    -->
+    <sql id="cols">
+        id, event_time, category, action, biz_type, biz_id, biz_no, seq_no,
+        user_id, user_name, dept_name, operator_role, ds_id, ds_name,
+        from_value, to_value, detail, extra, ip, client_version, source, created_at
+    </sql>
+
+    <sql id="filter">
+        <where>
+            <if test="category != null">AND `category` = #{category}</if>
+            <if test="action != null">AND `action` = #{action}</if>
+            <if test="bizType != null">AND `biz_type` = #{bizType}</if>
+            <if test="bizId != null">AND `biz_id` = #{bizId}</if>
+            <if test="userId != null">AND `user_id` = #{userId}</if>
+            <if test="dsId != null">AND `ds_id` = #{dsId}</if>
+            <if test="from != null">AND `event_time` &gt;= #{from}</if>
+            <if test="to != null">AND `event_time` &lt;= #{to}</if>
+        </where>
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `audit_change_log`
+          (`event_time`, `category`, `action`, `biz_type`, `biz_id`, `biz_no`, `seq_no`,
+           `user_id`, `user_name`, `dept_name`, `operator_role`, `ds_id`, `ds_name`,
+           `from_value`, `to_value`, `detail`, `extra`, `ip`, `client_version`, `source`)
+        VALUES
+          (#{eventTime}, #{category}, #{action}, #{bizType}, #{bizId}, #{bizNo}, COALESCE(#{seqNo}, 1),
+           #{userId}, #{userName}, #{deptName}, #{operatorRole}, #{dsId}, #{dsName},
+           #{fromValue}, #{toValue}, #{detail}, #{extra}, #{ip}, #{clientVersion},
+           COALESCE(#{source}, 'SERVER'))
+    </insert>
+
+    <select id="listByConditions" resultType="cn.infocenter.domain.entity.AuditChangeLog">
+        SELECT <include refid="cols"/>
+        FROM `audit_change_log`
+        <include refid="filter"/>
+        ORDER BY `event_time` DESC, `id` DESC
+        LIMIT #{offset}, #{size}
+    </select>
+
+    <select id="countByConditions" resultType="long">
+        SELECT COUNT(*)
+        FROM `audit_change_log`
+        <include refid="filter"/>
+    </select>
+
+    <select id="listByBiz" resultType="cn.infocenter.domain.entity.AuditChangeLog">
+        SELECT <include refid="cols"/>
+        FROM `audit_change_log`
+        WHERE `biz_type` = #{bizType} AND `biz_id` = #{bizId}
+        ORDER BY `seq_no` ASC, `event_time` ASC, `id` ASC
+    </select>
+
+</mapper>

@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.infocenter.mapper.AuditQueryLogMapper">
+
+    <!--
+      append-only：本文件只提供 INSERT 与 SELECT。
+      唯一的 DELETE 是 purgeExpired，属于归档清理任务（先转存冷存储再删），保留删除痕迹。
+    -->
+    <sql id="cols">
+        id, event_time, user_id, user_name, dept_name, ds_id, ds_name, db_type,
+        table_name, sql_text, duration_ms, row_count, scan_rows, is_slow, is_timeout,
+        error_msg, source, client_version, ip, expire_at, created_at
+    </sql>
+
+    <sql id="filter">
+        <where>
+            <if test="userId != null">AND `user_id` = #{userId}</if>
+            <if test="dsId != null">AND `ds_id` = #{dsId}</if>
+            <if test="tableName != null">AND `table_name` = #{tableName}</if>
+            <if test="source != null">AND `source` = #{source}</if>
+            <if test="isSlow != null">AND `is_slow` = #{isSlow}</if>
+            <if test="from != null">AND `event_time` &gt;= #{from}</if>
+            <if test="to != null">AND `event_time` &lt;= #{to}</if>
+        </where>
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `audit_query_log`
+          (`event_time`, `user_id`, `user_name`, `dept_name`, `ds_id`, `ds_name`, `db_type`,
+           `table_name`, `sql_text`, `duration_ms`, `row_count`, `scan_rows`, `is_slow`, `is_timeout`,
+           `error_msg`, `source`, `client_version`, `ip`, `expire_at`)
+        VALUES
+          (#{eventTime}, #{userId}, #{userName}, #{deptName}, #{dsId}, #{dsName}, #{dbType},
+           #{tableName}, #{sqlText}, #{durationMs}, #{rowCount}, #{scanRows},
+           COALESCE(#{isSlow}, 0), COALESCE(#{isTimeout}, 0),
+           #{errorMsg}, COALESCE(#{source}, 'CLIENT'), #{clientVersion}, #{ip}, #{expireAt})
+    </insert>
+
+    <select id="listByConditions" resultType="cn.infocenter.domain.entity.AuditQueryLog">
+        SELECT <include refid="cols"/>
+        FROM `audit_query_log`
+        <include refid="filter"/>
+        ORDER BY `event_time` DESC, `id` DESC
+        LIMIT #{offset}, #{size}
+    </select>
+
+    <select id="countByConditions" resultType="long">
+        SELECT COUNT(*)
+        FROM `audit_query_log`
+        <include refid="filter"/>
+    </select>
+
+    <select id="listExpired" resultType="cn.infocenter.domain.entity.AuditQueryLog">
+        SELECT <include refid="cols"/>
+        FROM `audit_query_log`
+        WHERE `expire_at` &lt; #{before}
+        ORDER BY `expire_at` ASC, `id` ASC
+    </select>
+
+    <delete id="purgeExpired">
+        DELETE FROM `audit_query_log` WHERE `expire_at` &lt; #{before}
+    </delete>
+
+</mapper>

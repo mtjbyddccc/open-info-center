@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.infocenter.mapper.TicketApproverMapper">
+
+    <!-- 审批人列清单 -->
+    <sql id="cols">
+        `id`, `ticket_id`, `user_id`, `user_name_snapshot`, `dept_name_snapshot`, `auditor_kind`,
+        `seq_no`, `status`, `opinion`, `reject_reason_code`, `acted_at`, `notified_at`, `created_at`
+    </sql>
+
+    <select id="selectByTicketId" resultType="cn.infocenter.domain.entity.TicketApprover">
+        SELECT <include refid="cols"/> FROM `ticket_approver` WHERE `ticket_id` = #{ticketId} ORDER BY `seq_no`
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `ticket_approver`
+          (`ticket_id`, `user_id`, `user_name_snapshot`, `dept_name_snapshot`, `auditor_kind`, `seq_no`, `status`)
+        VALUES
+          (#{ticketId}, #{userId}, #{userNameSnapshot}, #{deptNameSnapshot},
+           COALESCE(#{auditorKind}, 'AUDITOR'), COALESCE(#{seqNo}, 1), COALESCE(#{status}, 'PENDING'))
+    </insert>
+
+    <!-- 审批意见回写：同时置 acted_at = NOW(3) -->
+    <update id="updateOpinion">
+        UPDATE `ticket_approver`
+        SET `status` = #{status},
+            `opinion` = #{opinion},
+            `reject_reason_code` = #{rejectReasonCode},
+            `acted_at` = NOW(3)
+        WHERE `id` = #{id}
+    </update>
+
+    <select id="countApproved" resultType="int">
+        SELECT COUNT(*) FROM `ticket_approver`
+        WHERE `ticket_id` = #{ticketId} AND `status` = 'APPROVED'
+    </select>
+
+    <select id="countRejected" resultType="int">
+        SELECT COUNT(*) FROM `ticket_approver`
+        WHERE `ticket_id` = #{ticketId} AND `status` = 'REJECTED'
+    </select>
+
+    <select id="countPending" resultType="int">
+        SELECT COUNT(*) FROM `ticket_approver`
+        WHERE `ticket_id` = #{ticketId} AND `status` = 'PENDING'
+    </select>
+
+    <!-- 会签终止：其余待审批人统一置 SKIPPED，不可再操作 -->
+    <update id="skipRemaining">
+        UPDATE `ticket_approver`
+        SET `status` = 'SKIPPED', `acted_at` = NOW(3)
+        WHERE `ticket_id` = #{ticketId} AND `status` = 'PENDING'
+    </update>
+
+</mapper>

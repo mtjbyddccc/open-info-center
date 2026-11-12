@@ -1,0 +1,1486 @@
+# =====================================================================
+# InfoCenter · Phase 2 接口契约（静态 OpenAPI）
+#   来源：server/api/02-tickets.md / 03-query-export.md / 04-audit.md / 05-admin.md
+#   用途：由 OpenApiConfig 在启动时合并进 /v3/api-docs，使 Swagger UI 与
+#         接口血缘工具在 Phase 2 实现前就能看到全部 36 个接口契约。
+#   维护约定：Phase 2 各接口实现后，以代码注解（@Operation 等）为准，
+#             本文件的对应条目应删除，避免双份漂移。
+# =====================================================================
+openapi: 3.0.3
+info:
+  title: InfoCenter Phase 2 契约（合并用，最终文档元信息以 OpenApiConfig 为准）
+  version: 1.0.0
+tags:
+  - name: 判定预检
+    description: 提交前预览判定等级（不落库）
+  - name: 工单
+    description: 工单域：提交 / 审批 / 执行 / 取消 / 放行撤销 / 时间线
+  - name: 查询执行
+    description: 工作台查询（服务端代执行）与查询审计
+  - name: 导出管控
+    description: 导出前检查 / 导出事件上报 / 导出审批工单
+  - name: 审计
+    description: 三张审计表检索 + 查询日志批量补报（append-only）
+  - name: 管理台
+    description: ADMIN 专属：用户/角色/数据源/授权/审核人/策略矩阵
+
+paths:
+
+  # ---------------- 判定预检 ----------------
+  /api/v1/tickets/assess:
+    post:
+      tags: [判定预检]
+      operationId: assessTicket
+      summary: 判定预检（不落库、不建工单）
+      description: |
+        权限点 `submit`。服务端重做解析：请求体不收任何等级/可写集合字段，响应结论全部服务端计算。
+        失败：42201 SQL为空/超10条；42203 BLOCK类规则；40302 无 can_submit 授权。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dsId, sql]
+              properties:
+                dsId: {type: integer, description: 目标数据源 ID}
+                sql: {type: string, description: SQL 文本，支持多语句（; 分隔）}
+      responses:
+        '200':
+          description: 判定结论（Assessment）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/Assessment'}
+        '422': {$ref: '#/components/responses/BizError'}
+
+  # ---------------- 工单 ----------------
+  /api/v1/tickets:
+    post:
+      tags: [工单]
+      operationId: submitTicket
+      summary: 提交工单
+      description: |
+        权限点 `submit`。服务端完整重跑判定链路，写 `ticket` + `ticket_sql` + `ticket_approver`，
+        审计 `TICKET/SUBMIT`。whitelistHit=true 或 minApprovers=0 时直接 APPROVED。
+        失败：42201/42202/42203、40302、42901（30秒防重）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dsId, title, reason, sql, auditorUserIds]
+              properties:
+                dsId: {type: integer}
+                title: {type: string, maxLength: 255}
+                reason: {type: string, maxLength: 1024, description: 变更原因}
+                sql: {type: string, description: 多语句文本（至少 1 条变更语句）}
+                auditorUserIds:
+                  type: array
+                  items: {type: integer}
+                  description: 审核人（≥ minApprovers；含本人 → 42202）
+                expectExecAt: {type: string, nullable: true, example: '2026-11-12 10:00:00'}
+      responses:
+        '200':
+          description: 工单详情（TicketView）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/TicketView'}
+        '422': {$ref: '#/components/responses/BizError'}
+    get:
+      tags: [工单]
+      operationId: listTickets
+      summary: 工单列表
+      description: 登录即可；scope=all 需 `approve` 权限点。表：`ticket`。
+      parameters:
+        - {name: scope, in: query, schema: {type: string, enum: [mine, pending, all], default: mine}}
+        - {name: status, in: query, schema: {type: string}, description: TicketStatus 多值逗号分隔}
+        - {name: dsId, in: query, schema: {type: integer}}
+        - {name: bizType, in: query, schema: {type: string, enum: [CHANGE, EXPORT]}}
+        - {name: page, in: query, schema: {type: integer, default: 1}}
+        - {name: size, in: query, schema: {type: integer, default: 20}}
+      responses:
+        '200':
+          description: PageResult<TicketListItem>
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/TicketListPage'}
+
+  /api/v1/tickets/{ticketNo}:
+    get:
+      tags: [工单]
+      operationId: getTicket
+      summary: 工单详情
+      description: 提交人 / 被勾选审批人 / approve 权限持有者可看，否则 40301。表：`ticket` + `ticket_sql` + `ticket_approver`。
+      parameters:
+        - {name: ticketNo, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: TicketView
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/TicketView'}
+        '403': {$ref: '#/components/responses/BizError'}
+
+  /api/v1/tickets/{ticketNo}/approve:
+    post:
+      tags: [工单]
+      operationId: approveTicket
+      summary: 审批（会签动作：通过/驳回）
+      description: |
+        权限点 `approve`。驳回即终态（工单 REJECTED，其余审批人 SKIPPED）；全部通过 → APPROVED（语句进放行名单）。
+        写 `ticket_approver` 行级守卫更新 + `ticket` 计数回写 + 审计。
+      parameters:
+        - {name: ticketNo, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: {type: string, enum: [APPROVED, REJECTED]}
+                opinion: {type: string, maxLength: 1024, description: 驳回时必填}
+                rejectReasonCode: {type: string, enum: [SCOPE_TOO_LARGE, REASON_INSUFFICIENT, TIMING_UNSUITABLE, USE_SCRIPT, OTHER], description: 驳回时必填}
+      responses:
+        '200':
+          description: 最新 TicketView
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/TicketView'}
+        '409': {$ref: '#/components/responses/BizError'}
+
+  /api/v1/tickets/{ticketNo}/cancel:
+    post:
+      tags: [工单]
+      operationId: cancelTicket
+      summary: 取消工单（提交人本人，PENDING/APPROVED 态）
+      parameters:
+        - {name: ticketNo, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: 最新 TicketView
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/TicketView'}
+        '409': {$ref: '#/components/responses/BizError'}
+
+  /api/v1/tickets/{ticketNo}/execute:
+    post:
+      tags: [工单]
+      operationId: executeTicket
+      summary: 提交人触发执行（APPROVED 态）
+      description: |
+        状态守卫 APPROVED→EXECUTING；同库 FIFO 串行；纯 DML 单事务回滚，含 DDL 逐条失败即停。
+        逐条回写 `ticket_sql.exec_*`；工单不在 HTTP 响应里等执行完成，EXECUTING 时轮询详情。
+      parameters:
+        - {name: ticketNo, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: 最新 TicketView
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/TicketView'}
+        '409': {$ref: '#/components/responses/BizError'}
+
+  /api/v1/tickets/{ticketNo}/resubmit:
+    post:
+      tags: [工单]
+      operationId: resubmitTicket
+      summary: 重新提审（FAILED 态；会签重置，execBatchNo 保留）
+      parameters:
+        - {name: ticketNo, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: 最新 TicketView
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/TicketView'}
+
+  /api/v1/tickets/{ticketNo}/revoke-whitelist:
+    post:
+      tags: [工单]
+      operationId: revokeWhitelist
+      summary: 撤销语句放行（ADMIN `cfg`）
+      description: UPDATE ticket SET revoked_at/revoked_by；不改 status；写审计 TICKET/REVOKE。幂等。
+      parameters:
+        - {name: ticketNo, in: path, required: true, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: {type: string, maxLength: 255}
+      responses:
+        '200':
+          description: 最新 TicketView（重点 revokedAt/revokedBy）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/TicketView'}
+
+  /api/v1/tickets/{ticketNo}/flow:
+    get:
+      tags: [工单]
+      operationId: getTicketFlow
+      summary: 工单流转时间线
+      description: 取数 `audit_change_log(category='TICKET')`，按 seq_no 排序，无需 JOIN。
+      parameters:
+        - {name: ticketNo, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: FlowItem[]
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/FlowItem'}
+
+  /api/v1/datasources/{dsId}/auditors:
+    get:
+      tags: [工单]
+      operationId: listAuditorOptions
+      summary: 提单前候选审核人池
+      description: 权限点 `submit`。数据源：`ds_auditor`（is_active=1），排除当前登录人。
+      parameters:
+        - {name: dsId, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200':
+          description: minApprovers/requireOwner/auditors
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          minApprovers: {type: integer}
+                          requireOwner: {type: boolean}
+                          whitelistEnabled: {type: boolean}
+                          auditors:
+                            type: array
+                            items: {$ref: '#/components/schemas/AuditorOption'}
+
+  # ---------------- 查询执行 ----------------
+  /api/v1/query/run:
+    post:
+      tags: [查询执行]
+      operationId: runQuery
+      summary: 执行查询（服务端代执行）
+      description: |
+        权限点 `wb`。全部语句须为 SELECT；RO_READONLY 账号执行；写 `audit_query_log(source='SERVER')`。
+        42203 = EXPLAIN 扫描超熔断（data 带 confirmToken，5 分钟有效，重发携带放行）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dsId, sql]
+              properties:
+                dsId: {type: integer}
+                sql: {type: string}
+                timeoutSec: {type: integer, default: 30, maximum: 30}
+                maxRows: {type: integer, default: 1000, maximum: 10000}
+                confirmToken: {type: string, description: 熔断二次确认令牌}
+      responses:
+        '200':
+          description: QueryResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/QueryResult'}
+        '422': {$ref: '#/components/responses/BizError'}
+
+  /api/v1/query/history:
+    get:
+      tags: [查询执行]
+      operationId: queryHistory
+      summary: 查询历史（当前用户）
+      parameters:
+        - {name: page, in: query, schema: {type: integer, default: 1}}
+        - {name: size, in: query, schema: {type: integer, default: 20}}
+      responses:
+        '200':
+          description: QueryHistoryItem[]
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/QueryHistoryItem'}
+
+  /api/v1/query/audit:
+    post:
+      tags: [查询执行]
+      operationId: reportQueryAudit
+      summary: 查询审计单条上报
+      description: 权限点 `wb`。写 `audit_query_log(source='CLIENT')`，身份快照服务端补全；未授权 dsId 拒收（40302）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AuditQueryLogReport'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/BizError'}
+
+  # ---------------- 导出管控 ----------------
+  /api/v1/exports/check:
+    post:
+      tags: [导出管控]
+      operationId: checkExport
+      summary: 导出前检查（ALLOW/NEED_APPROVAL/DENY）
+      description: 权限点 `export`。行数阈值 = `ds_datasource.export_row_threshold`。不落库。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dsId, tableName, rowCount]
+              properties:
+                dsId: {type: integer}
+                tableName: {type: string, maxLength: 128}
+                rowCount: {type: integer}
+                columns: {type: array, items: {type: string}}
+      responses:
+        '200':
+          description: ExportCheckResult
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          decision: {type: string, enum: [ALLOW, NEED_APPROVAL, DENY]}
+                          threshold: {type: integer}
+                          denyReason: {type: string, nullable: true}
+
+  /api/v1/exports:
+    post:
+      tags: [导出管控]
+      operationId: reportExport
+      summary: 记录导出事件（成功与被拒都要上报）
+      description: |
+        权限点 `export`。写 `audit_export_log`（append-only）。
+        rowCount>阈值 且 isApproved=false → 42202（未审批的超阈值导出不可留成功记录）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AuditExportLogReport'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '422': {$ref: '#/components/responses/BizError'}
+
+  /api/v1/exports/tickets:
+    post:
+      tags: [导出管控]
+      operationId: submitExportTicket
+      summary: 提交导出审批工单
+      description: 权限点 `export`+`submit`。等价提单语法糖：构造 ticket(biz_type='EXPORT')，走同一套审批。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dsId, tableName, rowCount, reason, auditorUserIds]
+              properties:
+                dsId: {type: integer}
+                tableName: {type: string, maxLength: 128}
+                rowCount: {type: integer}
+                columns: {type: array, items: {type: string}}
+                filter: {type: string, nullable: true}
+                reason: {type: string, maxLength: 1024}
+                auditorUserIds:
+                  type: array
+                  items: {type: integer}
+      responses:
+        '200':
+          description: TicketView（bizType='EXPORT'）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/TicketView'}
+
+  # ---------------- 审计 ----------------
+  /api/v1/audit/query-logs:
+    get:
+      tags: [审计]
+      operationId: listQueryLogs
+      summary: 查询日志检索
+      description: 权限点 `audit`。表：`audit_query_log`（保留 6 个月，append-only）。
+      parameters:
+        - {name: userId, in: query, schema: {type: integer}}
+        - {name: dsId, in: query, schema: {type: integer}}
+        - {name: timeFrom, in: query, schema: {type: string}, example: '2026-11-11 00:00:00'}
+        - {name: timeTo, in: query, schema: {type: string}}
+        - {name: tableName, in: query, schema: {type: string}}
+        - {name: sqlKeyword, in: query, schema: {type: string}}
+        - {name: isSlow, in: query, schema: {type: boolean}}
+        - {name: isTimeout, in: query, schema: {type: boolean}}
+        - {name: source, in: query, schema: {type: string, enum: [CLIENT, DB, RECONCILED]}}
+        - {name: page, in: query, schema: {type: integer, default: 1}}
+        - {name: size, in: query, schema: {type: integer, default: 20, maximum: 200}}
+      responses:
+        '200':
+          description: PageResult<QueryLogItem>
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/QueryLogPage'}
+
+  /api/v1/audit/change-logs:
+    get:
+      tags: [审计]
+      operationId: listChangeLogs
+      summary: 变更日志检索（兼工单流转日志）
+      description: |
+        权限点 `audit`。表：`audit_change_log`（保留 3 年，append-only）。
+        注意 REVOKE 双语义：TICKET.REVOKE=撤销放行；PERMISSION/GRANT.REVOKE=收回权限。
+      parameters:
+        - {name: userId, in: query, schema: {type: integer}}
+        - {name: dsId, in: query, schema: {type: integer}}
+        - {name: timeFrom, in: query, schema: {type: string}}
+        - {name: timeTo, in: query, schema: {type: string}}
+        - {name: category, in: query, schema: {type: string, enum: [LOGIN, TICKET, PERMISSION, GRANT, DATASOURCE, POLICY, AUDITOR]}}
+        - {name: action, in: query, schema: {type: string}}
+        - {name: bizType, in: query, schema: {type: string}}
+        - {name: bizNo, in: query, schema: {type: string}, description: 按业务对象检索（如工单号）}
+        - {name: operatorRole, in: query, schema: {type: string, enum: [USER, AUDITOR, ADMIN, SYSTEM]}}
+        - {name: page, in: query, schema: {type: integer, default: 1}}
+        - {name: size, in: query, schema: {type: integer, default: 20, maximum: 200}}
+      responses:
+        '200':
+          description: PageResult<ChangeLogItem>
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/ChangeLogPage'}
+
+  /api/v1/audit/export-logs:
+    get:
+      tags: [审计]
+      operationId: listExportLogs
+      summary: 导出日志检索
+      description: 权限点 `audit`。fileSha256 精确走 idx_fingerprint（「同一份数据被反复导出」追溯键）。
+      parameters:
+        - {name: userId, in: query, schema: {type: integer}}
+        - {name: dsId, in: query, schema: {type: integer}}
+        - {name: timeFrom, in: query, schema: {type: string}}
+        - {name: timeTo, in: query, schema: {type: string}}
+        - {name: tableName, in: query, schema: {type: string}}
+        - {name: fileSha256, in: query, schema: {type: string}}
+        - {name: isApproved, in: query, schema: {type: boolean}}
+        - {name: page, in: query, schema: {type: integer, default: 1}}
+        - {name: size, in: query, schema: {type: integer, default: 20, maximum: 200}}
+      responses:
+        '200':
+          description: PageResult<ExportLogItem>
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/ExportLogPage'}
+
+  /api/v1/audit/query-logs/batch:
+    post:
+      tags: [审计]
+      operationId: batchReportQueryLogs
+      summary: 查询日志批量补报（断网恢复）
+      description: |
+        权限点 `wb`。按 clientBatchId+userId 幂等去重；批内含未授权数据源整批拒收（40302，防伪造）。
+        最多 50 条/批。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [logs, clientBatchId]
+              properties:
+                clientBatchId: {type: string, maxLength: 64, description: 客户端 UUID，幂等键}
+                logs:
+                  type: array
+                  maxItems: 50
+                  items: {$ref: '#/components/schemas/AuditQueryLogReport'}
+      responses:
+        '200':
+          description: '{accepted, duplicated}'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          accepted: {type: integer}
+                          duplicated: {type: integer}
+        '403': {$ref: '#/components/responses/BizError'}
+
+  # ---------------- 管理台 ----------------
+  /api/v1/admin/users:
+    post:
+      tags: [管理台]
+      operationId: createUser
+      summary: 创建登录人员（管理员预建档，V1.1）
+      description: |
+        权限点 `usermgr`。FR-1.2 修订：登录人员统一预建档，建档后才允许登录（auto-create-user=false）。
+        登录匹配键为 username（旧系统共享表 sys_user 的登录名列，唯一索引）。
+        写 `sys_user`(+`sys_user_role`)；审计 PERMISSION/GRANT。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, name, reason]
+              properties:
+                username: {type: string, maxLength: 64, description: 登录名（登录匹配键，唯一）}
+                wecomUserid: {type: string, maxLength: 64, nullable: true, description: 企微 UserID（展示/审计属性，缺省与 username 同值）}
+                name: {type: string, maxLength: 64}
+                deptName: {type: string, nullable: true}
+                mobile: {type: string, nullable: true}
+                roleCodes: {type: array, items: {type: string, enum: [USER, AUDITOR, ADMIN]}}
+                reason: {type: string, maxLength: 255}
+      responses:
+        '200':
+          description: AdminUserItem
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/AdminUserItem'}
+        '422': {$ref: '#/components/responses/BizError'}
+    get:
+      tags: [管理台]
+      operationId: listAdminUsers
+      summary: 用户列表
+      parameters:
+        - {name: keyword, in: query, schema: {type: string}}
+        - {name: deptName, in: query, schema: {type: string}}
+        - {name: status, in: query, schema: {type: string, enum: [ACTIVE, DISABLED, LEFT]}}
+        - {name: roleId, in: query, schema: {type: integer}}
+        - {name: page, in: query, schema: {type: integer, default: 1}}
+        - {name: size, in: query, schema: {type: integer, default: 20}}
+      responses:
+        '200':
+          description: PageResult<AdminUserItem>
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/AdminUserPage'}
+
+  /api/v1/admin/users/{userId}/roles:
+    post:
+      tags: [管理台]
+      operationId: setUserRoles
+      summary: 调整用户角色（全量替换）
+      description: 写 `sys_user_role` diff；审计 PERMISSION/GRANT+REVOKE。角色下次静默续期生效。
+      parameters:
+        - {name: userId, in: path, required: true, schema: {type: integer}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [roleCodes, reason]
+              properties:
+                roleCodes: {type: array, items: {type: string, enum: [USER, AUDITOR, ADMIN]}}
+                reason: {type: string, maxLength: 255}
+      responses:
+        '200':
+          description: '{roleCodes: [...]}'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          roleCodes: {type: array, items: {type: string}}
+
+  /api/v1/admin/users/{userId}/status:
+    post:
+      tags: [管理台]
+      operationId: setUserStatus
+      summary: 启用/禁用账号（即时生效）
+      parameters:
+        - {name: userId, in: path, required: true, schema: {type: integer}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status, reason]
+              properties:
+                status: {type: string, enum: [ACTIVE, DISABLED]}
+                reason: {type: string}
+      responses:
+        '200':
+          description: '{status: ...}'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          status: {type: string}
+
+  /api/v1/admin/roles:
+    get:
+      tags: [管理台]
+      operationId: listRoles
+      summary: 角色清单（只读）
+      responses:
+        '200':
+          description: RoleItem[]
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/RoleItem'}
+
+  /api/v1/admin/datasources:
+    get:
+      tags: [管理台]
+      operationId: listAdminDatasources
+      summary: 数据源列表（管理视图）
+      parameters:
+        - {name: tier, in: query, schema: {type: string, enum: [L1, L2, L3]}}
+        - {name: status, in: query, schema: {type: string, enum: [ENABLED, DISABLED]}}
+        - {name: dbType, in: query, schema: {type: string, enum: [MYSQL, SQLSERVER]}}
+        - {name: keyword, in: query, schema: {type: string}}
+        - {name: page, in: query, schema: {type: integer, default: 1}}
+        - {name: size, in: query, schema: {type: integer, default: 20}}
+      responses:
+        '200':
+          description: PageResult<AdminDsItem>
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/AdminDsPage'}
+    post:
+      tags: [管理台]
+      operationId: createDatasource
+      summary: 登记数据源（三类凭证加密落库）
+      description: 写 `ds_datasource` + 3 条 `ds_credential`（AES-256-GCM）；审计 DATASOURCE/CREATE。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DsUpsertRequest'}
+      responses:
+        '200':
+          description: AdminDsItem
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/AdminDsItem'}
+        '422': {$ref: '#/components/responses/BizError'}
+
+  /api/v1/admin/datasources/{dsId}:
+    put:
+      tags: [管理台]
+      operationId: updateDatasource
+      summary: 修改数据源
+      description: |
+        tier 变更写 TIER_CHANGE（L1→L3 须 tierChangeReason）；放行开关变更写 WHITELIST_TOGGLE；
+        启停写 STATUS_CHANGE（停用即时失效下发，不删记录）。
+      parameters:
+        - {name: dsId, in: path, required: true, schema: {type: integer}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DsUpsertRequest'}
+      responses:
+        '200':
+          description: AdminDsItem
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/AdminDsItem'}
+
+  /api/v1/admin/datasources/{dsId}/credentials/rotate:
+    post:
+      tags: [管理台]
+      operationId: rotateCredential
+      summary: 轮换凭证
+      description: 旧凭证 DISABLED、新凭证 ACTIVE（新 secret_key_id）；审计 DATASOURCE/CRED_ROTATE。
+      parameters:
+        - {name: dsId, in: path, required: true, schema: {type: integer}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [credType, newPassword]
+              properties:
+                credType: {type: string, enum: [RO_READONLY, RW_EXEC, RW_ADMIN]}
+                newPassword: {type: string}
+      responses:
+        '200':
+          description: '{credType, status: ACTIVE, lastRotatedAt}'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          credType: {type: string}
+                          status: {type: string}
+                          lastRotatedAt: {type: string}
+
+  /api/v1/admin/grants:
+    get:
+      tags: [管理台]
+      operationId: listGrants
+      summary: 授权清单
+      parameters:
+        - {name: userId, in: query, schema: {type: integer}}
+        - {name: dsId, in: query, schema: {type: integer}}
+        - {name: page, in: query, schema: {type: integer, default: 1}}
+        - {name: size, in: query, schema: {type: integer, default: 20}}
+      responses:
+        '200':
+          description: PageResult<GrantItem>
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/GrantPage'}
+    put:
+      tags: [管理台]
+      operationId: setGrants
+      summary: 设置授权（批量 upsert + 服务端联动规则）
+      description: |
+        联动：canSubmit=1→canQuery=1；canQuery=0→canSubmit=0；与既有行冲突取更严。
+        收权 = 双 0（行保留供审计）；审计 GRANT/GRANT+REVOKE。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items, reason]
+              properties:
+                items:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [userId, dsId, tableName]
+                    properties:
+                      userId: {type: integer}
+                      dsId: {type: integer}
+                      tableName: {type: string, description: '* = 整库'}
+                      canQuery: {type: boolean}
+                      canSubmit: {type: boolean}
+                reason: {type: string, maxLength: 255}
+      responses:
+        '200':
+          description: '{updated: n}'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          updated: {type: integer}
+
+  /api/v1/admin/datasources/{dsId}/auditors:
+    get:
+      tags: [管理台]
+      operationId: listDsAuditorsAdmin
+      summary: 查看候选池（含停用）
+      parameters:
+        - {name: dsId, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200':
+          description: DsAuditorItem[]
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/DsAuditorItem'}
+    put:
+      tags: [管理台]
+      operationId: setDsAuditors
+      summary: 调整候选池（全量替换；L1 库必须含 Owner）
+      parameters:
+        - {name: dsId, in: path, required: true, schema: {type: integer}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [members, reason]
+              properties:
+                members:
+                  type: array
+                  items:
+                    type: object
+                    required: [userId, auditorKind]
+                    properties:
+                      userId: {type: integer}
+                      auditorKind: {type: string, enum: [AUDITOR, OWNER]}
+                      isActive: {type: boolean, default: true}
+                reason: {type: string, maxLength: 255}
+      responses:
+        '200':
+          description: 调整后 DsAuditorItem[]
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/DsAuditorItem'}
+
+  /api/v1/admin/policy-matrix:
+    get:
+      tags: [管理台]
+      operationId: getPolicyMatrix
+      summary: 查看审批策略矩阵（9 行）
+      responses:
+        '200':
+          description: PolicyMatrixItem[]
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/PolicyMatrixItem'}
+
+  /api/v1/admin/policy-matrix/{id}:
+    put:
+      tags: [管理台]
+      operationId: updatePolicyMatrixRow
+      summary: 修改矩阵行（tier×class 组合不可改）
+      description: |
+        约束：minApprovers=0 仅 L3+NORMAL；L1 非只读行强制 ≥2 且 requireOwner=true。
+        改动只影响新工单；已提工单用判定快照不回溯。审计 POLICY/UPDATE。
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [minApprovers, requireOwner, reason]
+              properties:
+                minApprovers: {type: integer, minimum: 0, maximum: 10}
+                requireOwner: {type: boolean}
+                notifyAuditors: {type: boolean}
+                enabled: {type: boolean}
+                reason: {type: string, maxLength: 255}
+      responses:
+        '200':
+          description: 调整后 PolicyMatrixItem
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/PolicyMatrixItem'}
+
+components:
+
+  responses:
+    Ok:
+      description: 成功（data 省略）
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiResponse'}
+    BizError:
+      description: 业务失败（{code,msg}，data 省略；错误码见 api/README.md §错误码）
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiResponse'}
+
+  schemas:
+    ApiResponse:
+      type: object
+      required: [code, msg]
+      properties:
+        code: {type: integer, description: '0=成功；40101~50000 见契约错误码'}
+        msg: {type: string}
+
+    # ---- 判定预检 ----
+    Assessment:
+      type: object
+      properties:
+        stmts: {type: array, items: {$ref: '#/components/schemas/StmtAssessItem'}}
+        stmtCount: {type: integer}
+        stmtClass: {type: string, enum: [READ_ONLY, NORMAL, HIGH_RISK]}
+        minApprovers: {type: integer, description: '0=免审批 1=单人 ≥2=会签'}
+        requireOwner: {type: boolean}
+        estAffectedRows: {type: integer, nullable: true}
+        estScanRows: {type: integer, nullable: true}
+        isFullTable: {type: boolean}
+        dangerRuleCodes: {type: array, items: {type: string}, description: 'R1~R8'}
+        whitelistHit: {type: boolean}
+        writeCount: {type: integer}
+    StmtAssessItem:
+      type: object
+      properties:
+        seqNo: {type: integer}
+        sqlText: {type: string}
+        statementType: {type: string, enum: [SELECT, INSERT, UPDATE, DELETE, DDL, OTHER]}
+        stmtClass: {type: string}
+        targetTable: {type: string}
+        readTables: {type: array, items: {type: string}}
+        hasWhere: {type: boolean}
+        isTautology: {type: boolean}
+        estAffectedRows: {type: integer, nullable: true}
+        dangerRuleCodes: {type: array, items: {type: string}}
+        whitelistHit: {type: boolean}
+
+    # ---- 工单 ----
+    TicketView:
+      type: object
+      properties:
+        ticketNo: {type: string}
+        bizType: {type: string, enum: [CHANGE, EXPORT]}
+        dsId: {type: integer}
+        dsName: {type: string}
+        dbType: {type: string}
+        title: {type: string}
+        reason: {type: string}
+        status: {type: string, enum: [DRAFT, PENDING, APPROVED, EXECUTING, SUCCESS, FAILED, REJECTED, CANCELED]}
+        submitter:
+          type: object
+          properties:
+            userId: {type: integer}
+            name: {type: string}
+            deptName: {type: string, nullable: true}
+        stmtClass: {type: string}
+        minApprovers: {type: integer}
+        requireOwner: {type: boolean}
+        estAffectedRows: {type: integer, nullable: true}
+        estScanRows: {type: integer, nullable: true}
+        isFullTable: {type: boolean}
+        dangerSnapshot: {type: object, description: 判定明细快照（判定内核输出原样）}
+        exportPayload: {type: object, nullable: true, description: 'bizType=EXPORT 时：{tableName,columns[],rowCount,filter}'}
+        expectExecAt: {type: string, nullable: true}
+        submittedAt: {type: string, nullable: true}
+        approvedAt: {type: string, nullable: true}
+        executedAt: {type: string, nullable: true}
+        execBatchNo: {type: integer}
+        revokedAt: {type: string, nullable: true}
+        revokedBy: {type: integer, nullable: true}
+        errorMsg: {type: string, nullable: true}
+        approvers: {type: array, items: {$ref: '#/components/schemas/ApproverItem'}}
+        sqls: {type: array, items: {$ref: '#/components/schemas/TicketSqlItem'}}
+        createdAt: {type: string}
+        updatedAt: {type: string}
+    ApproverItem:
+      type: object
+      properties:
+        userId: {type: integer}
+        name: {type: string}
+        deptName: {type: string, nullable: true}
+        auditorKind: {type: string, enum: [AUDITOR, OWNER]}
+        seqNo: {type: integer}
+        status: {type: string, enum: [PENDING, APPROVED, REJECTED, SKIPPED]}
+        opinion: {type: string, nullable: true}
+        rejectReasonCode: {type: string, nullable: true}
+        actedAt: {type: string, nullable: true}
+    TicketSqlItem:
+      type: object
+      properties:
+        seqNo: {type: integer}
+        sqlText: {type: string}
+        stmtTemplate: {type: string}
+        statementType: {type: string}
+        stmtClass: {type: string}
+        targetTable: {type: string}
+        hasWhere: {type: boolean}
+        isTautology: {type: boolean}
+        estAffectedRows: {type: integer, nullable: true}
+        estScanRows: {type: integer, nullable: true}
+        dangerRuleCodes: {type: array, items: {type: string}}
+        execStatus: {type: string, enum: [PENDING, SUCCESS, FAILED, SKIPPED]}
+        affectedRows: {type: integer, nullable: true}
+        errorCode: {type: string, nullable: true}
+        errorMsg: {type: string, nullable: true}
+        executedAt: {type: string, nullable: true}
+        durationMs: {type: integer, nullable: true}
+    TicketListItem:
+      type: object
+      properties:
+        ticketNo: {type: string}
+        bizType: {type: string}
+        title: {type: string}
+        dsName: {type: string}
+        submitterName: {type: string}
+        status: {type: string}
+        stmtClass: {type: string}
+        approverCount: {type: integer}
+        approvedCount: {type: integer}
+        rejectedCount: {type: integer}
+        myApprovalStatus: {type: string, nullable: true}
+        createdAt: {type: string}
+    TicketListPage:
+      type: object
+      properties:
+        records: {type: array, items: {$ref: '#/components/schemas/TicketListItem'}}
+        total: {type: integer}
+        page: {type: integer}
+        size: {type: integer}
+    FlowItem:
+      type: object
+      properties:
+        seqNo: {type: integer}
+        eventTime: {type: string}
+        action: {type: string, enum: [SUBMIT, RESUBMIT, APPROVE, REJECT, SKIP, CANCEL, EXECUTE, EXEC_SUCCESS, EXEC_FAIL, REVOKE]}
+        operatorName: {type: string, nullable: true}
+        operatorRole: {type: string, enum: [USER, AUDITOR, ADMIN, SYSTEM]}
+        fromValue: {type: string, nullable: true}
+        toValue: {type: string, nullable: true}
+        detail: {type: string, nullable: true}
+        extra: {type: object, nullable: true}
+    AuditorOption:
+      type: object
+      properties:
+        userId: {type: integer}
+        name: {type: string}
+        deptName: {type: string, nullable: true}
+        auditorKind: {type: string, enum: [AUDITOR, OWNER]}
+
+    # ---- 查询 / 导出 ----
+    QueryResult:
+      type: object
+      properties:
+        cols: {type: array, items: {type: string}}
+        rows: {type: array, items: {type: array, items: {}}, description: 行数据（string/number/null）}
+        rowCount: {type: integer}
+        durationMs: {type: integer}
+        truncated: {type: boolean}
+        isSlow: {type: boolean}
+        logId: {type: integer, description: 对应 audit_query_log.id}
+    QueryHistoryItem:
+      type: object
+      properties:
+        eventTime: {type: string}
+        dsName: {type: string}
+        sqlText: {type: string}
+        durationMs: {type: integer, nullable: true}
+        rowCount: {type: integer, nullable: true}
+        isSlow: {type: boolean}
+        isTimeout: {type: boolean}
+    AuditQueryLogReport:
+      type: object
+      required: [eventTime, dsId, sqlText]
+      properties:
+        eventTime: {type: string, description: 查询发生时间（客户端本地时钟）}
+        dsId: {type: integer}
+        tableName: {type: string, nullable: true}
+        sqlText: {type: string}
+        durationMs: {type: integer, nullable: true}
+        rowCount: {type: integer, nullable: true}
+        scanRows: {type: integer, nullable: true}
+        isSlow: {type: boolean, default: false}
+        isTimeout: {type: boolean, default: false}
+        errorMsg: {type: string, nullable: true}
+        clientVersion: {type: string, nullable: true}
+    AuditExportLogReport:
+      type: object
+      required: [eventTime, dsId, tableName, rowCount, fileSha256]
+      properties:
+        eventTime: {type: string}
+        dsId: {type: integer}
+        tableName: {type: string, maxLength: 128}
+        rowCount: {type: integer}
+        columns: {type: array, items: {type: string}}
+        fileSha256: {type: string, maxLength: 64}
+        fileSize: {type: integer, nullable: true}
+        isApproved: {type: boolean, default: false}
+        approveTicketNo: {type: string, nullable: true}
+        denyReason: {type: string, nullable: true, description: 被拒时必填}
+
+    # ---- 审计检索 ----
+    QueryLogItem:
+      type: object
+      properties:
+        id: {type: integer}
+        eventTime: {type: string}
+        createdAt: {type: string}
+        userId: {type: integer, nullable: true}
+        userName: {type: string, nullable: true}
+        deptName: {type: string, nullable: true}
+        dsId: {type: integer, nullable: true}
+        dsName: {type: string, nullable: true}
+        dbType: {type: string, nullable: true}
+        tableName: {type: string, nullable: true}
+        sqlText: {type: string}
+        durationMs: {type: integer, nullable: true}
+        rowCount: {type: integer, nullable: true}
+        scanRows: {type: integer, nullable: true}
+        isSlow: {type: boolean}
+        isTimeout: {type: boolean}
+        errorMsg: {type: string, nullable: true}
+        source: {type: string}
+        clientVersion: {type: string, nullable: true}
+        ip: {type: string, nullable: true}
+    QueryLogPage:
+      type: object
+      properties:
+        records: {type: array, items: {$ref: '#/components/schemas/QueryLogItem'}}
+        total: {type: integer}
+        page: {type: integer}
+        size: {type: integer}
+    ChangeLogItem:
+      type: object
+      properties:
+        eventTime: {type: string}
+        createdAt: {type: string}
+        category: {type: string}
+        action: {type: string}
+        bizType: {type: string, nullable: true}
+        bizId: {type: integer, nullable: true}
+        bizNo: {type: string, nullable: true}
+        seqNo: {type: integer}
+        userId: {type: integer, nullable: true}
+        userName: {type: string, nullable: true}
+        deptName: {type: string, nullable: true}
+        operatorRole: {type: string, nullable: true}
+        dsId: {type: integer, nullable: true}
+        dsName: {type: string, nullable: true}
+        fromValue: {type: string, nullable: true}
+        toValue: {type: string, nullable: true}
+        detail: {type: string, nullable: true}
+        extra: {type: object, nullable: true}
+        ip: {type: string, nullable: true}
+        clientVersion: {type: string, nullable: true}
+        source: {type: string}
+    ChangeLogPage:
+      type: object
+      properties:
+        records: {type: array, items: {$ref: '#/components/schemas/ChangeLogItem'}}
+        total: {type: integer}
+        page: {type: integer}
+        size: {type: integer}
+    ExportLogItem:
+      type: object
+      properties:
+        eventTime: {type: string}
+        createdAt: {type: string}
+        userId: {type: integer}
+        userName: {type: string}
+        deptName: {type: string, nullable: true}
+        dsId: {type: integer}
+        dsName: {type: string}
+        dbType: {type: string, nullable: true}
+        tableName: {type: string}
+        rowCount: {type: integer}
+        columns: {type: array, items: {type: string}, nullable: true}
+        fileSha256: {type: string, nullable: true}
+        fileSize: {type: integer, nullable: true}
+        exportChannel: {type: string, enum: [CLIENT, SERVER]}
+        isApproved: {type: boolean}
+        approveTicketNo: {type: string, nullable: true}
+        denyReason: {type: string, nullable: true}
+        ip: {type: string, nullable: true}
+        clientVersion: {type: string, nullable: true}
+        source: {type: string}
+    ExportLogPage:
+      type: object
+      properties:
+        records: {type: array, items: {$ref: '#/components/schemas/ExportLogItem'}}
+        total: {type: integer}
+        page: {type: integer}
+        size: {type: integer}
+
+    # ---- 管理台 ----
+    AdminUserItem:
+      type: object
+      properties:
+        userId: {type: integer}
+        username: {type: string, description: 登录名（登录匹配键）}
+        wecomUserid: {type: string, description: 企微 UserID（展示/审计属性）}
+        name: {type: string}
+        deptName: {type: string, nullable: true}
+        email: {type: string, nullable: true}
+        mobile: {type: string, nullable: true, description: 掩码返回（PII）}
+        status: {type: string, enum: [ACTIVE, DISABLED, LEFT]}
+        roleCodes: {type: array, items: {type: string}}
+        roleTxt: {type: string}
+        lastLoginAt: {type: string, nullable: true, description: 旧表无此列，从审计 LOGIN 事件反查}
+        dsGrantCount: {type: integer}
+    AdminUserPage:
+      type: object
+      properties:
+        records: {type: array, items: {$ref: '#/components/schemas/AdminUserItem'}}
+        total: {type: integer}
+        page: {type: integer}
+        size: {type: integer}
+    RoleItem:
+      type: object
+      properties:
+        roleId: {type: integer}
+        roleCode: {type: string}
+        roleName: {type: string}
+        roleType: {type: string, enum: [SYSTEM, CUSTOM]}
+        isLocked: {type: boolean}
+        perms: {type: array, items: {type: string}, description: 只读展示（Phase 1 无权限点字典表）}
+        description: {type: string, nullable: true}
+    AdminDsItem:
+      type: object
+      properties:
+        id: {type: integer}
+        dsCode: {type: string}
+        dsName: {type: string}
+        dbType: {type: string}
+        host: {type: string}
+        port: {type: integer}
+        dbName: {type: string}
+        schemaName: {type: string, nullable: true}
+        tier: {type: string, enum: [L1, L2, L3]}
+        status: {type: string}
+        exportRowThreshold: {type: integer}
+        isStmtWhitelistEnabled: {type: boolean}
+        roIpWhitelist: {type: string, nullable: true}
+        connectTimeoutSec: {type: integer}
+        maxConnections: {type: integer}
+        remark: {type: string, nullable: true}
+        credentials:
+          type: array
+          description: 无任何密文
+          items:
+            type: object
+            properties:
+              credType: {type: string}
+              username: {type: string}
+              status: {type: string}
+              lastRotatedAt: {type: string, nullable: true}
+              keyId: {type: string}
+        auditorCount: {type: integer}
+    AdminDsPage:
+      type: object
+      properties:
+        records: {type: array, items: {$ref: '#/components/schemas/AdminDsItem'}}
+        total: {type: integer}
+        page: {type: integer}
+        size: {type: integer}
+    DsUpsertRequest:
+      type: object
+      description: 'credentials 仅创建时必填（三类齐全）；修改时可选且只允许整体替换指定 credType 口令'
+      properties:
+        dsCode: {type: string, maxLength: 32}
+        dsName: {type: string, maxLength: 128}
+        dbType: {type: string, enum: [MYSQL, SQLSERVER]}
+        host: {type: string}
+        port: {type: integer}
+        dbName: {type: string}
+        schemaName: {type: string, nullable: true}
+        tier: {type: string, enum: [L1, L2, L3]}
+        tierChangeReason: {type: string, nullable: true, description: L1→L3 降级必填}
+        exportRowThreshold: {type: integer, default: 10000}
+        isStmtWhitelistEnabled: {type: boolean, default: true}
+        roIpWhitelist: {type: string, nullable: true}
+        connectTimeoutSec: {type: integer, default: 10}
+        maxConnections: {type: integer, default: 10}
+        status: {type: string, enum: [ENABLED, DISABLED]}
+        remark: {type: string, nullable: true}
+        credentials:
+          type: array
+          items:
+            type: object
+            required: [credType, username, password]
+            properties:
+              credType: {type: string, enum: [RO_READONLY, RW_EXEC, RW_ADMIN]}
+              username: {type: string}
+              password: {type: string, description: 仅出现在请求，AES-256-GCM 加密落库后不可再读取}
+    GrantItem:
+      type: object
+      properties:
+        grantId: {type: integer}
+        userId: {type: integer}
+        userName: {type: string}
+        deptName: {type: string, nullable: true}
+        dsId: {type: integer}
+        dsName: {type: string}
+        dsCode: {type: string}
+        tableName: {type: string, description: '* = 整库'}
+        canQuery: {type: boolean}
+        canSubmit: {type: boolean}
+        grantedByName: {type: string, nullable: true}
+        grantedAt: {type: string}
+        updatedAt: {type: string}
+    GrantPage:
+      type: object
+      properties:
+        records: {type: array, items: {$ref: '#/components/schemas/GrantItem'}}
+        total: {type: integer}
+        page: {type: integer}
+        size: {type: integer}
+    DsAuditorItem:
+      type: object
+      properties:
+        userId: {type: integer}
+        name: {type: string}
+        deptName: {type: string, nullable: true}
+        auditorKind: {type: string, enum: [AUDITOR, OWNER]}
+        isActive: {type: boolean}
+        createdAt: {type: string}
+    PolicyMatrixItem:
+      type: object
+      properties:
+        id: {type: integer}
+        dsTier: {type: string, enum: [L1, L2, L3]}
+        stmtClass: {type: string, enum: [READ_ONLY, NORMAL, HIGH_RISK]}
+        minApprovers: {type: integer, description: '0=免审批 1=单人 ≥2=会签'}
+        requireOwner: {type: boolean}
+        notifyAuditors: {type: boolean}
+        enabled: {type: boolean}
+        updatedByName: {type: string, nullable: true}
+        updatedAt: {type: string}

@@ -1,0 +1,47 @@
+package cn.infocenter.mapper;
+
+import cn.infocenter.domain.entity.SysUser;
+import cn.infocenter.domain.enums.UserStatus;
+import org.apache.ibatis.annotations.Param;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * {@code sys_user} 数据访问。
+ *
+ * <p>SQL 全部写在 {@code resources/mapper/SysUserMapper.xml}（显式 SQL，可审计）。
+ */
+public interface SysUserMapper {
+
+    /** 按主键查询 */
+    SysUser selectById(@Param("id") Long id);
+
+    /** 按企微 UserID 查询 */
+    SysUser selectByWecomUserid(@Param("wecomUserid") String wecomUserid);
+
+    /** 按登录名查询（登录匹配键，旧表 username 列，唯一） */
+    SysUser selectByUsername(@Param("username") String username);
+
+    /** 查询全部用户（管理台列表用） */
+    List<SysUser> selectAll();
+
+    /**
+     * 首次登录建档。
+     *
+     * @return 受影响行数
+     */
+    int insert(SysUser user);
+
+    /**
+     * 同步企微资料（姓名 / 部门 / 邮箱 / 手机 / 头像）。
+     * 只在字段非空时覆盖，避免企微接口缺字段时把本地已有值抹掉。
+     */
+    int syncProfile(SysUser user);
+
+    /** 更新最近登录时间 */
+    int updateLastLoginAt(@Param("id") Long id, @Param("lastLoginAt") LocalDateTime lastLoginAt);
+
+    /** 更新账号状态（禁用 / 恢复） */
+    int updateStatus(@Param("id") Long id, @Param("status") UserStatus status);
+}

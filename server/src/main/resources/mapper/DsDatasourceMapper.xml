@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.infocenter.mapper.DsDatasourceMapper">
+
+    <sql id="cols">
+        `id`, `ds_code`, `ds_name`, `db_type`, `host`, `port`, `db_name`, `schema_name`,
+        `tier`, `status`, `export_row_threshold`, `is_stmt_whitelist_enabled`, `ro_ip_whitelist`,
+        `connect_timeout_sec`, `max_connections`, `remark`,
+        `created_by`, `created_at`, `updated_by`, `updated_at`, `deleted_at`
+    </sql>
+
+    <select id="selectById" resultType="cn.infocenter.domain.entity.DsDatasource">
+        SELECT <include refid="cols"/> FROM `ds_datasource` WHERE `id` = #{id}
+    </select>
+
+    <select id="selectByCode" resultType="cn.infocenter.domain.entity.DsDatasource">
+        SELECT <include refid="cols"/> FROM `ds_datasource` WHERE `ds_code` = #{dsCode}
+    </select>
+
+    <!-- 列表口径：只取未软删的数据源 -->
+    <select id="selectAll" resultType="cn.infocenter.domain.entity.DsDatasource">
+        SELECT <include refid="cols"/>
+        FROM `ds_datasource`
+        WHERE `deleted_at` IS NULL
+        ORDER BY `id`
+    </select>
+
+    <select id="selectByIds" resultType="cn.infocenter.domain.entity.DsDatasource">
+        SELECT <include refid="cols"/>
+        FROM `ds_datasource`
+        WHERE `deleted_at` IS NULL
+          AND `id` IN
+        <choose>
+            <when test="ids != null and ids.size() &gt; 0">
+                <foreach collection="ids" item="it" open="(" separator="," close=")">#{it}</foreach>
+            </when>
+            <!-- ids 为空时匹配不到任何行，避免 IN () 语法错误 -->
+            <otherwise>(NULL)</otherwise>
+        </choose>
+        ORDER BY `id`
+    </select>
+
+    <select id="selectEnabledByIds" resultType="cn.infocenter.domain.entity.DsDatasource">
+        SELECT <include refid="cols"/>
+        FROM `ds_datasource`
+        WHERE `deleted_at` IS NULL
+          AND `status` = 'ENABLED'
+          AND `id` IN
+        <choose>
+            <when test="ids != null and ids.size() &gt; 0">
+                <foreach collection="ids" item="it" open="(" separator="," close=")">#{it}</foreach>
+            </when>
+            <otherwise>(NULL)</otherwise>
+        </choose>
+        ORDER BY `id`
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="ds.id">
+        INSERT INTO `ds_datasource`
+          (`ds_code`, `ds_name`, `db_type`, `host`, `port`, `db_name`, `schema_name`,
+           `tier`, `status`, `export_row_threshold`, `is_stmt_whitelist_enabled`, `ro_ip_whitelist`,
+           `connect_timeout_sec`, `max_connections`, `remark`, `created_by`, `updated_by`)
+        VALUES
+          (#{ds.dsCode}, #{ds.dsName}, COALESCE(#{ds.dbType}, 'MYSQL'), #{ds.host}, #{ds.port},
+           #{ds.dbName}, #{ds.schemaName},
+           COALESCE(#{ds.tier}, 'L2'), COALESCE(#{ds.status}, 'ENABLED'),
+           COALESCE(#{ds.exportRowThreshold}, 10000), COALESCE(#{ds.isStmtWhitelistEnabled}, 1),
+           #{ds.roIpWhitelist},
+           COALESCE(#{ds.connectTimeoutSec}, 10), COALESCE(#{ds.maxConnections}, 10),
+           #{ds.remark}, #{ds.createdBy}, #{ds.updatedBy})
+    </insert>
+
+    <update id="update">
+        UPDATE `ds_datasource`
+        <set>
+            <if test="ds.dsCode != null">`ds_code` = #{ds.dsCode},</if>
+            <if test="ds.dsName != null">`ds_name` = #{ds.dsName},</if>
+            <if test="ds.dbType != null">`db_type` = #{ds.dbType},</if>
+            <if test="ds.host != null">`host` = #{ds.host},</if>
+            <if test="ds.port != null">`port` = #{ds.port},</if>
+            <if test="ds.dbName != null">`db_name` = #{ds.dbName},</if>
+            <if test="ds.schemaName != null">`schema_name` = #{ds.schemaName},</if>
+            <if test="ds.tier != null">`tier` = #{ds.tier},</if>
+            <if test="ds.status != null">`status` = #{ds.status},</if>
+            <if test="ds.exportRowThreshold != null">`export_row_threshold` = #{ds.exportRowThreshold},</if>
+            <if test="ds.isStmtWhitelistEnabled != null">`is_stmt_whitelist_enabled` = #{ds.isStmtWhitelistEnabled},</if>
+            <if test="ds.roIpWhitelist != null">`ro_ip_whitelist` = #{ds.roIpWhitelist},</if>
+            <if test="ds.connectTimeoutSec != null">`connect_timeout_sec` = #{ds.connectTimeoutSec},</if>
+            <if test="ds.maxConnections != null">`max_connections` = #{ds.maxConnections},</if>
+            <if test="ds.remark != null">`remark` = #{ds.remark},</if>
+            <if test="ds.updatedBy != null">`updated_by` = #{ds.updatedBy},</if>
+        </set>
+        WHERE `id` = #{ds.id} AND `deleted_at` IS NULL
+    </update>
+
+    <!-- 软删除：置 deleted_at + updated_by，同时把状态置为 DISABLED -->
+    <update id="softDelete">
+        UPDATE `ds_datasource`
+        SET `deleted_at` = NOW(3),
+            `status` = 'DISABLED',
+            `updated_by` = #{updatedBy}
+        WHERE `id` = #{id} AND `deleted_at` IS NULL
+    </update>
+
+</mapper>

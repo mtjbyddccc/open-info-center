@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.infocenter.mapper.SysRoleMapper">
+
+    <sql id="cols">
+        id, role_code, role_name, role_type, is_locked, description, created_at, updated_at
+    </sql>
+
+    <select id="selectById" resultType="cn.infocenter.domain.entity.SysRole">
+        SELECT <include refid="cols"/> FROM `sys_role` WHERE `id` = #{id}
+    </select>
+
+    <select id="selectByCode" resultType="cn.infocenter.domain.entity.SysRole">
+        SELECT <include refid="cols"/> FROM `sys_role` WHERE `role_code` = #{roleCode}
+    </select>
+
+    <select id="selectAll" resultType="cn.infocenter.domain.entity.SysRole">
+        SELECT <include refid="cols"/> FROM `sys_role` ORDER BY `id`
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `sys_role`
+          (`role_code`, `role_name`, `role_type`, `is_locked`, `description`)
+        VALUES
+          (#{roleCode}, #{roleName},
+           COALESCE(#{roleType}, 'CUSTOM'),
+           COALESCE(#{isLocked}, 0),
+           #{description})
+    </insert>
+
+    <update id="update">
+        UPDATE `sys_role`
+        <set>
+            <if test="roleName != null">`role_name` = #{roleName},</if>
+            <if test="description != null">`description` = #{description},</if>
+            <if test="isLocked != null">`is_locked` = #{isLocked},</if>
+            <!-- 三个字段全为空时保持原样，避免生成空的 SET 子句 -->
+            <if test="roleName == null and description == null and isLocked == null">
+                `updated_at` = `updated_at`
+            </if>
+        </set>
+        WHERE `id` = #{id}
+    </update>
+
+    <!-- 系统角色（is_locked=1）不可删除 -->
+    <delete id="deleteById">
+        DELETE FROM `sys_role` WHERE `id` = #{id} AND `is_locked` = 0
+    </delete>
+
+</mapper>

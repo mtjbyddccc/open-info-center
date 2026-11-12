@@ -1,0 +1,401 @@
+# 05 · 管理台接口契约
+
+> **版本** V1.0 ｜ **日期** 2026-11-10
+> **覆盖**：管理台 **14 个接口**。全部为 ADMIN 专属，逐接口 `@RequiresPerm` 二次校验（客户端菜单显隐仅为体验层）。
+> **核心原则**：**权限跟随人，不跟随部门**（D13）——本域所有授权 / 角色接口的主体都是 `userId`，没有任何按部门的参数。
+> **审计要求**：本域**每个写动作**都要写 `audit_change_log`，`category` / `action` 取值严格按 [05 域 §2 枚举字典](../../doc/db_design/05-审计域.md)，不自造值。
+
+---
+
+## 目录
+
+- [1. 通用约定](#1-通用约定)
+- [2. 用户与角色管理](#2-用户与角色管理)（权限点 `usermgr` / `role`）
+- [3. 数据源管理](#3-数据源管理)（权限点 `ds`）
+- [4. 用户数据源授权](#4-用户数据源授权)（权限点 `grant`）
+- [5. 审核人配置](#5-审核人配置)（权限点 `auditor`）
+- [6. 审批策略矩阵](#6-审批策略矩阵)（权限点 `cfg`）
+- [7. FR 对照](#7-fr-对照)
+
+---
+
+## 1. 通用约定
+
+- 所有接口 403 / `40301`（缺权限点）兜底；本文各节不再重复列 401 / 403。
+- 配置类表（`sys_*` / `ds_datasource` / `ds_auditor` / `policy_*`）软删除（`deleted_at`）；列表接口默认不返回已删除行。
+- 数据源分级变更（`TIER_CHANGE`）与凭证轮换（`CRED_ROTATE`）是敏感操作：L1→L3 降级须二次确认 + 理由（FR-DS-4），理由进审计 `detail`。
+- 凭证接口**只回显掩码**（如 `ro_user: ****`），明文与密文均不出现在任何响应中。
+
+---
+
+## 2. 用户与角色管理
+
+### 2.1 用户列表
+
+#### GET `/api/v1/admin/users`
+
+权限点：`usermgr`。
+
+**查询参数**：`keyword`（姓名 / 企微 UserID 模糊）、`deptName`、`status`（`ACTIVE`/`DISABLED`/`LEFT`）、`roleId`、`page`/`size`。
+
+**响应 `data`（PageResult\<AdminUserItem\>）**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `records[].userId` | integer | |
+| `records[].wecomUserid` | string | 登录匹配键 |
+| `records[].name` / `deptName` / `email` | | |
+| `records[].mobile` | string\|null | **掩码返回**（`138****5678`，PII） |
+| `records[].status` | string | `UserStatus` |
+| `records[].roleCodes` | string[] | 持有角色（`USER`/`AUDITOR`/`ADMIN`） |
+| `records[].roleTxt` | string | 「普通用户、审核人」形式 |
+> | `records[].lastLoginAt` | string\|null | |
+> | `records[].dsGrantCount` | integer | 已授权数据源数（列表页快捷提示） |
+
+### 2.0 创建登录人员（管理员预建档）
+
+> **准入模式（V1.1 修订）**：登录人员**统一由管理员预建档**，建档后才允许登录。
+> `infocenter.auth.auto-create-user` 默认已改为 `false`——未建档用户登录直接返回
+> `PERM_DENIED`（msg「账号尚未开通，请联系管理员在管理台创建后再登录」），
+> 不再自动写入 `sys_user`。本接口是唯一的建档入口（替代旧的「首次登录自动建档」）。
+>
+> **登录匹配键**：`username`（旧系统共享表的登录名列，唯一索引）。
+> 本项目沿用旧系统 `sys_user` 表结构（详见 db_design §1），用不到的旧列（password 等）保持原样。
+
+#### POST `/api/v1/admin/users`
+
+权限点：`usermgr`。按登录名预建账号：写入 `sys_user`（`status=1, deleted=0`）并可选赋初始角色，单请求内事务完成。
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|:-:|---|
+| `username` | string(64) | ✔ | 登录名，登录匹配键，唯一（旧表 username 列） |
+| `wecomUserid` | string(64) | — | 企微 UserID（展示 / 审计属性；缺省与 username 同值） |
+| `name` | string(64) | ✔ | 姓名（首次登录时仍会被企微资料同步覆盖为最新值） |
+| `deptName` | string(50)\|null | — | 部门名称（纯属性，不参与权限计算） |
+| `mobile` | string(32)\|null | — | 手机号（唯一；展示时掩码） |
+| `roleCodes` | string[] | — | 初始角色（`USER`/`AUDITOR`/`ADMIN`），缺省为空 = 仅建档不赋权 |
+| `reason` | string(255) | ✔ | 建档原因（写审计） |
+
+**服务端动作**
+
+1. 校验 `username` 未占用（`idx_username` 唯一索引，重复 → `42201`）
+2. INSERT `sys_user`（`username` + `nickname=name` + `deptname` + `phone` + `status=1` + `deleted=0`，等本人首次登录再被企微资料刷新补全）
+3. `roleCodes` 非空时逐个 INSERT `sys_user_role(source='MANUAL', created_by=当前管理员)`
+4. 写 `audit_change_log(category='PERMISSION', action='GRANT', bizType='USER', bizId=新 userId, detail=reason, extra={roleCodes})`
+
+**响应 `data`**：`AdminUserItem`（同 2.1 单项结构）。
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 422 | 42201 | `username` 已存在 / `roleCodes` 含未知角色码 |
+
+> **本人登录后**：企微资料（姓名 / 部门 / 手机等非空字段）自动覆盖刷新，角色与授权不受影响。账号的启停走 [2.3](#23-启用--禁用账号)，授权走 §4。
+
+### 2.2 调整用户角色
+
+#### POST `/api/v1/admin/users/{userId}/roles`
+
+权限点：`usermgr`。全量替换式设置（与请求体对齐，多退少补），单次请求内事务完成。
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|:-:|---|
+| `roleCodes` | string[] | ✔ | 目标角色全集（`USER`/`AUDITOR`/`ADMIN`）；空数组 = 清空角色 |
+| `reason` | string(255) | ✔ | 调整原因（写审计） |
+
+**服务端动作**：diff 出新增 / 收回的 `sys_user_role` 行；写 `audit_change_log(category='PERMISSION', action='GRANT'/'REVOKE', bizType='USER', extra={roleCodes:{from,to}})`。
+
+**角色实时生效**：角色在令牌 claim（`roles`/`perms`）中缓存，调整后**下次静默续期**（≤30 分钟）生效；若需即时生效走「禁用账号」通道——契约不提供「强制重签令牌」接口（无会话表，D15）。
+
+**响应 `data`**：`{ roleCodes: string[] }`（调整后全集）。
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 404 | 40901 | 用户不存在 |
+| 422 | 42201 | `roleCodes` 含未知角色码 |
+
+### 2.3 启用 / 禁用账号
+
+#### POST `/api/v1/admin/users/{userId}/status`
+
+权限点：`usermgr`。禁用**即时生效**（`JwtAuthFilter` 每次请求查 `sys_user.status`）。
+
+**请求体**：`{ "status": "ACTIVE" | "DISABLED", "reason": string }`（`LEFT` 由企微同步维护，接口不允许设置）。
+
+**服务端动作**：更新状态 + 写 `audit_change_log(category='LOGIN', action='LOGIN_FAIL' 不适用——此处 action 复用 `STATUS_CHANGE` 所属的 `DATASOURCE` 类？否——**写 `category='LOGIN'`、`action='STATUS_CHANGE'` 不在枚举内，故按 [05 域] 约定写 `category='PERMISSION'`、`action='ROLE_UPDATE'`**：
+
+> ⚠️ **枚举缺口声明**：[05 审计域 §2②](../../doc/db_design/05-审计域.md) 的 `LOGIN` 组只有 `LOGIN`/`LOGOUT`/`LOGIN_FAIL` 三个 action，账号启停没有对齐的 action 字面值。本契约**不自造枚举值**，暂以 `category='PERMISSION'`、`action='ROLE_UPDATE'`、`detail='启用/禁用账号：<原因>'` 承载；**实现前须在服务端 `AuditAction` 常量类补一个 `USER_STATUS_CHANGE` 并回写 05 域文档**（枚举字典以文档为准）。
+
+**响应 `data`**：`{ status: string }`。
+
+### 2.4 角色清单
+
+#### GET `/api/v1/admin/roles`
+
+权限点：`role`。返回 `sys_role` 全部在册角色。
+
+**响应 `data`（RoleItem[]）**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `roleId` | integer | |
+| `roleCode` | string | |
+| `roleName` | string | |
+| `roleType` | string | `SYSTEM` / `CUSTOM` |
+| `isLocked` | boolean | 系统角色不可删除、核心权限不可编辑 |
+| `perms` | string[] | 权限点短码（来自 `RolePerms` 代码枚举——Phase 1 无权限点字典表，此字段为**只读展示**） |
+| `description` | string\|null | |
+
+> Phase 1 角色与权限点是**代码里硬绑定的**（D15 砍掉 `sys_permission`/`sys_role_permission`），所以**没有**「修改角色权限点」接口。前端管理页的权限矩阵为只读展示；二阶段加回字典表后补 `PUT /admin/roles/{roleId}/perms`。
+
+---
+
+## 3. 数据源管理
+
+### 3.1 数据源列表（管理视图）
+
+#### GET `/api/v1/admin/datasources`
+
+权限点：`ds`。与 Phase 1 `GET /datasources`（个人视图）不同，本接口返回全量 + 管理字段。
+
+**查询参数**：`tier`、`status`、`dbType`、`keyword`、`page`/`size`。
+
+**响应 `data`（PageResult\<AdminDsItem\>）**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `records[].id` / `dsCode` / `dsName` | | |
+| `records[].dbType` | string | `MYSQL` / `SQLSERVER` |
+| `records[].host` / `port` / `dbName` / `schemaName` | | |
+| `records[].tier` / `status` | string | |
+| `records[].exportRowThreshold` | integer | |
+| `records[].isStmtWhitelistEnabled` | boolean | 放行名单开关（D14 止血阀） |
+| `records[].roIpWhitelist` | string\|null | 只读凭证 IP 白名单 |
+| `records[].connectTimeoutSec` / `maxConnections` | integer | |
+| `records[].remark` | string\|null | |
+| `records[].credentials` | object[] | `[{credType, username, status, lastRotatedAt, keyId}]`——**无任何密文** |
+| `records[].auditorCount` | integer | 候选池人数 |
+
+### 3.2 登记数据源
+
+#### POST `/api/v1/admin/datasources`
+
+权限点：`ds`。
+
+**请求体（DsUpsertRequest）**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|:-:|---|
+| `dsCode` | string(32) | ✔ | 业务编码，唯一 |
+| `dsName` | string(128) | ✔ | 显示名 |
+| `dbType` | string | ✔ | `MYSQL` / `SQLSERVER` |
+| `host` / `port` / `dbName` | | ✔ | |
+| `schemaName` | string\|null | — | 仅 SQL Server |
+| `tier` | string | ✔ | `L1`/`L2`/`L3`（FR-DS-1 必须指定） |
+| `exportRowThreshold` | integer | — | 默认 10000 |
+| `isStmtWhitelistEnabled` | boolean | — | 默认 true |
+| `roIpWhitelist` | string\|null | — | |
+| `connectTimeoutSec` / `maxConnections` | integer | — | 默认 10 |
+| `remark` | string\|null | — | |
+| `credentials` | object[] | ✔ | 三类账号：`[{credType: RO_READONLY|RW_EXEC|RW_ADMIN, username, password}]`——口令仅出现在本请求，AES-256-GCM 加密落库后**不可再读取** |
+
+**服务端动作**：落 `ds_datasource` + 三条 `ds_credential`（密文）；写 `audit_change_log(category='DATASOURCE', action='CREATE', bizType='DATASOURCE')`。
+
+**响应 `data`**：`AdminDsItem`（同 3.1 单项）。
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 422 | 42201 | `dsCode` 重复 / 三类账号不齐 / 口令为空 |
+
+### 3.3 修改数据源
+
+#### PUT `/api/v1/admin/datasources/{dsId}`
+
+权限点：`ds`。请求体同 3.2，但 `credentials` **可选**且只允许整体替换指定 `credType` 的口令（不支持单独读改）。
+
+**特殊约束**：
+
+- `tier` 变更 → 写 `audit_change_log(action='TIER_CHANGE', from_value=旧, to_value=新)`；`L1→L3` 须请求体带 `tierChangeReason`（缺 → `42202`，FR-DS-4 敏感操作）
+- `isStmtWhitelistEnabled` 变更 → 写 `action='WHITELIST_TOGGLE'`
+- `status` 变更（启停）→ 写 `action='STATUS_CHANGE'`；停用后该库下所有授权**即时失效**（下发时过滤，不删记录）
+
+**响应 `data`**：`AdminDsItem`。
+
+### 3.4 轮换凭证
+
+#### POST `/api/v1/admin/datasources/{dsId}/credentials/rotate`
+
+权限点：`ds`。按数据源一键轮换指定类型凭证（FR-2.8）。
+
+**请求体**：`{ "credType": "RO_READONLY" | "RW_EXEC" | "RW_ADMIN", "newPassword": string }`。
+
+**服务端动作**：旧凭证 `status='ROTATING'` → 新建 ACTIVE 凭证（新 `secret_key_id`）→ 旧凭证 `DISABLED`；写 `audit_change_log(category='DATASOURCE', action='CRED_ROTATE', bizType='CREDENTIAL')`。客户端**下次登录**拿到新只读凭证（Phase 1 客户端零凭证，此条针对二阶段恢复直连后的形态）。
+
+**响应 `data`**：`{ credType, status: 'ACTIVE', lastRotatedAt }`。
+
+---
+
+## 4. 用户数据源授权
+
+> 「第一道授权闸门」的配置入口。一行 = 人 × 库 × 表；`table_name='*'` 表示整库；**具体表行优先于 `*` 行，冲突取更严者**（[01 域 §4 匹配规则](../../doc/db_design/01-用户与权限域.md)）。
+
+### 4.1 授权清单
+
+#### GET `/api/v1/admin/grants`
+
+权限点：`grant`。
+
+**查询参数**：`userId`、`dsId`、`page`/`size`。
+
+**响应 `data`（PageResult\<GrantItem\>）**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `records[].grantId` | integer | `sys_user_ds_grant.id` |
+| `records[].userId` / `userName` / `deptName` | | |
+| `records[].dsId` / `dsName` / `dsCode` | | |
+| `records[].tableName` | string | `*` = 整库 |
+| `records[].canQuery` / `canSubmit` | boolean | |
+| `records[].grantedByName` | string\|null | |
+| `records[].grantedAt` / `updatedAt` | string | |
+
+### 4.2 设置授权
+
+#### PUT `/api/v1/admin/grants`
+
+权限点：`grant`。批量 upsert（按 `userId + dsId + tableName` 定位）。
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|:-:|---|
+| `items` | object[] | ✔ | `[{userId, dsId, tableName, canQuery, canSubmit}]`，最多 100 条 |
+| `reason` | string(255) | ✔ | 调整原因（写审计） |
+
+**联动规则（服务端强制，不信任客户端传值）**
+
+1. `canSubmit=1` → 自动置 `canQuery=1`
+2. `canQuery=0` → 自动置 `canSubmit=0`
+3. 冲突取更严者：与既有 `*` 行 / 精确行并存时，任一为 0 则该能力为 0
+
+**服务端动作**：upsert `sys_user_ds_grant`；写 `audit_change_log(category='GRANT', action='GRANT'/'REVOKE', bizType='GRANT', bizId=授权行 id, extra={canQuery:{from,to}, canSubmit:{from,to}})`。
+
+**响应 `data`**：`{ updated: integer }`。
+
+> **删除授权**不单设接口——把该项 `canQuery=false & canSubmit=false` 即等于收回（行保留供审计追溯，与「离职不删记录」一致）。
+
+---
+
+## 5. 审核人配置
+
+### 5.1 查看候选池
+
+#### GET `/api/v1/admin/datasources/{dsId}/auditors`
+
+权限点：`auditor`。返回该库全部候选审核人（含停用）。
+
+**响应 `data`（DsAuditorItem[]）**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `userId` / `name` / `deptName` | | |
+| `auditorKind` | string | `AUDITOR` / `OWNER` |
+| `isActive` | boolean | 停用后不再出现在提单候选 |
+| `createdAt` | string | |
+
+### 5.2 调整候选池
+
+#### PUT `/api/v1/admin/datasources/{dsId}/auditors`
+
+权限点：`auditor`。全量替换式维护。
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|:-:|---|
+| `members` | object[] | ✔ | `[{userId, auditorKind, isActive}]` |
+| `reason` | string(255) | ✔ | |
+
+**校验**：
+
+- 同一 `userId` 不可重复（`uk_ds_user`）
+- `auditorKind='OWNER'` 至少 1 人（L1 库 `require_owner=1` 依赖 Owner 在池中；不足时返回 `42202`，msg 提示「L1 库候选池必须含数据 Owner」）
+- 提交人本人若在池中，不影响——自审禁止在**提单时**由服务端剔除
+
+**服务端动作**：diff 新增 / 移除 / 改 kind；写 `audit_change_log(category='AUDITOR', action='ADD'/'REMOVE'/'UPDATE', bizType='AUDITOR')`。
+
+**响应 `data`**：调整后的 `DsAuditorItem[]`。
+
+---
+
+## 6. 审批策略矩阵
+
+### 6.1 查看矩阵
+
+#### GET `/api/v1/admin/policy-matrix`
+
+权限点：`cfg`。返回 `policy_approval_matrix` 全部 9 行（L1/L2/L3 × READ_ONLY/NORMAL/HIGH_RISK）。
+
+**响应 `data`（PolicyMatrixItem[]）**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | integer | |
+| `dsTier` | string | `L1`/`L2`/`L3` |
+| `stmtClass` | string | `READ_ONLY` / `NORMAL` / `HIGH_RISK` |
+| `minApprovers` | integer | 0=免审批 / 1=单人 / ≥2=会签 |
+| `requireOwner` | boolean | |
+| `notifyAuditors` | boolean | 提单后企微通知 |
+| `enabled` | boolean | 停用行判定时跳过 |
+| `updatedByName` | string\|null | 最近修改人 |
+| `updatedAt` | string | |
+
+### 6.2 修改矩阵行
+
+#### PUT `/api/v1/admin/policy-matrix/{id}`
+
+权限点：`cfg`。逐行修改。
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|:-:|---|
+| `minApprovers` | integer | ✔ | 0~10 |
+| `requireOwner` | boolean | ✔ | |
+| `notifyAuditors` | boolean | — | |
+| `enabled` | boolean | — | |
+| `reason` | string(255) | ✔ | 调整原因 |
+
+**约束**：
+
+- `dsTier` / `stmtClass` **不可改**（唯一键 `uk_tier_class`，组合变更等于删行重建，不提供）
+- `minApprovers=0` 仅允许出现在 `L3+NORMAL`（服务端校验：其它组合传 0 → `42202`，防止误把 L1 库改成免审批）
+- L1 的两个非只读行强制 `minApprovers ≥ 2 && requireOwner=true`（违反 → `42202`）
+
+**服务端动作**：更新 + 写 `audit_change_log(category='POLICY', action='UPDATE'/'ENABLE'/'DISABLE', bizType='POLICY', extra={minApprovers:{from,to}, requireOwner:{from,to}})`。
+
+**响应 `data`**：调整后的 `PolicyMatrixItem`。
+
+> **判定快照不受影响**：矩阵改了只影响**新提交**的工单；已提工单的 `stmtClass / minApprovers / requireOwner` 是提交时的快照，不回溯重算（[db_design README §4.2 第 2 条](../../doc/db_design/README.md)）。
+
+---
+
+## 7. FR 对照
+
+| 接口 | 需求编号 |
+|---|---|
+| `POST /admin/users` | FR-1.2 修订（管理员预建档替代首次登录自动建档）、FR-6.1（登录人员管理） |
+| `GET /admin/users` | FR-1.5（禁启用入口）、FR-6.1（用户列表） |
+| `POST /admin/users/{userId}/roles` | FR-6.1（用户与角色管理；D13 权限跟随人） |
+| `POST /admin/users/{userId}/status` | FR-1.5（禁用/启用）、40103 即时生效 |
+| `GET /admin/roles` | FR-6.1（角色与权限点，Phase 1 只读展示） |
+| `GET /admin/datasources` | FR-2.1~2.5（管理视图） |
+| `POST /admin/datasources` | FR-2.1（登记）、FR-2.2（三类账号分离）、FR-2.3（加密落库） |
+| `PUT /admin/datasources/{dsId}` | FR-2.5（启停）、FR-DS-4（分级变更留痕 + L1→L3 二次确认） |
+| `POST /admin/datasources/{dsId}/credentials/rotate` | FR-2.8（凭证轮换） |
+| `GET /admin/grants` / `PUT /admin/grants` | §7.8.2（用户×数据源授权：可查询/可提单、联动规则、三处生效） |
+| `GET/PUT /admin/datasources/{dsId}/auditors` | FR-6.3（候选池 ≥1 人 + Owner） |
+| `GET /admin/policy-matrix` / `PUT /admin/policy-matrix/{id}` | D1/D6（矩阵即策略）、FR-6.4（阈值类参数 Phase 1 为代码常量，矩阵是唯一可配策略） |

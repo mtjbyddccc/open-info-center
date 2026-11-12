@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.infocenter.mapper.AuditExportLogMapper">
+
+    <!--
+      append-only：本文件只提供 INSERT 与 SELECT，绝不提供 UPDATE / DELETE。
+      被拒绝的导出同样要写一条（deny_reason 有值、is_approved=0）。
+    -->
+    <sql id="cols">
+        id, event_time, user_id, user_name, dept_name, ds_id, ds_name, db_type,
+        table_name, row_count, columns_json, file_sha256, file_size, export_channel,
+        is_approved, approve_ticket_no, deny_reason, source, ip, client_version, created_at
+    </sql>
+
+    <sql id="filter">
+        <where>
+            <if test="userId != null">AND `user_id` = #{userId}</if>
+            <if test="dsId != null">AND `ds_id` = #{dsId}</if>
+            <if test="tableName != null">AND `table_name` = #{tableName}</if>
+            <if test="from != null">AND `event_time` &gt;= #{from}</if>
+            <if test="to != null">AND `event_time` &lt;= #{to}</if>
+        </where>
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `audit_export_log`
+          (`event_time`, `user_id`, `user_name`, `dept_name`, `ds_id`, `ds_name`, `db_type`,
+           `table_name`, `row_count`, `columns_json`, `file_sha256`, `file_size`, `export_channel`,
+           `is_approved`, `approve_ticket_no`, `deny_reason`, `source`, `ip`, `client_version`)
+        VALUES
+          (#{eventTime}, #{userId}, #{userName}, #{deptName}, #{dsId}, #{dsName}, #{dbType},
+           #{tableName}, COALESCE(#{rowCount}, 0), #{columnsJson}, #{fileSha256}, #{fileSize},
+           COALESCE(#{exportChannel}, 'CLIENT'), COALESCE(#{isApproved}, 0),
+           #{approveTicketNo}, #{denyReason}, COALESCE(#{source}, 'CLIENT'), #{ip}, #{clientVersion})
+    </insert>
+
+    <select id="listByConditions" resultType="cn.infocenter.domain.entity.AuditExportLog">
+        SELECT <include refid="cols"/>
+        FROM `audit_export_log`
+        <include refid="filter"/>
+        ORDER BY `event_time` DESC, `id` DESC
+        LIMIT #{offset}, #{size}
+    </select>
+
+    <select id="countByConditions" resultType="long">
+        SELECT COUNT(*)
+        FROM `audit_export_log`
+        <include refid="filter"/>
+    </select>
+
+</mapper>

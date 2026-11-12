@@ -1,0 +1,721 @@
+openapi: 3.0.3
+
+info:
+  title: InfoCenter 平台服务端 API
+  version: 1.0.0-phase1
+  description: |
+    # InfoCenter 平台服务端 · 阶段 1（地基 + 登录闭环）接口契约
+
+    ## 总体约定
+
+    | 项 | 约定 |
+    |---|---|
+    | 前缀 | 所有路径以 `/api/v1` 开头 |
+    | 传输 | HTTPS（生产）；JSON 编码 UTF-8 |
+    | 鉴权 | `Authorization: Bearer <accessToken>` |
+    | 响应包装 | 所有接口统一返回 `{code, msg, data}`；`code=0` 表示成功 |
+    | 失败语义 | HTTP 状态码**同时**表达语义；失败时 `data` 缺省，`msg` 为可直接展示给用户的中文文案 |
+    | 时间格式 | `yyyy-MM-dd HH:mm:ss`（不带时区，与库内 `DATETIME(3)` 一致） |
+    | 空值 | `null` 字段整体省略（`spring.jackson.default-property-inclusion=non_null`） |
+
+    ## 模型 B：客户端零凭证
+
+    本服务端是**唯一的 SQL 执行方**。客户端不持有任何数据库账号密码，
+    连查询语句都由服务端代为执行。因此：
+
+    - 所有下发到客户端的数据结构中**不含** `secret_cipher` / `secret_iv` / 账号 / 口令；
+    - `RW_EXEC` / `RW_ADMIN` 等级的执行账号**永不下发**；
+    - 客户端提交 SQL 时，服务端**重做解析**，不信任客户端给出的等级与可写集合结论。
+
+    ## 角色 → 功能权限点（服务端与客户端必须一致）
+
+    | 角色 code | 权限点短码 |
+    |---|---|
+    | `USER` | `wb` `export` `submit` |
+    | `AUDITOR` | `wb` `export` `submit` `approve` `audit` |
+    | `ADMIN` | 全部 11 个：`wb` `export` `submit` `approve` `audit` `usermgr` `role` `grant` `ds` `auditor` `cfg` |
+
+    角色可叠加，取并集。`/api/v1/me` 返回的 `role` 是最高角色（`ADMIN` > `AUDITOR` > `USER`），供客户端做单值判断。
+
+    ## 会话语义
+
+    - **无状态 JWT**：服务端不落会话表，访问令牌自签自验；
+    - **静默续期**：客户端运行期间每 30 分钟调一次 `/api/v1/auth/refresh`，用户无感；
+    - **App 关闭即销毁内存凭证**：由客户端负责（令牌只存内存，不写 localStorage）；
+    - **禁用即时生效**：服务端每次请求都校验 `sys_user.status`，禁用账号立刻失效，不等令牌过期。
+
+    ## 版本强控
+
+    客户端版本低于 `infocenter.min-client-version`（默认 `1.0.0`）一律拒绝，
+    登录时返回 `40304`，已登录请求返回 `40304`。
+  license:
+    name: Proprietary
+
+servers:
+  - url: http://127.0.0.1:8080
+    description: 本地开发
+  - url: https://{host}
+    description: 生产环境
+    variables:
+      host:
+        default: infocenter.example.com
+
+tags:
+  - name: 健康检查
+    description: 存活探测
+  - name: 认证
+    description: 扫码登录闭环、票据换发、静默续期、登出
+  - name: 用户
+    description: 当前登录用户档案
+  - name: 数据源
+    description: 当前用户可见的数据源清单（第一道授权闸门）
+
+paths:
+
+  # ==================================================================
+  # 健康检查
+  # ==================================================================
+  /api/v1/ping:
+    get:
+      tags: [健康检查]
+      summary: 存活探测
+      description: |
+        免鉴权。用于负载均衡 / 容器存活探针。
+        返回服务端当前时间，格式 `yyyy-MM-dd HH:mm:ss`。
+      security: []
+      responses:
+        '200':
+          description: 服务正常
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PingData'
+              example:
+                code: 0
+                msg: ok
+                data:
+                  status: UP
+                  serverTime: '2026-11-10 15:23:39'
+
+  # ==================================================================
+  # 认证
+  # ==================================================================
+  /api/v1/auth/wecom/callback:
+    get:
+      tags: [认证]
+      summary: 企微 OAuth 回调
+      description: |
+        免鉴权。用户在企微客户端扫码授权后，企微带着 `code` 回跳到这里。
+
+        处理链路：用 `code` 换企微身份 → 查库（管理员预建档校验，auto-create-user=false）→ 签发一次性票据（60 秒有效）→ 302 跳回客户端自定义协议。
+
+        **失败时同样 302 回客户端**（带 `error` 参数），避免用户在浏览器里看到空白页。
+
+        **本地调试**：dev-login-enabled=true 时可加 `format=json`，跳过 302 直接返回
+        `{code:0, data:{ticket}}`（未预建档返回 `{code:40301}`）——
+        Postman 等工具无法跟随 `infocenter://` 自定义协议跳转。生产环境行为不变（恒 302）。
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: true
+          description: 企微 OAuth 授权码（本地 dev 模式下为登录名 sys_user.username）
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: false
+          description: 原样透传回客户端的状态值（防 CSRF 用）
+          schema:
+            type: string
+        - name: format
+          in: query
+          required: false
+          description: '本地调试参数（仅 dev-login-enabled=true 生效）：format=json 时直接返回票据 JSON 而非 302'
+          schema:
+            type: string
+            enum: [json]
+      responses:
+        '302':
+          description: |
+            跳转到客户端自定义协议。成功时携带 `ticket`，失败时携带 `error`。
+            默认目标模板：`infocenter://login?ticket={ticket}`
+          headers:
+            Location:
+              schema:
+                type: string
+              example: 'infocenter://login?ticket=9f2c1e0a7b8d4c5f'
+        '200':
+          description: 票据（仅本地调试 format=json 时返回）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          ticket: {type: string}
+              example:
+                code: 0
+                msg: ok
+                data:
+                  ticket: 9f2c1e0a7b8d4c5f
+        '403':
+          description: 未预建档登录名（40301，仅本地调试 format=json 时以 JSON 返回；302 形态带 error 参数回跳）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 回调内部异常（无法重定向时的兜底）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/auth/exchange:
+    post:
+      tags: [认证]
+      summary: 一次性票据换发令牌
+      description: |
+        免鉴权。客户端拿到企微回调下发的票据后，用它换一对令牌。
+
+        票据**一次性**：消费后立即作废（重复兑换返回 `40101`/票据无效）；
+        有效期 60 秒，超时需重新扫码。
+
+        兑换成功会写一条 `audit_change_log` 登录审计（category=`LOGIN`，action=`LOGIN`）。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExchangeRequest'
+            example:
+              ticket: 9f2c1e0a7b8d4c5f
+              clientVersion: 1.0.0
+      responses:
+        '200':
+          description: 兑换成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TokenResponse'
+              example:
+                code: 0
+                msg: ok
+                data:
+                  accessToken: eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJpbmZvY2VudGVyLXNlcnZlciIs...
+                  refreshToken: eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJpbmZvY2VudGVyLXNlcnZlciIs...
+                  tokenType: Bearer
+                  expiresIn: 1800
+                  user:
+                    key: george
+                    name: 吴威
+                    dept: 总裁室
+                    roleTxt: 普通用户
+                    role: USER
+                    roles: [USER]
+                    perms: [wb, export, submit]
+                    minClientVersion: 1.0.0
+        '401':
+          description: 票据无效 / 已消费 / 过期
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 客户端版本过低（40304）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 参数校验失败（42201）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/auth/refresh:
+    post:
+      tags: [认证]
+      summary: 静默续期
+      description: |
+        免鉴权（凭 `refreshToken` 本身证明身份）。
+
+        客户端运行期间每 30 分钟调一次，用户无感。
+
+        **续期会重新从库里取角色与权限**：角色被回收后，旧令牌续不出新权限。
+        账号被禁用时，续期直接失败。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+            example:
+              refreshToken: eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJpbmZvY2VudGVyLXNlcnZlciIs...
+              clientVersion: 1.0.0
+      responses:
+        '200':
+          description: 续期成功，返回**全新**的一对令牌（旧令牌随之作废）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TokenResponse'
+        '401':
+          description: 刷新令牌无效 / 过期 / 类型不对（40104）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 客户端版本过低（40304）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/auth/logout:
+    post:
+      tags: [认证]
+      summary: 登出
+      description: |
+        需要鉴权。服务端**无状态，没有会话可吊销** —— 真正的凭证销毁在客户端
+        （清空内存里的令牌）。本接口只负责留痕（写一条 `LOGOUT` 审计）。
+
+        因此调用本接口后，旧访问令牌在自然过期前**仍然可用**；
+        若需立即失效，请走「禁用账号」通道（禁用即时生效）。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: 已登出
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+              example:
+                code: 0
+                msg: ok
+        '401':
+          description: 未登录或令牌无效（40101 / 40102）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/auth/dev-login:
+    post:
+      tags: [认证]
+      summary: 本地开发模拟登录
+      description: |
+        免鉴权。**仅在 `infocenter.auth.dev-login-enabled=true` 时存在**，
+        生产环境调用返回 `404`（接口不存在）。
+
+        走的是与企微回调**完全相同**的路径（查身份 → 建档校验 → 票据 → 换发），
+        因此本地能真实跑到准入校验逻辑，而不是被 mock 掉。
+
+        `userId` 直接当作**登录名（`sys_user.username`，旧系统共享表的登录名列）**；
+        **默认（auto-create-user=false）库中不存在该登录名则拒绝登录**「账号尚未开通」
+        ——测试账号须为已建档用户，或由管理台预建档。
+        配置 `infocenter.auth.auto-create-user=true` 时保留旧的自动建档行为。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DevLoginRequest'
+            example:
+              userId: george
+              clientVersion: 1.0.0
+      responses:
+        '200':
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TokenResponse'
+        '404':
+          description: 接口不存在（生产环境）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 客户端版本过低（40304）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  # ==================================================================
+  # 用户
+  # ==================================================================
+  /api/v1/me:
+    get:
+      tags: [用户]
+      summary: 当前登录用户档案
+      description: |
+        需要鉴权。返回身份、角色与**功能权限点**列表。
+
+        客户端用它决定菜单与按钮的可见性；服务端仍会在每个受控接口上
+        用 `@RequiresPerm` 二次校验，**客户端的可见性判断不构成安全依据**。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/UserProfile'
+              example:
+                code: 0
+                msg: ok
+                data:
+                  key: george
+                  name: 吴威
+                  dept: 总裁室
+                  roleTxt: 普通用户
+                  role: USER
+                  roles: [USER]
+                  perms: [wb, export, submit]
+                  minClientVersion: 1.0.0
+        '401':
+          description: 未登录 / 令牌无效 / 账号被禁用（40101 / 40102 / 40103）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 客户端版本过低（40304）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  # ==================================================================
+  # 数据源
+  # ==================================================================
+  /api/v1/datasources:
+    get:
+      tags: [数据源]
+      summary: 当前用户可见的数据源清单
+      description: |
+        需要鉴权 + 权限点 `wb`（工作台）。
+
+        **这是第一道授权闸门（L-B 维度：人 × 库 × 表）**：
+        没授权 = 完全看不见 —— 不下发清单、提单页不可选、服务端二次校验拒绝。
+
+        过滤条件：`sys_user_ds_grant` 中 `can_query=1` 或 `can_submit=1`，
+        且数据源本身 `status=ENABLED`。
+
+        返回项**不含任何凭证字段**（无账号、无口令、无密文）。
+      responses:
+        '200':
+          description: 成功（无授权时返回空数组）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/DataSourceView'
+              example:
+                code: 0
+                msg: ok
+                data:
+                  - id: 1
+                    dsCode: prod-order-db
+                    dsName: 订单生产库
+                    dbType: MYSQL
+                    host: 10.20.30.41
+                    port: 3306
+                    dbName: order_center
+                    tier: L1
+                    exportRowThreshold: 10000
+                    canQuery: true
+                    canSubmit: true
+                    grantedTables: [t_order]
+                    remark: 订单主库
+                  - id: 4
+                    dsCode: dev-sandbox-db
+                    dsName: 开发沙箱库
+                    dbType: MYSQL
+                    host: 10.20.30.99
+                    port: 3306
+                    dbName: sandbox
+                    tier: L3
+                    exportRowThreshold: 1000
+                    canQuery: true
+                    canSubmit: true
+                    grantedTables: ['*']
+                    remark: 开发沙箱，整库授权
+        '401':
+          description: 未登录 / 令牌无效 / 账号被禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 权限不足（40301）或客户端版本过低（40304）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        `Authorization: Bearer <accessToken>`。
+        访问令牌由 `/api/v1/auth/exchange` 或 `/api/v1/auth/refresh` 签发，
+        默认有效期 1800 秒。**只放在内存里，不写 localStorage / 磁盘。**
+
+  schemas:
+
+    ApiResponse:
+      type: object
+      required: [code, msg]
+      properties:
+        code:
+          type: integer
+          description: |
+            业务状态码。`0` = 成功。
+            完整取值见 [错误码](#错误码)。
+          example: 0
+        msg:
+          type: string
+          description: 提示文案。成功为 `ok`；失败为可直接展示给用户的中文说明。
+          example: ok
+        data:
+          description: 业务数据。失败时缺省（null 字段整体省略）。
+
+    ErrorResponse:
+      type: object
+      required: [code, msg]
+      properties:
+        code:
+          type: integer
+          example: 40101
+        msg:
+          type: string
+          example: 未登录或缺少访问令牌
+
+    PingData:
+      type: object
+      properties:
+        status:
+          type: string
+          example: UP
+        serverTime:
+          type: string
+          format: date-time
+          description: 服务端当前时间，`yyyy-MM-dd HH:mm:ss`
+          example: '2026-11-10 15:23:39'
+
+    ExchangeRequest:
+      type: object
+      required: [ticket, clientVersion]
+      properties:
+        ticket:
+          type: string
+          description: 企微回调下发的一次性票据（60 秒有效，用后即焚）
+          example: 9f2c1e0a7b8d4c5f
+        clientVersion:
+          type: string
+          description: 客户端版本号，用于版本强控
+          example: 1.0.0
+
+    RefreshRequest:
+      type: object
+      required: [refreshToken, clientVersion]
+      properties:
+        refreshToken:
+          type: string
+          description: 刷新令牌（默认有效期 7 天）
+        clientVersion:
+          type: string
+          description: 客户端版本号，用于版本强控
+          example: 1.0.0
+
+    DevLoginRequest:
+      type: object
+      required: [userId, clientVersion]
+      properties:
+        userId:
+          type: string
+          description: 登录名（`sys_user.username`，本地模拟登录时直接作为身份；未预建档则 40301）
+          example: george
+        clientVersion:
+          type: string
+          example: 1.0.0
+
+    TokenResponse:
+      type: object
+      required: [accessToken, refreshToken, tokenType, expiresIn, user]
+      properties:
+        accessToken:
+          type: string
+          description: 访问令牌，默认有效期 1800 秒
+        refreshToken:
+          type: string
+          description: 刷新令牌，默认有效期 604800 秒（7 天）
+        tokenType:
+          type: string
+          enum: [Bearer]
+        expiresIn:
+          type: integer
+          format: int64
+          description: 访问令牌有效期（秒）
+          example: 1800
+        user:
+          $ref: '#/components/schemas/UserProfile'
+
+    UserProfile:
+      type: object
+      description: |
+        对应客户端的 `CurrentUser`，服务端额外携带角色与权限点。
+      required: [key, name, roleTxt, role, roles, perms]
+      properties:
+        key:
+          type: string
+          description: 登录名（`sys_user.username`，客户端的 `key`）
+          example: george
+        name:
+          type: string
+          description: 姓名（旧表 nickname 列）
+          example: 吴威
+        dept:
+          type: string
+          description: 部门名称（旧表 deptname 列）
+          example: 总裁室
+        roleTxt:
+          type: string
+          description: 角色显示名（多角色时用「、」连接）
+          example: 普通用户
+        role:
+          type: string
+          description: 最高角色 code（ADMIN > AUDITOR > USER），供客户端单值判断
+          enum: [USER, AUDITOR, ADMIN]
+          example: USER
+        roles:
+          type: array
+          description: 全部角色 code 列表（角色可叠加）
+          items:
+            type: string
+            enum: [USER, AUDITOR, ADMIN]
+        perms:
+          type: array
+          description: 功能权限点短码列表
+          items:
+            type: string
+            enum: [wb, export, submit, approve, audit, usermgr, role, grant, ds, auditor, cfg]
+          example: [wb, export, submit]
+        minClientVersion:
+          type: string
+          description: 当前平台要求的最低客户端版本
+          example: 1.0.0
+
+    DataSourceView:
+      type: object
+      description: |
+        数据源视图。**不含任何凭证字段** —— 模型 B 下客户端拿不到数据库账号密码，
+        所有 SQL 由服务端代为执行；`RW_EXEC` / `RW_ADMIN` 账号永不下发。
+      required: [id, dsCode, dsName, dbType, host, port, dbName, tier, canQuery, canSubmit, grantedTables]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 1
+        dsCode:
+          type: string
+          description: 业务编码
+          example: prod-order-db
+        dsName:
+          type: string
+          description: 显示名
+          example: 订单生产库
+        dbType:
+          type: string
+          enum: [MYSQL, SQLSERVER]
+          example: MYSQL
+        host:
+          type: string
+          example: 10.20.30.41
+        port:
+          type: integer
+          example: 3306
+        dbName:
+          type: string
+          example: order_center
+        tier:
+          type: string
+          description: 安全分级
+          enum: [L1, L2, L3]
+          example: L1
+        exportRowThreshold:
+          type: integer
+          description: 导出行数阈值（超过需走导出审批）
+          example: 10000
+        canQuery:
+          type: boolean
+          description: 当前用户是否可查询
+        canSubmit:
+          type: boolean
+          description: 当前用户是否可提单
+        grantedTables:
+          type: array
+          description: 已授权的表名列表；`["*"]` 表示整库授权
+          items:
+            type: string
+          example: [t_order]
+        remark:
+          type: string
+          description: 备注
+          example: 订单主库
+
+security:
+  - bearerAuth: []

@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.infocenter.mapper.SysUserMapper">
+
+    <!-- sys_user 为沿用旧系统的共享表，结构不动：本项目的列映射见 SysUser 实体注释。
+         未使用的旧列（password/level_id/birthday 等）不出现在任何 SQL 中。 -->
+    <sql id="cols">
+        id, username, wecom_userid, nickname AS name, dept_code AS dept_id, deptname AS dept_name,
+        phone AS mobile, icon AS avatar_url,
+        create_time AS created_at, update_time AS updated_at
+    </sql>
+
+    <sql id="statusExpr">
+        CASE
+            WHEN `deleted` = 1 THEN 'LEFT'
+            WHEN `status` = 0  THEN 'DISABLED'
+            ELSE 'ACTIVE'
+        END AS status_text
+    </sql>
+
+    <!-- status 原始 int 列已由 statusExpr 推导为枚举字面值（status_text），直接映射到 status 属性 -->
+    <resultMap id="sysUserMap" type="cn.infocenter.domain.entity.SysUser">
+        <id property="id" column="id"/>
+        <result property="username" column="username"/>
+        <result property="wecomUserid" column="wecom_userid"/>
+        <result property="name" column="name"/>
+        <result property="deptId" column="dept_id"/>
+        <result property="deptName" column="dept_name"/>
+        <result property="email" column="email"/>
+        <result property="mobile" column="mobile"/>
+        <result property="avatarUrl" column="avatar_url"/>
+        <result property="status" column="status_text"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <select id="selectById" resultMap="sysUserMap">
+        SELECT <include refid="cols"/>, <include refid="statusExpr"/>
+        FROM `sys_user` WHERE `id` = #{id}
+    </select>
+
+    <select id="selectByWecomUserid" resultMap="sysUserMap">
+        SELECT <include refid="cols"/>, <include refid="statusExpr"/>
+        FROM `sys_user` WHERE `wecom_userid` = #{wecomUserid}
+    </select>
+
+    <select id="selectByUsername" resultMap="sysUserMap">
+        SELECT <include refid="cols"/>, <include refid="statusExpr"/>
+        FROM `sys_user` WHERE `username` = #{username}
+    </select>
+
+    <select id="selectAll" resultMap="sysUserMap">
+        SELECT <include refid="cols"/>, <include refid="statusExpr"/>
+        FROM `sys_user` ORDER BY `id`
+    </select>
+
+    <!-- 仅管理员预建档（V1.1）使用：status=1 启用、deleted=0 未删、username 取 wecomUserid 兜底
+         （旧列 username 有唯一索引，登录名与企微 UserID 一致，源系统可识别） -->
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `sys_user`
+          (`wecom_userid`, `nickname`, `deptname`, `phone`, `icon`, `username`, `status`, `deleted`)
+        VALUES
+          (#{wecomUserid}, #{name}, #{deptName}, #{mobile}, #{avatarUrl},
+           COALESCE(#{wecomUserid}, ''), 1, 0)
+    </insert>
+
+    <!-- 同步企微资料（姓名 / 部门 / 手机 / 头像），只覆盖非空字段；
+         不触碰 username / password 等源系统维护列 -->
+    <update id="syncProfile">
+        UPDATE `sys_user`
+        <set>
+            <if test="name != null">`nickname` = #{name},</if>
+            <if test="deptId != null">`dept_code` = #{deptId},</if>
+            <if test="deptName != null">`deptname` = #{deptName},</if>
+            <if test="mobile != null">`phone` = #{mobile},</if>
+            <if test="avatarUrl != null">`icon` = #{avatarUrl},</if>
+        </set>
+        WHERE `id` = #{id}
+    </update>
+
+    <!-- 旧表无 last_login_at 列：登录留痕以 audit_change_log(LOGIN) 为准，本语句为无害占位 -->
+    <update id="updateLastLoginAt">
+        UPDATE `sys_user` SET `update_time` = `update_time` WHERE `id` = #{id} AND #{id} IS NOT NULL
+    </update>
+
+    <!-- 状态写入拆回旧列：ACTIVE→(1,0)；DISABLED→(0,0)；LEFT→(1,1)。
+         禁用/启用走 status 列（源系统同义），离职不删行。 -->
+    <update id="updateStatus">
+        UPDATE `sys_user`
+        SET `status` = <choose>
+                          <when test="status.name() == 'ACTIVE'">1</when>
+                          <otherwise>0</otherwise>
+                       </choose>,
+            `deleted` = <choose>
+                          <when test="status.name() == 'LEFT'">1</when>
+                          <otherwise>0</otherwise>
+                        </choose>
+        WHERE `id` = #{id}
+    </update>
+
+</mapper>

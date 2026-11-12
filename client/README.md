@@ -9,6 +9,26 @@
 - electron-builder（出 NSIS 安装包）
 - 样式沿用 prototype/ 的设计体系（CSS 直接复用）
 
+## 环境准备
+
+```bash
+cd client
+npm install
+```
+
+- Node 20+ / npm 10+；npm 源已切到 `https://registry.npmmirror.com`（国内镜像，`npm config set registry ...` 可改回官方源）
+- npm 11 的 `allow-scripts` 策略会拦下 postinstall，需放行一次：
+  `npm approve-scripts electron esbuild vue-demi`（否则 vite 构建缺 esbuild 二进制、Electron 起不来）
+
+环境变量（模板见 `.env.example`，复制为 `.env.local` 后填写，已被根 `.gitignore` 忽略）：
+
+| 变量 | 说明 |
+| --- | --- |
+| `VITE_API_BASE_URL` | 服务端 API 前缀，如 `http://127.0.0.1:8080/api/v1` |
+| `VITE_USE_MOCK` | 是否走本地 mock 数据（阶段 1 为 `true`，接真实服务端后置 `false`） |
+
+类型定义在 `src/env.d.ts`，新增变量记得同步。
+
 ## 开发命令
 
 ```bash
@@ -109,6 +129,13 @@ client/
 
 **只替换 src/mock/api.ts**。它导出 api.{auth,ds,query,ticket,grant,audit,admin}，
 签名按服务端契约设计（异步、失败抛错、返回纯数据）。页面组件只依赖这个对象。
+
+服务端契约在 `server/api/openapi.yaml`（OpenAPI 3.0.3，可直接导入 Postman / Apifox）。
+阶段 1 已实现的 8 个接口：ping、企微回调、票据换发、静默续期、登出、
+本地模拟登录、`/api/v1/me`、`/api/v1/datasources`。
+
+统一响应 `{code, msg, data}`，`code=0` 为成功；失败时 `data` 缺省、`msg` 可直接展示。
+接真实服务端时把 `VITE_USE_MOCK` 置为 `false`，HTTP 基址取 `VITE_API_BASE_URL`。
 
 以下几件事已经在 mock 层里按服务端语义实现了，**接真实服务端时不要挪回组件**：
 

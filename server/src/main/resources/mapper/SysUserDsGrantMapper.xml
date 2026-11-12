@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.infocenter.mapper.SysUserDsGrantMapper">
+
+    <sql id="cols">
+        id, user_id, ds_id, table_name, can_query, can_submit, granted_by, granted_at, updated_at
+    </sql>
+
+    <select id="selectByUserId" resultType="cn.infocenter.domain.entity.SysUserDsGrant">
+        SELECT <include refid="cols"/> FROM `sys_user_ds_grant` WHERE `user_id` = #{userId} ORDER BY `id`
+    </select>
+
+    <select id="selectByUserAndDs" resultType="cn.infocenter.domain.entity.SysUserDsGrant">
+        SELECT <include refid="cols"/>
+        FROM `sys_user_ds_grant`
+        WHERE `user_id` = #{userId} AND `ds_id` = #{dsId}
+        ORDER BY `table_name`
+    </select>
+
+    <select id="selectByUserDsTable" resultType="cn.infocenter.domain.entity.SysUserDsGrant">
+        SELECT <include refid="cols"/>
+        FROM `sys_user_ds_grant`
+        WHERE `user_id` = #{userId} AND `ds_id` = #{dsId} AND `table_name` = #{tableName}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `sys_user_ds_grant`
+          (`user_id`, `ds_id`, `table_name`, `can_query`, `can_submit`, `granted_by`)
+        VALUES
+          (#{userId}, #{dsId},
+           COALESCE(#{tableName}, '*'),
+           COALESCE(#{canQuery}, 0),
+           COALESCE(#{canSubmit}, 0),
+           #{grantedBy})
+    </insert>
+
+    <!--
+      授权位联动（见 doc/db_design/01-用户与权限域.md §4）：
+        ① can_submit=1 → 自动开 can_query（能提单必然能查）
+        ② can_query=0  → 自动关 can_submit（关查询联动关提单）
+        ③ 两条同时命中且取值冲突 → 取更严者（deny 优先）
+    -->
+    <update id="update">
+        UPDATE `sys_user_ds_grant`
+        SET `can_query` =
+            <choose>
+                <when test="canQuery == true">1</when>
+                <when test="canQuery == false">0</when>
+                <when test="canSubmit == true">1</when>
+                <otherwise>`can_query`</otherwise>
+            </choose>,
+            `can_submit` =
+            <choose>
+                <when test="canQuery == false">0</when>
+                <when test="canSubmit == true">1</when>
+                <when test="canSubmit == false">0</when>
+                <otherwise>`can_submit`</otherwise>
+            </choose>
+        WHERE `id` = #{id}
+    </update>
+
+    <delete id="deleteById">
+        DELETE FROM `sys_user_ds_grant` WHERE `id` = #{id}
+    </delete>
+
+    <select id="selectDsIdsByUser" resultType="java.lang.Long">
+        SELECT DISTINCT `ds_id` FROM `sys_user_ds_grant`
+        WHERE `user_id` = #{userId}
+        <choose>
+            <when test="canQueryOnly == true">
+                AND `can_query` = 1
+            </when>
+            <otherwise>
+                AND (`can_query` = 1 OR `can_submit` = 1)
+            </otherwise>
+        </choose>
+        ORDER BY `ds_id`
+    </select>
+
+</mapper>

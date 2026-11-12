@@ -1,0 +1,46 @@
+# =====================================================================
+# 本地开发配置（profile: local）
+#
+# 仅覆盖「非敏感」项；口令与密钥仍由环境变量注入：
+#   export INFOCENTER_DB_PASSWORD=...
+#   export INFOCENTER_JWT_SECRET=...
+#   export INFOCENTER_CREDENTIAL_KEY=...
+#
+# 启动方式：
+#   ./mvnw spring-boot:run -Dspring-boot.run.profiles=local
+# =====================================================================
+server:
+  port: ${INFOCENTER_PORT:8099}
+
+spring:
+  datasource:
+    # 连接信息统一由 .local/env.sh 注入，此处只给默认值
+    url: ${INFOCENTER_DB_URL:jdbc:mysql://mysql8-test.nbhooya.net:3307/center_security?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true}
+    username: ${INFOCENTER_DB_USERNAME:dev_security}
+    password: ${INFOCENTER_DB_PASSWORD:}
+  flyway:
+    # 本地库由脚本统一管理，迁移失败立刻暴露
+    clean-disabled: true
+
+infocenter:
+  auth:
+    # 本地打开企微模拟登录，方便在没有企微应用的情况下跑通闭环
+    dev-login-enabled: ${INFOCENTER_DEV_LOGIN_ENABLED:true}
+    wecom:
+      callback-url: ${WECOM_CALLBACK_URL:http://127.0.0.1:8080/api/v1/auth/wecom/callback}
+
+logging:
+  level:
+    cn.infocenter: DEBUG
+
+# Swagger / OpenAPI：仅本地放开，供接口自测与后续接口血缘分析取契约
+springdoc:
+  api-docs:
+    enabled: true
+    path: /v3/api-docs
+  swagger-ui:
+    enabled: true
+    path: /swagger-ui.html
+    # 按 tag 分组排序，tags 按 Ping → Auth → 用户 → 数据源 顺序展示
+    tags-sorter: alpha
+    operations-sorter: method
