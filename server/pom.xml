@@ -103,6 +103,12 @@
       <version>2.1.22</version>
     </dependency>
 
+    <!-- 仅密码加密工具（BCryptPasswordEncoder），不引入 Spring Security 过滤器链 -->
+    <dependency>
+      <groupId>org.springframework.security</groupId>
+      <artifactId>spring-security-crypto</artifactId>
+    </dependency>
+
     <!-- Lombok -->
     <dependency>
       <groupId>org.projectlombok</groupId>
@@ -121,6 +127,26 @@
   <build>
     <finalName>infocenter-server</finalName>
     <plugins>
+      <!--
+        Lombok 注解处理必须显式声明处理器路径：
+        JDK 23 起 javac 不再从 classpath 自动发现注解处理器（JEP 变更），
+        不配这段会报 "找不到符号: getXxx()"，即 Lombok 生成的 getter 全缺失。
+        对 JDK 21 及以下同样正确（行为等价，只是更明确）。
+      -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          <annotationProcessorPaths>
+            <path>
+              <groupId>org.projectlombok</groupId>
+              <artifactId>lombok</artifactId>
+              <version>${lombok.version}</version>
+            </path>
+          </annotationProcessorPaths>
+        </configuration>
+      </plugin>
+
       <plugin>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>

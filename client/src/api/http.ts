@@ -1,0 +1,163 @@
+/**
+ * api/http.ts · 统一 HTTP 适配器
+ *
+ * 职责（业务代码不感知 HTTP 细节）：
+ *  - 拼基址、注入 `Bearer` 令牌与 `X-Client-Version`
+ *  - 拆统一响应体 `{code,msg,data}`：`code===0` 返回 `data`，否则抛 {@link ApiError}
+ *  - 40101/40102（令牌缺失/失效）自动静默续期并重试一次
+ *  - 续期失败 / 账号被禁用 → 清空内存令牌并通知上层回登录页
+ *
+ * 依赖方向：http → session（单向）。续期动作由 auth store 注册进来，
+ * 避免 http 反向依赖 pinia / 路由。
+ */
+import { API_BASE, CLIENT_VERSION } from './config'
+import { tokens } from './session'
+
+/** 服务端统一响应体 */
+interface Envelope<T> {
+  code: number
+  msg: string
+  data?: T
+}
+
+/** 业务错误：`code` 为服务端错误码（如 40301），`status` 为 HTTP 状态码 */
+export class ApiError extends Error {
+  readonly code: number
+  readonly status: number
+
+  constructor(code: number, message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.code = code
+    this.status = status
+  }
+}
+
+export interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+  /** JSON 请求体；`undefined` 表示无请求体 */
+  body?: unknown
+  /** 是否携带访问令牌，默认 true */
+  auth?: boolean
+  /** 令牌失效时是否允许续期重试，默认 true */
+  retryOnAuthError?: boolean
+  signal?: AbortSignal
+}
+
+/** 可以靠续期恢复的错误码：令牌缺失 / 令牌无效 */
+const RETRYABLE_AUTH_CODES = new Set([40101, 40102])
+
+let refreshHandler: (() => Promise<void>) | null = null
+let sessionExpiredHandler: (() => void) | null = null
+let refreshing: Promise<void> | null = null
+
+/** 由 auth store 注册：用 refreshToken 换一对新令牌 */
+export function setRefreshHandler(fn: (() => Promise<void>) | null): void {
+  refreshHandler = fn
+}
+
+/** 由路由层注册：会话彻底失效时回登录页 */
+export function setSessionExpiredHandler(fn: (() => void) | null): void {
+  sessionExpiredHandler = fn
+}
+
+/** 供 UI 展示"中心服务在线" */
+export function notifySessionExpired(): void {
+  tokens.clear()
+  sessionExpiredHandler?.()
+}
+
+async function send<T>(path: string, options: RequestOptions): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'X-Client-Version': CLIENT_VERSION,
+  }
+  const accessToken = tokens.accessToken
+  if (options.auth !== false && accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`
+  }
+
+  let body: string | undefined
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    body = JSON.stringify(options.body)
+  }
+
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      body,
+      signal: options.signal,
+    })
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err
+    throw new ApiError(-1, '无法连接中心服务，请确认服务端已启动', 0)
+  }
+
+  const text = await res.text()
+  let payload: Envelope<T> | null = null
+  if (text) {
+    try {
+      payload = JSON.parse(text) as Envelope<T>
+    } catch {
+      throw new ApiError(-1, `服务端返回了非 JSON 响应（HTTP ${res.status}）`, res.status)
+    }
+  }
+
+  if (!res.ok || (payload && payload.code !== 0)) {
+    const code = payload?.code ?? -res.status
+    const msg = payload?.msg || `请求失败（HTTP ${res.status}）`
+    throw new ApiError(code, msg, res.status)
+  }
+  return (payload?.data ?? undefined) as T
+}
+
+async function tryRefresh(): Promise<boolean> {
+  if (!refreshHandler || !tokens.refreshToken) return false
+  if (!refreshing) {
+    refreshing = refreshHandler().finally(() => {
+      refreshing = null
+    })
+  }
+  try {
+    await refreshing
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 发送请求并按统一响应体拆包。
+ *
+ * @throws {ApiError} 业务失败 / 网络失败 / 未登录
+ */
+export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  try {
+    return await send<T>(path, options)
+  } catch (err) {
+    if (!(err instanceof ApiError)) throw err
+
+    const canRetry = options.auth !== false
+      && options.retryOnAuthError !== false
+      && RETRYABLE_AUTH_CODES.has(err.code)
+
+    if (canRetry && (await tryRefresh())) {
+      return send<T>(path, { ...options, retryOnAuthError: false })
+    }
+
+    // 会话不可恢复：令牌缺失/失效/账号被禁用
+    // 注意：公开接口（auth:false）不做此处理 —— 密码登录失败不能把已有会话踹掉
+    if (options.auth !== false && err.status === 401 && err.code !== 40104) {
+      notifySessionExpired()
+    }
+    throw err
+  }
+}
+
+/** 公开接口（不携带令牌、不触发续期） */
+export function requestPublic<T>(path: string, options: Omit<RequestOptions, 'auth' | 'retryOnAuthError'> = {}): Promise<T> {
+  return request<T>(path, { ...options, auth: false, retryOnAuthError: false })
+}

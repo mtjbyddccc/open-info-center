@@ -15,6 +15,13 @@ export default defineConfig({
   server: {
     port: 5173,
     open: false,
+    // 开发期直连本地服务端（local profile 默认 8099），避免浏览器 CORS 预检
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:8099',
+        changeOrigin: true,
+      },
+    },
   },
   build: {
     outDir: 'dist',

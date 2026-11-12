@@ -2,8 +2,10 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="cn.infocenter.mapper.SysUserMapper">
 
-    <!-- sys_user 为沿用旧系统的共享表，结构不动：本项目的列映射见 SysUser 实体注释。
-         未使用的旧列（password/level_id/birthday 等）不出现在任何 SQL 中。 -->
+    <!-- sys_user 为沿用旧系统的共享表（与 kpi-360 同一张用户表），结构不动：
+         列映射见 SysUser 实体注释。未使用的旧列（level_id/birthday 等）不出现在任何 SQL 中；
+         password 只在 selectPasswordByUsername（登录校验）读取，不参与 cols，
+         不出现在列表 / 详情 / 序列化响应里。 -->
     <sql id="cols">
         id, username, wecom_userid, nickname AS name, dept_code AS dept_id, deptname AS dept_name,
         phone AS mobile, icon AS avatar_url,
@@ -39,14 +41,15 @@
         FROM `sys_user` WHERE `id` = #{id}
     </select>
 
-    <select id="selectByWecomUserid" resultMap="sysUserMap">
-        SELECT <include refid="cols"/>, <include refid="statusExpr"/>
-        FROM `sys_user` WHERE `wecom_userid` = #{wecomUserid}
-    </select>
-
     <select id="selectByUsername" resultMap="sysUserMap">
         SELECT <include refid="cols"/>, <include refid="statusExpr"/>
         FROM `sys_user` WHERE `username` = #{username}
+    </select>
+
+    <!-- 登录口令校验：只取 password 列的 BCrypt 密文（$2a$10$... 60 字符）。
+         与 kpi-360 口径一致 —— 该列由源系统写入 BCrypt，本系统只读比对，不改写。 -->
+    <select id="selectPasswordByUsername" resultType="java.lang.String">
+        SELECT `password` FROM `sys_user` WHERE `username` = #{username}
     </select>
 
     <select id="selectAll" resultMap="sysUserMap">

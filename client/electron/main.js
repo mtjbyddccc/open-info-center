@@ -4,20 +4,21 @@
  * 职责（对应 doc/开发文档.md §5.1 进程结构）：
  *  - 创建主窗口，开启 contextIsolation（渲染进程不可直接访问 Node）
  *  - 通过 preload 暴露具名 IPC 通道白名单
- *  - 拦截自定义协议 infocenter://login?ticket=... （企微扫码回调）
  *  - 单实例锁（避免多开导致会话混乱）
  *
  * 安全基线（见 doc/开发文档.md §9）：
  *  - nodeIntegration: false + contextIsolation: true + sandbox
  *  - 禁止任意 navigate、禁止新窗口
- *  - 只读凭证永远不落盘，只在主进程内存（本阶段为 mock，尚未接入）
+ *  - 令牌只存渲染进程内存，落盘不发生
+ *
+ * 注：原 infocenter:// 自定义协议（企微扫码登录回跳）已于 2026-11-12 移除 ——
+ * 登录改为内网统一账号密码，不再需要浏览器回跳客户端。
  */
 const { app, BrowserWindow, shell, ipcMain } = require('electron')
 const path = require('node:path')
 
 const isDev = !app.isPackaged
 const DEV_URL = 'http://localhost:5173'
-const PROTOCOL = 'infocenter'
 
 /** 单实例：第二次启动直接聚焦已有窗口 */
 const gotLock = app.requestSingleInstanceLock()
@@ -31,35 +32,6 @@ if (!gotLock) {
       win.focus()
     }
   })
-}
-
-/** 注册自定义协议（企微扫码登录回调 infocenter://login?ticket=xxx） */
-if (process.defaultApp) {
-  if (process.argv.length >= 2) {
-    app.setAsDefaultProtocolClient(PROTOCOL, process.execPath, [path.resolve(process.argv[1])])
-  }
-} else {
-  app.setAsDefaultProtocolClient(PROTOCOL)
-}
-
-/** 从命令行参数里取自定义协议 URL（Windows 通过第二实例传参） */
-function findProtocolArg(argv) {
-  return argv.find((a) => a.startsWith(`${PROTOCOL}://`))
-}
-
-/** 把 infocenter://login?ticket=xxx 转成渲染进程可路由的 hash */
-function handleProtocolUrl(url, win) {
-  if (!url || !win) return
-  try {
-    const u = new URL(url)
-    const ticket = u.searchParams.get('ticket') || ''
-    // 交给渲染进程处理换票（真实实现：换 JWT + 只读凭证）
-    win.webContents.send('protocol:login', { ticket })
-    win.show()
-    win.focus()
-  } catch (e) {
-    console.error('[protocol] 解析失败', url, e)
-  }
 }
 
 let mainWindow = null
@@ -121,9 +93,6 @@ function createWindow() {
   mainWindow.on('closed', () => {
     mainWindow = null
   })
-
-  // 处理启动时带进来的协议参数（Windows 首启）
-  handleProtocolUrl(findProtocolArg(process.argv), mainWindow)
 }
 
 /* ============================================================
@@ -162,11 +131,6 @@ ipcMain.handle('shell:openExternal', async (_e, url) => {
 /* ============================================================
    生命周期
 ============================================================ */
-
-app.on('open-url', (event, url) => {
-  event.preventDefault()
-  handleProtocolUrl(url, mainWindow)
-})
 
 app.whenReady().then(() => {
   createWindow()

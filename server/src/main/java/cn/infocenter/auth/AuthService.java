@@ -1,7 +1,7 @@
 package cn.infocenter.auth;
 
 import cn.infocenter.audit.AuditService;
-import cn.infocenter.auth.dto.ExchangeRequest;
+import cn.infocenter.auth.dto.PasswordLoginRequest;
 import cn.infocenter.auth.dto.RefreshRequest;
 import cn.infocenter.auth.dto.TokenResponse;
 import cn.infocenter.auth.dto.UserProfile;
@@ -30,7 +30,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 认证域业务逻辑：建档、票据换发、静默续期、登出、档案加载。
+ * 认证域业务逻辑：账号密码登录、静默续期、登出、档案加载。
  *
  * <p>会话语义（本次会话的关键决策）：
  * <ul>
@@ -39,6 +39,9 @@ import java.util.Set;
  *   <li><b>App 关闭即销毁凭证</b>：由客户端保证（令牌只在内存）；</li>
  *   <li><b>禁用即时生效</b>：每次请求校验 {@code sys_user.status}，不等令牌过期。</li>
  * </ul>
+ *
+ * <p><b>不建账号、不改口令</b>：账号与口令由源系统（OA / kpi-360）维护，
+ * 本服务只做 BCrypt 比对。原「企微扫码 + 首次登录建档」链路已于 2026-11-12 移除。
  */
 @Service
 public class AuthService {
@@ -47,125 +50,131 @@ public class AuthService {
 
     private final SysUserMapper sysUserMapper;
     private final SysUserRoleMapper sysUserRoleMapper;
-    private final WeComClient weComClient;
-    private final LoginTicketService ticketService;
     private final JwtService jwtService;
     private final AuditService auditService;
     private final AuthProperties authProps;
     private final InfocenterProperties infocenterProps;
     private final JwtProperties jwtProps;
+    private final LoginAttemptService loginAttemptService;
+    private final PasswordVerifier passwordVerifier;
 
     public AuthService(SysUserMapper sysUserMapper,
                        SysUserRoleMapper sysUserRoleMapper,
-                       WeComClient weComClient,
-                       LoginTicketService ticketService,
                        JwtService jwtService,
                        AuditService auditService,
                        AuthProperties authProps,
                        InfocenterProperties infocenterProps,
-                       JwtProperties jwtProps) {
+                       JwtProperties jwtProps,
+                       LoginAttemptService loginAttemptService,
+                       PasswordVerifier passwordVerifier) {
         this.sysUserMapper = sysUserMapper;
         this.sysUserRoleMapper = sysUserRoleMapper;
-        this.weComClient = weComClient;
-        this.ticketService = ticketService;
         this.jwtService = jwtService;
         this.auditService = auditService;
         this.authProps = authProps;
         this.infocenterProps = infocenterProps;
         this.jwtProps = jwtProps;
+        this.loginAttemptService = loginAttemptService;
+        this.passwordVerifier = passwordVerifier;
     }
 
     // ------------------------------------------------------------------
-    // 企微回调
-    // ------------------------------------------------------------------
-
-    /**
-     * 处理企微 OAuth 回调：用授权码换用户身份、建档、签发一次性票据。
-     *
-     * @param code 企微授权码
-     * @return 一次性登录票据
-     */
-    @Transactional
-    public String handleWeComCallback(String code) {
-        WeComUserInfo info = weComClient.fetchUserByCode(code);
-        SysUser user = resolveOrCreateUser(info);
-        ensureActive(user);
-        return ticketService.issue(user.getId(), user.getWecomUserid());
-    }
-
-    /**
-     * 查出用户，不存在则首次登录自动建档，并同步企微资料。
-     *
-     * <p>建档是「首次登录自动同步姓名部门」需求的落地（FR-1.2 / FR-1.5）。
-     * 登录匹配键为 {@code username}（旧表登录名列，唯一）。
-     */
-    private SysUser resolveOrCreateUser(WeComUserInfo info) {
-        SysUser existing = sysUserMapper.selectByUsername(info.wecomUserid());
-        if (existing != null) {
-            syncProfileIfNeeded(existing, info);
-            return existing;
-        }
-        if (!authProps.isAutoCreateUser()) {
-            throw new BizException(ErrorCode.PERM_DENIED,
-                    "账号尚未开通，请联系管理员在管理台创建后再登录");
-        }
-        SysUser fresh = SysUser.builder()
-                .username(info.wecomUserid())
-                .wecomUserid(info.wecomUserid())
-                .name(info.name() != null && !info.name().isBlank() ? info.name() : info.wecomUserid())
-                .deptId(info.deptId())
-                .deptName(info.deptName())
-                .email(info.email())
-                .mobile(info.mobile())
-                .avatarUrl(info.avatarUrl())
-                .status(UserStatus.ACTIVE)
-                .build();
-        sysUserMapper.insert(fresh);
-        log.info("首次登录自动建档：username={} name={}", fresh.getUsername(), fresh.getName());
-        return fresh;
-    }
-
-    /** 同步企微资料（只覆盖非空字段；全空则跳过，避免生成空 SET 子句） */
-    private void syncProfileIfNeeded(SysUser user, WeComUserInfo info) {
-        SysUser patch = SysUser.builder()
-                .id(user.getId())
-                .name(info.name())
-                .deptId(info.deptId())
-                .deptName(info.deptName())
-                .email(info.email())
-                .mobile(info.mobile())
-                .avatarUrl(info.avatarUrl())
-                .build();
-        boolean any = patch.getName() != null || patch.getDeptId() != null || patch.getDeptName() != null
-                || patch.getEmail() != null || patch.getMobile() != null || patch.getAvatarUrl() != null;
-        if (any) {
-            sysUserMapper.syncProfile(patch);
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // 票据换发 / 续期
+    // 账号密码登录
     // ------------------------------------------------------------------
 
     /**
-     * 用一次性票据换发令牌。
+     * 账号密码登录（内网部署主路径）。
      *
-     * @param req 票据 + 客户端版本
-     * @param ip  客户端 IP
+     * <p><b>口令全程不明文比较</b>：共享表 {@code sys_user.password} 存的就是 BCrypt 密文
+     * （与参考项目 kpi-360 一致，初始口令 {@code 123456} 在库里也是密文），
+     * 登录直接 {@code BCrypt.checkpw} 比对。本系统 Phase 1 不提供改密接口，
+     * 因此<b>只读不改写</b>该列，改密仍由源系统负责。
+     *
+     * <p>防暴力破解：同一账号连续失败达到 {@code max-login-attempts} 次后锁定
+     * {@code lock-minutes} 分钟（内存计数，见 {@link LoginAttemptService} 的边界说明）。
+     *
+     * <p>账号枚举防护：
+     * <ul>
+     *   <li>「用户不存在」与「密码错」返回<b>同一提示</b>（{@code 40105}）；</li>
+     *   <li>账号不存在/无口令时也会跑一次 BCrypt（{@link PasswordVerifier#burnTime}），抹平耗时差异。</li>
+     * </ul>
+     *
+     * @param req 账号 + 明文口令 + 客户端版本
+     * @param ip  客户端 IP（写审计）
      */
-    public TokenResponse exchange(ExchangeRequest req, String ip) {
-        Long userId = ticketService.consume(req.ticket());
-        SysUser user = sysUserMapper.selectById(userId);
+    public TokenResponse loginByPassword(PasswordLoginRequest req, String ip) {
+        String username = req.username().trim();
+
+        // ① 锁定期内直接拒绝：放在查库之前，避免被用来探测账号是否存在
+        if (loginAttemptService.isLocked(username)) {
+            long remainSec = loginAttemptService.remainingLockSeconds(username);
+            long mins = Math.max(1, (remainSec + 59) / 60);
+            auditService.loginFail(username, "账号处于登录锁定期", ip, req.clientVersion());
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
+                    "密码错误次数过多，账号已锁定，请 " + mins + " 分钟后再试");
+        }
+
+        SysUser user = sysUserMapper.selectByUsername(username);
+
+        // ② 账号不存在：跑一次 BCrypt 抹平时序，不做任何明文比较
         if (user == null) {
-            throw new BizException(ErrorCode.USER_DISABLED, "账号不存在，请重新登录");
+            passwordVerifier.burnTime(req.password());
+            throw rejectLogin(username, ip, req.clientVersion());
         }
-        ensureActive(user);
-        checkClientVersion(req.clientVersion());
+
+        // ③ 取共享表里的 BCrypt 密文直接比对（kpi-360 口径）
+        String stored = sysUserMapper.selectPasswordByUsername(username);
+        if (stored == null || stored.isEmpty()) {
+            passwordVerifier.burnTime(req.password());
+            log.warn("账号 {} 在 sys_user.password 无口令值，拒绝登录。", username);
+            throw rejectLogin(username, ip, req.clientVersion());
+        }
+        if (!passwordVerifier.matches(req.password(), stored)) {
+            throw rejectLogin(username, ip, req.clientVersion());
+        }
+
+        // ④ 账号状态与版本强控（失败也留痕）
+        try {
+            ensureActive(user);
+            checkClientVersion(req.clientVersion());
+        } catch (BizException e) {
+            auditService.loginFail(username, e.getMessage(), ip, req.clientVersion());
+            throw e;
+        }
+
+        // ⑤ 成功：清零计数 → 签发令牌 → 写审计
+        loginAttemptService.onSuccess(username);
         sysUserMapper.updateLastLoginAt(user.getId(), LocalDateTime.now());
         TokenResponse response = issueTokens(user, req.clientVersion());
-        auditService.login(loginUserOf(user, req.clientVersion()), ip, req.clientVersion());
+        auditService.login(loginUserOf(user, req.clientVersion()), ip, req.clientVersion(),
+                "账号密码登录成功");
+        log.info("密码登录成功：username={} name={} roles={}",
+                user.getUsername(), user.getName(), roleCodesOf(user.getId()));
         return response;
     }
+
+    /**
+     * 统一的登录失败处理：累加失败计数 + 写审计 + 返回 40105。
+     *
+     * <p>「用户不存在」「无凭据」「口令错」三种情况文案<b>完全一致</b>，不泄露账号是否存在。
+     * 文案里带剩余次数，方便合法用户知道还有几次机会。
+     */
+    private BizException rejectLogin(String username, String ip, String clientVersion) {
+        loginAttemptService.onFailure(username);
+        int used = loginAttemptService.failureCount(username);
+        int left = Math.max(0, authProps.getMaxLoginAttempts() - used);
+        // 审计只记账号与结论，绝不记口令 / 哈希
+        auditService.loginFail(username, "账号或密码错误", ip, clientVersion);
+        log.warn("密码登录失败：username={} 已失败={} 剩余={} ip={}", username, used, left, ip);
+        String msg = left > 0
+                ? "用户名或密码错误（再错 " + left + " 次将锁定账号）"
+                : "用户名或密码错误，账号已锁定，请 " + authProps.getLockMinutes() + " 分钟后再试";
+        return new BizException(ErrorCode.LOGIN_FAILED, msg);
+    }
+
+    // ------------------------------------------------------------------
+    // 静默续期
+    // ------------------------------------------------------------------
 
     /**
      * 静默续期：用刷新令牌换一对新令牌。

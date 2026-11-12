@@ -64,7 +64,7 @@ tags:
   - name: 健康检查
     description: 存活探测
   - name: 认证
-    description: 扫码登录闭环、票据换发、静默续期、登出
+    description: 账号密码登录、静默续期、登出
   - name: 用户
     description: 当前登录用户档案
   - name: 数据源
@@ -105,106 +105,45 @@ paths:
   # ==================================================================
   # 认证
   # ==================================================================
-  /api/v1/auth/wecom/callback:
-    get:
-      tags: [认证]
-      summary: 企微 OAuth 回调
-      description: |
-        免鉴权。用户在企微客户端扫码授权后，企微带着 `code` 回跳到这里。
-
-        处理链路：用 `code` 换企微身份 → 查库（管理员预建档校验，auto-create-user=false）→ 签发一次性票据（60 秒有效）→ 302 跳回客户端自定义协议。
-
-        **失败时同样 302 回客户端**（带 `error` 参数），避免用户在浏览器里看到空白页。
-
-        **本地调试**：dev-login-enabled=true 时可加 `format=json`，跳过 302 直接返回
-        `{code:0, data:{ticket}}`（未预建档返回 `{code:40301}`）——
-        Postman 等工具无法跟随 `infocenter://` 自定义协议跳转。生产环境行为不变（恒 302）。
-      security: []
-      parameters:
-        - name: code
-          in: query
-          required: true
-          description: 企微 OAuth 授权码（本地 dev 模式下为登录名 sys_user.username）
-          schema:
-            type: string
-        - name: state
-          in: query
-          required: false
-          description: 原样透传回客户端的状态值（防 CSRF 用）
-          schema:
-            type: string
-        - name: format
-          in: query
-          required: false
-          description: '本地调试参数（仅 dev-login-enabled=true 生效）：format=json 时直接返回票据 JSON 而非 302'
-          schema:
-            type: string
-            enum: [json]
-      responses:
-        '302':
-          description: |
-            跳转到客户端自定义协议。成功时携带 `ticket`，失败时携带 `error`。
-            默认目标模板：`infocenter://login?ticket={ticket}`
-          headers:
-            Location:
-              schema:
-                type: string
-              example: 'infocenter://login?ticket=9f2c1e0a7b8d4c5f'
-        '200':
-          description: 票据（仅本地调试 format=json 时返回）
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/ApiResponse'
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        properties:
-                          ticket: {type: string}
-              example:
-                code: 0
-                msg: ok
-                data:
-                  ticket: 9f2c1e0a7b8d4c5f
-        '403':
-          description: 未预建档登录名（40301，仅本地调试 format=json 时以 JSON 返回；302 形态带 error 参数回跳）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: 回调内部异常（无法重定向时的兜底）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiResponse'
-
-  /api/v1/auth/exchange:
+  /api/v1/auth/login:
     post:
       tags: [认证]
-      summary: 一次性票据换发令牌
+      summary: 账号密码登录（内网部署主路径）
       description: |
-        免鉴权。客户端拿到企微回调下发的票据后，用它换一对令牌。
+        免鉴权。用企业内网统一账号登录 —— 口令比对旧系统共享表 `sys_user.password`，
+        本项目**不自建密码体系**：不新增密码列、不提供改密接口，账号与口令由源系统维护。
 
-        票据**一次性**：消费后立即作废（重复兑换返回 `40101`/票据无效）；
-        有效期 60 秒，超时需重新扫码。
+        **口令校验**：`sys_user.password` 存的就是 **BCrypt 密文**（60 字符，`$2a$10$` 前缀，
+        与参考项目 kpi-360 同一套口令——初始口令 `123456` 在库里也是密文），
+        服务端直接 `BCrypt.checkpw` 比对。**代码中不存在任何明文比较路径**。
 
-        兑换成功会写一条 `audit_change_log` 登录审计（category=`LOGIN`，action=`LOGIN`）。
+        本系统 **只读不改写** 该列（全代码库无 `UPDATE sys_user SET password=...`），
+        改密由源系统（OA / kpi-360）负责，改后**立即生效**（无副本、无同步延迟）。
+
+        **防暴力破解**：同一账号连续失败 `max-login-attempts`（默认 5）次后锁定
+        `lock-minutes`（默认 5）分钟，锁定期内即使口令正确也拒绝（`42901`）。
+        计数在内存（单实例有效）。
+
+        **防账号枚举**：「用户不存在」与「口令错误」返回同一错误码 `40105` 与同一提示，
+        且账号不存在时也会跑一次 BCrypt 抹平耗时差异。
+
+        **为何只用密码登录**：系统部署在内网，网络策略不开放外网出口，
+        企微 OAuth 回跳（需外网可达域名 + 可信域名备案）在客户环境不可行。
+        原企微扫码链路（`wecom/callback` + `exchange`）与 `dev-login` 已于 2026-11-12 全部移除。
       security: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ExchangeRequest'
+              $ref: '#/components/schemas/PasswordLoginRequest'
             example:
-              ticket: 9f2c1e0a7b8d4c5f
+              username: chenbaowei
+              password: '******'
               clientVersion: 1.0.0
       responses:
         '200':
-          description: 兑换成功
+          description: 登录成功
           content:
             application/json:
               schema:
@@ -214,29 +153,19 @@ paths:
                     properties:
                       data:
                         $ref: '#/components/schemas/TokenResponse'
-              example:
-                code: 0
-                msg: ok
-                data:
-                  accessToken: eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJpbmZvY2VudGVyLXNlcnZlciIs...
-                  refreshToken: eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJpbmZvY2VudGVyLXNlcnZlciIs...
-                  tokenType: Bearer
-                  expiresIn: 1800
-                  user:
-                    key: george
-                    name: 吴威
-                    dept: 总裁室
-                    roleTxt: 普通用户
-                    role: USER
-                    roles: [USER]
-                    perms: [wb, export, submit]
-                    minClientVersion: 1.0.0
         '401':
-          description: 票据无效 / 已消费 / 过期
+          description: |
+            账号或口令错误（`40105`，不区分用户是否存在）；
+            账号被禁用/离职（`40103`）
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+            examples:
+              loginFailed:
+                value: { code: 40105, msg: 用户名或密码错误（再错 4 次将锁定账号） }
+              userDisabled:
+                value: { code: 40103, msg: 账号状态为「已禁用」，请联系管理员 }
         '403':
           description: 客户端版本过低（40304）
           content:
@@ -244,11 +173,20 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '422':
-          description: 参数校验失败（42201）
+          description: 参数校验失败（42201，如用户名为空 / 口令为空）
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 连续失败次数超限，账号处于锁定期（42901）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+            example:
+              code: 42901
+              msg: 密码错误次数过多，账号已锁定，请 5 分钟后再试
 
   /api/v1/auth/refresh:
     post:
@@ -324,56 +262,6 @@ paths:
                 msg: ok
         '401':
           description: 未登录或令牌无效（40101 / 40102）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-
-  /api/v1/auth/dev-login:
-    post:
-      tags: [认证]
-      summary: 本地开发模拟登录
-      description: |
-        免鉴权。**仅在 `infocenter.auth.dev-login-enabled=true` 时存在**，
-        生产环境调用返回 `404`（接口不存在）。
-
-        走的是与企微回调**完全相同**的路径（查身份 → 建档校验 → 票据 → 换发），
-        因此本地能真实跑到准入校验逻辑，而不是被 mock 掉。
-
-        `userId` 直接当作**登录名（`sys_user.username`，旧系统共享表的登录名列）**；
-        **默认（auto-create-user=false）库中不存在该登录名则拒绝登录**「账号尚未开通」
-        ——测试账号须为已建档用户，或由管理台预建档。
-        配置 `infocenter.auth.auto-create-user=true` 时保留旧的自动建档行为。
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/DevLoginRequest'
-            example:
-              userId: george
-              clientVersion: 1.0.0
-      responses:
-        '200':
-          description: 登录成功
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/ApiResponse'
-                  - type: object
-                    properties:
-                      data:
-                        $ref: '#/components/schemas/TokenResponse'
-        '404':
-          description: 接口不存在（生产环境）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '403':
-          description: 客户端版本过低（40304）
           content:
             application/json:
               schema:
@@ -511,7 +399,7 @@ components:
       bearerFormat: JWT
       description: |
         `Authorization: Bearer <accessToken>`。
-        访问令牌由 `/api/v1/auth/exchange` 或 `/api/v1/auth/refresh` 签发，
+        访问令牌由 `/api/v1/auth/login` 或 `/api/v1/auth/refresh` 签发，
         默认有效期 1800 秒。**只放在内存里，不写 localStorage / 磁盘。**
 
   schemas:
@@ -556,14 +444,21 @@ components:
           description: 服务端当前时间，`yyyy-MM-dd HH:mm:ss`
           example: '2026-11-10 15:23:39'
 
-    ExchangeRequest:
+    PasswordLoginRequest:
       type: object
-      required: [ticket, clientVersion]
+      required: [username, password, clientVersion]
       properties:
-        ticket:
+        username:
           type: string
-          description: 企微回调下发的一次性票据（60 秒有效，用后即焚）
-          example: 9f2c1e0a7b8d4c5f
+          description: 登录名（`sys_user.username`，唯一登录键）
+          example: chenbaowei
+        password:
+          type: string
+          description: |
+            明文口令，仅用于本次 BCrypt 校验，**不落库、不写日志**。
+            服务端比对 `sys_user.password`（BCrypt 密文）；本项目只读不修改口令。
+          format: password
+          writeOnly: true
         clientVersion:
           type: string
           description: 客户端版本号，用于版本强控
@@ -579,18 +474,6 @@ components:
         clientVersion:
           type: string
           description: 客户端版本号，用于版本强控
-          example: 1.0.0
-
-    DevLoginRequest:
-      type: object
-      required: [userId, clientVersion]
-      properties:
-        userId:
-          type: string
-          description: 登录名（`sys_user.username`，本地模拟登录时直接作为身份；未预建档则 40301）
-          example: george
-        clientVersion:
-          type: string
           example: 1.0.0
 
     TokenResponse:

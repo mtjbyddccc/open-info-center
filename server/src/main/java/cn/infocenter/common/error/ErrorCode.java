@@ -30,6 +30,8 @@ public enum ErrorCode {
     USER_DISABLED(40103, "账号已被禁用，请联系管理员", HttpStatus.UNAUTHORIZED),
     /** 刷新令牌无效或已过期，需重新扫码 */
     REFRESH_TOKEN_INVALID(40104, "登录状态已过期，请重新扫码登录", HttpStatus.UNAUTHORIZED),
+    /** 账号或密码错误（不区分「用户不存在」与「密码错」，避免账号枚举） */
+    LOGIN_FAILED(40105, "用户名或密码错误", HttpStatus.UNAUTHORIZED),
 
     // ---------------- 403 授权 ----------------
     /** 缺少所需功能权限点 */

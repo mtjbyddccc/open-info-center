@@ -22,13 +22,6 @@ spring:
     # 本地库由脚本统一管理，迁移失败立刻暴露
     clean-disabled: true
 
-infocenter:
-  auth:
-    # 本地打开企微模拟登录，方便在没有企微应用的情况下跑通闭环
-    dev-login-enabled: ${INFOCENTER_DEV_LOGIN_ENABLED:true}
-    wecom:
-      callback-url: ${WECOM_CALLBACK_URL:http://127.0.0.1:8080/api/v1/auth/wecom/callback}
-
 logging:
   level:
     cn.infocenter: DEBUG

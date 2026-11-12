@@ -12,6 +12,7 @@ rel-*/
 out/
 build/Release/
 *.tsbuildinfo
+server/target/
 
 # ============ 打包中间产物 ============
 client/release/
@@ -45,6 +46,9 @@ desktop.ini
 *.p12
 *.pfx
 !**/certs/.gitkeep
+
+# 本地机密（数据库口令 / JWT 密钥等）
+server/.local/
 
 # ============ Go 编译产物 ============
 server/bin/

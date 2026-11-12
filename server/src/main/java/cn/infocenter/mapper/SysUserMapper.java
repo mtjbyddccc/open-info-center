@@ -17,11 +17,20 @@ public interface SysUserMapper {
     /** 按主键查询 */
     SysUser selectById(@Param("id") Long id);
 
-    /** 按企微 UserID 查询 */
-    SysUser selectByWecomUserid(@Param("wecomUserid") String wecomUserid);
-
     /** 按登录名查询（登录匹配键，旧表 username 列，唯一） */
     SysUser selectByUsername(@Param("username") String username);
+
+    /**
+     * 按登录名取口令哈希（{@code password} 列，BCrypt 密文）。
+     *
+     * <p>与 kpi-360 一致：共享表 {@code sys_user.password} 存的就是 BCrypt
+     * （{@code $2a$10$...}，60 字符），登录直接比对即可，<b>无明文、无需另建凭据表</b>。
+     *
+     * <p>单独一条语句（不进 {@code cols}）：哈希不随列表 / 详情 / 序列化响应泄露。
+     *
+     * @return BCrypt 哈希；账号不存在或未设口令返回 {@code null}
+     */
+    String selectPasswordByUsername(@Param("username") String username);
 
     /** 查询全部用户（管理台列表用） */
     List<SysUser> selectAll();

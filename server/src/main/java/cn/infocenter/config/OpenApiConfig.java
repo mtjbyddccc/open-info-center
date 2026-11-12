@@ -33,7 +33,7 @@ public class OpenApiConfig {
         Info info = new Info()
                 .title("InfoCenter 平台服务端 API")
                 .description("数据库审计平台 · 中心服务端。响应统一包装 {code, msg, data}，code=0 成功。"
-                        + "鉴权方式：Swagger UI 右上角 Authorize 填入 dev-login 返回的 accessToken。"
+                        + "鉴权方式：Swagger UI 右上角 Authorize 填入 /api/v1/auth/login 返回的 accessToken。"
                         + "Phase 2 接口当前为契约先行（未实现），调用返回 404；实现进度见 server/api/。")
                 .version("1.0.0-phase1+phase2-contract");
 

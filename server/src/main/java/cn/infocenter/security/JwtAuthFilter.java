@@ -41,13 +41,11 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
     private static final Logger log = LoggerFactory.getLogger(JwtAuthFilter.class);
 
-    /** 免鉴权路径（登录闭环相关 + 健康检查） */
+    /** 免鉴权路径（登录相关 + 健康检查） */
     private static final Set<String> PUBLIC_PATHS = Set.of(
             "/api/v1/ping",
-            "/api/v1/auth/wecom/callback",
-            "/api/v1/auth/exchange",
+            "/api/v1/auth/login",
             "/api/v1/auth/refresh",
-            "/api/v1/auth/dev-login",
             "/actuator/health",
             // OpenAPI 文档（springdoc）：默认禁用，仅在 local profile 放开；
             // 这里的放行只是让 JWT 过滤器不拦，真正的开关在 springdoc.api-docs.enabled

@@ -46,14 +46,17 @@ cd server && source .local/env.sh
 
 ## 3. 测试账号矩阵（真实登录名，需先手工配授权）
 
-**登录方式**（`userId` = 登录名，非企微 UserID）：
+**登录方式**（唯一入口：账号密码，校验 `sys_user.password` 的 BCrypt 密文）：
 
 ```bash
-curl -s -X POST $BASE/api/v1/auth/dev-login \
+curl -s -X POST $BASE/api/v1/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"userId":"george","clientVersion":"1.0.0"}'
+  -d '{"username":"george","password":"123456","clientVersion":"1.0.0"}'
 # data.accessToken / data.refreshToken / data.user.role
 ```
+
+> 初始口令统一为 `123456`（库中为 BCrypt 密文）。
+> 原 `dev-login` / 企微扫码 / 票据换发三个接口已于 2026-11-12 全部移除。
 
 **已建档用户**（来自旧系统共享表，均可登录但默认零权限）：
 
@@ -101,19 +104,19 @@ INSERT INTO ds_auditor (ds_id,user_id,auditor_kind)
 
 ```
 BASE   = http://127.0.0.1:8099
-鉴权   = Authorization: Bearer <accessToken>        （dev-login 响应里取）
+鉴权   = Authorization: Bearer <accessToken>        （auth/login 响应里取）
 版本头 = X-Client-Version: 1.0.0                    （令牌缺 cv claim 时的兜底）
 响应   = {code, msg, data}；code=0 成功；失败时 data 整体省略
 时间   = yyyy-MM-dd HH:mm:ss
 分页   = ?page=1&size=20 → PageResult{records,total,page,size}
 ```
 
-**登录（唯一取 token 方式，本地模拟企微）：**
+**登录（唯一取 token 方式：账号密码）：**
 
 ```bash
-curl -s -X POST $BASE/api/v1/auth/dev-login \
+curl -s -X POST $BASE/api/v1/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"userId":"george","clientVersion":"1.0.0"}'
+  -d '{"username":"george","password":"123456","clientVersion":"1.0.0"}'
 # data.accessToken / data.refreshToken / data.user.role
 ```
 
@@ -148,13 +151,16 @@ DELETE FROM ticket;
 
 | code | 含义 | 高频出现场景 |
 |---|---|---|
-| 40101 | 票据/令牌无效 | 票据重复兑换、token 过期 |
+| 40101 | 令牌缺失/无效 | 未带令牌、token 过期 |
+| 40102 | 令牌签名非法/已过期 | 伪造 token |
 | 40103 | 账号被禁用/离职（即时生效） | 禁用后仍用旧 token、`deleted=1` 用户登录 |
-| 40301 | 缺权限点/非本单相关人/账号未开通 | 无角色用户调受控接口、未预建档登录 |
+| 40104 | 刷新令牌无效/过期 | 需重新登录 |
+| 40105 | 账号或口令错误 | 口令错、不存在的登录名（两者不可区分） |
+| 40301 | 缺权限点/非本单相关人 | 无角色用户调受控接口 |
 | 40302 | 数据源未授权/停用 | 无 `sys_user_ds_grant` 的库 |
 | 40304 | 客户端版本过低 | clientVersion=0.9.0 |
-| 40901 | 资源不存在 | 错误工单号 |
+| 40901 | 资源不存在 | 错误工单号、**已下线接口**（如 `/auth/exchange`） |
 | 40902 | 状态冲突/并发冲突 | 重复审批、非 PENDING 审批、执行中重复点击 |
 | 42201/42202/42203 | 参数 / 业务校验 / BLOCK 规则 | 会签人数不足、混入写语句查询 |
-| 42901 | 限流 | 30 秒内重复提交同 SQL |
+| 42901 | 限流 / 登录锁定 | 30 秒内重复提交同 SQL；连续 5 次口令错误 |
 | 50000 | 目标库连接失败 | 数据源 host 不可达 |

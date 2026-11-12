@@ -1,5 +1,6 @@
 import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { setSessionExpiredHandler } from '@/api/http'
 import { toast } from '@/composables/useToast'
 
 /**
@@ -52,6 +53,20 @@ const routes: RouteRecordRaw[] = [
 const router = createRouter({
   history: createWebHashHistory(),
   routes,
+})
+
+/**
+ * 会话彻底失效（令牌无效 / 账号被禁用 / 续期失败）时由 http 层回调：
+ * 清空内存令牌并回登录页 —— 「禁用即时生效」在客户端的落地。
+ */
+setSessionExpiredHandler(() => {
+  const auth = useAuthStore()
+  const wasLoggedIn = auth.isLoggedIn
+  auth.reset()
+  const route = router.currentRoute.value
+  if (route.meta.public || route.name === 'login') return
+  if (wasLoggedIn) toast('登录状态已失效，请重新登录', 'warn')
+  void router.push({ name: 'login' })
 })
 
 router.beforeEach((to) => {

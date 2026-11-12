@@ -1,6 +1,7 @@
 # client · 桌面端客户端
 
-数据库审计客户端（本地桌面版）= **Electron 壳 + Vue 3 渲染进程**。当前阶段：渲染进程用 Mock 数据，等 DB 设计定稿后接真实服务端。
+数据库审计客户端（本地桌面版）= **Electron 壳 + Vue 3 渲染进程**。
+当前阶段：**认证域（selftest S1 登录与会话）已接真实服务端，登录方式为账号密码**，其余业务域仍用 Mock 数据。
 
 - Electron 30（主进程 + preload 白名单 + 自定义协议）
 - Vue 3 + TypeScript + Vite 5
@@ -24,8 +25,9 @@ npm install
 
 | 变量 | 说明 |
 | --- | --- |
-| `VITE_API_BASE_URL` | 服务端 API 前缀，如 `http://127.0.0.1:8080/api/v1` |
-| `VITE_USE_MOCK` | 是否走本地 mock 数据（阶段 1 为 `true`，接真实服务端后置 `false`） |
+| `VITE_API_BASE_URL` | 服务端 API 前缀（**含 `/api/v1`**）。留空时 dev 走 Vite 代理、Electron 生产回退到 `http://127.0.0.1:8099/api/v1` |
+| `VITE_CLIENT_VERSION` | 上报服务端的客户端协议版本，默认 `1.0.0`（服务端 `min-client-version` 强控，低于该值拒登） |
+| `VITE_USE_MOCK` | 是否走本地 mock 数据（认证域已接真实服务端，该开关仅影响尚未对接的业务域） |
 
 类型定义在 `src/env.d.ts`，新增变量记得同步。
 
@@ -127,15 +129,30 @@ client/
 
 ## 接真实服务端时改什么
 
-**只替换 src/mock/api.ts**。它导出 api.{auth,ds,query,ticket,grant,audit,admin}，
-签名按服务端契约设计（异步、失败抛错、返回纯数据）。页面组件只依赖这个对象。
+分层已经铺好，**认证域已按此落地，可作后续业务域的样例**：
+
+| 层 | 位置 | 职责 |
+| --- | --- | --- |
+| 配置 | `src/api/config.ts` | API 基址、客户端协议版本 |
+| 传输 | `src/api/http.ts` | 拆 `{code,msg,data}`、注入 Bearer、401 静默续期一次、失败抛 `ApiError` |
+| 会话 | `src/api/session.ts` | 令牌**只存内存**（不落 localStorage，关闭 App 即销毁） |
+| 业务 | `src/api/auth.ts` | login（账号密码）/ dev-login / exchange / refresh / logout / me |
+| 状态 | `src/stores/auth.ts` | 登录态、令牌调度、到期前自动续期、401 回登录页 |
+
+**登录方式**：主路径是**账号密码登录**（`POST /auth/login`，校验旧系统共享表 `sys_user.password`）——
+系统部署在内网、无外网出口，企微扫码链路（`wecom/callback` + `exchange`）保留为可选扩展。
+
+尚未对接的业务域仍走 `src/mock/api.ts`（导出 `api.{ds,query,ticket,grant,audit,admin}`）；
+逐个域迁移时新增 `src/api/xxx.ts` 并让页面改 import，最终删掉 mock。
 
 服务端契约在 `server/api/openapi.yaml`（OpenAPI 3.0.3，可直接导入 Postman / Apifox）。
-阶段 1 已实现的 8 个接口：ping、企微回调、票据换发、静默续期、登出、
+Phase 1 已实现的 8 个接口：ping、企微回调、票据换发、静默续期、登出、
 本地模拟登录、`/api/v1/me`、`/api/v1/datasources`。
 
 统一响应 `{code, msg, data}`，`code=0` 为成功；失败时 `data` 缺省、`msg` 可直接展示。
-接真实服务端时把 `VITE_USE_MOCK` 置为 `false`，HTTP 基址取 `VITE_API_BASE_URL`。
+
+> **CORS**：浏览器 dev 模式由 Vite 代理（`vite.config.ts` 的 `/api` → `127.0.0.1:8099`）绕开跨域；
+> Electron 生产形态是 `file://` 源（origin `null`），需在服务端 `infocenter.cors-allowed-origins` 显式放行。
 
 以下几件事已经在 mock 层里按服务端语义实现了，**接真实服务端时不要挪回组件**：
 

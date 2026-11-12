@@ -3,7 +3,7 @@
  * SettingsView · 设置
  * 会话信息 / 凭证状态 / 在线设备 / 检查更新 / 退出登录
  */
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
@@ -20,20 +20,39 @@ const devices = ref([
 ])
 
 onMounted(async () => {
-  const gs = await api.grant.listMine(auth.currentUser!.key)
-  grantCount.value = gs.filter((g) => g.status === 'APPROVED').length
-  hitCount.value = gs.reduce((s, g) => s + g.used, 0)
+  const key = auth.currentUser?.key
+  if (!key) return
+  try {
+    const gs = await api.grant.listMine(key)
+    grantCount.value = gs.filter((g) => g.status === 'APPROVED').length
+    hitCount.value = gs.reduce((s, g) => s + g.used, 0)
+  } catch {
+    /* 授权域尚未接入服务端，失败不影响会话展示 */
+  }
 })
+
+/** 登录方式（当前仅账号密码） */
+const modeTxt = computed(() =>
+  auth.sessionMode === 'password' ? '账号密码（内网统一账号）' : '—',
+)
+
+/** 访问令牌到期时间（到期前自动静默续期） */
+const expiresTxt = computed(() =>
+  auth.expiresAt ? new Date(auth.expiresAt).toLocaleString('zh-CN', { hour12: false }) : '—',
+)
+
+/** 功能权限点（驱动菜单可见性） */
+const permsTxt = computed(() => (auth.perms.length ? auth.perms.join(' / ') : '无（零权限）'))
 
 function revokeDevice(i: number) {
   devices.value.splice(i, 1)
   toast('该设备会话已吊销')
 }
 
-function logout() {
-  auth.logout()
-  toast('已退出登录，会话已吊销')
-  router.push({ name: 'login' })
+async function logout() {
+  await auth.logout()
+  toast('已退出登录，本地凭证已销毁')
+  await router.push({ name: 'login' })
 }
 </script>
 
@@ -48,13 +67,14 @@ function logout() {
             <div class="card-title">当前会话</div>
             <div class="card-body info-list">
               <div class="row"><span class="k">用户</span><span class="v">{{ auth.currentUser?.name }} · {{ auth.currentUser?.dept }}</span></div>
-              <div class="row"><span class="k">登录方式</span><span class="v">企业微信扫码（wecom: {{ auth.currentUser?.key }}）</span></div>
+              <div class="row"><span class="k">登录方式</span><span class="v">{{ modeTxt }}（登录名 {{ auth.currentUser?.key }}）</span></div>
               <div class="row"><span class="k">角色</span><span class="v">{{ auth.currentUser?.roleTxt }}</span></div>
-              <div class="row"><span class="k">有效期至</span><span class="v">登录后 12h（超时需重新扫码）</span></div>
+              <div class="row"><span class="k">权限点</span><span class="v">{{ permsTxt }}</span></div>
+              <div class="row"><span class="k">令牌有效期</span><span class="v">访问令牌有效至 {{ expiresTxt }}（到期前自动静默续期）</span></div>
               <div class="row"><span class="k">设备</span><span class="v">Windows 11 · InfoCenter Client v0.1.0</span></div>
               <div class="row">
                 <span class="k">凭证状态</span>
-                <span class="v"><span class="badge b-green">只读凭证已下发（仅内存 · 绑定客户端网段 IP 白名单）</span></span>
+                <span class="v"><span class="badge b-green">令牌仅存内存 · 关闭客户端即销毁</span></span>
               </div>
               <div class="row">
                 <span class="k">写账号</span>

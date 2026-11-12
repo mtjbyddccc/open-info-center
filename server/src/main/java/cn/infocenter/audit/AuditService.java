@@ -40,8 +40,17 @@ public class AuditService {
     // 登录域（category = LOGIN）
     // ------------------------------------------------------------------
 
-    /** 登录成功 */
+    /** 登录成功（默认文案：账号密码登录） */
     public void login(LoginUser user, String ip, String clientVersion) {
+        login(user, ip, clientVersion, "账号密码登录成功");
+    }
+
+    /**
+     * 登录成功（自定义登录方式文案）。
+     *
+     * @param detail 如「账号密码登录成功」「企微扫码登录成功」
+     */
+    public void login(LoginUser user, String ip, String clientVersion, String detail) {
         AuditChangeLog entry = base(AuditCategory.LOGIN, AuditAction.LOGIN, AuditSource.SERVER);
         entry.setUserId(user.userId());
         entry.setUserName(user.name());
@@ -49,7 +58,7 @@ public class AuditService {
         entry.setOperatorRole(operatorRoleOf(user));
         entry.setIp(ip);
         entry.setClientVersion(clientVersion);
-        entry.setDetail("企微扫码登录成功");
+        entry.setDetail(detail);
         write(entry);
     }
 
@@ -69,12 +78,14 @@ public class AuditService {
     /**
      * 登录失败。
      *
-     * <p>此时往往拿不到用户身份（令牌无效 / 企微鉴权失败），
+     * <p>此时往往拿不到用户身份（口令错误 / 令牌无效 / 账号未建档），
      * 因此 {@code userId} 留空，只记录可获得的信息。
+     *
+     * <p>⚠️ {@code reason} 必须是已脱敏的固定文案，<b>绝不能拼接口令或哈希</b>。
      */
-    public void loginFail(String wecomUserid, String reason, String ip, String clientVersion) {
+    public void loginFail(String account, String reason, String ip, String clientVersion) {
         AuditChangeLog entry = base(AuditCategory.LOGIN, AuditAction.LOGIN_FAIL, AuditSource.SERVER);
-        entry.setUserName(wecomUserid);
+        entry.setUserName(account);
         entry.setOperatorRole(OperatorRole.SYSTEM);
         entry.setIp(ip);
         entry.setClientVersion(clientVersion);

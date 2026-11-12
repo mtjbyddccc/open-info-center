@@ -208,6 +208,39 @@ export interface CurrentUser {
   role: string
 }
 
+/**
+ * 服务端用户档案（`/api/v1/me` 与 `TokenResponse.user`）
+ *
+ * 服务端 Jackson 配置 `default-property-inclusion: non_null`，空字段可能整个缺失，
+ * 因此除 `name` 外一律按可选处理。
+ */
+export interface UserProfile {
+  /** 企微 UserID（旧系统共享表可能为空） */
+  key?: string | null
+  name: string
+  dept?: string | null
+  /** 角色显示名（多角色用「、」连接） */
+  roleTxt?: string
+  /** 最高角色 code：ADMIN > AUDITOR > USER，零角色为空串 */
+  role?: string
+  /** 全部角色 code（可叠加） */
+  roles?: string[]
+  /** 功能权限点短码（wb/export/submit/approve/audit/usermgr/role/grant/ds/auditor/cfg） */
+  perms?: string[]
+  /** 平台要求的最低客户端版本 */
+  minClientVersion?: string
+}
+
+/** 登录 / 续期响应 */
+export interface TokenResponse {
+  accessToken: string
+  refreshToken: string
+  tokenType: string
+  /** 访问令牌有效期（秒） */
+  expiresIn: number
+  user: UserProfile
+}
+
 /** 字典条目（文案 + 颜色） */
 export interface DictItem {
   t: string

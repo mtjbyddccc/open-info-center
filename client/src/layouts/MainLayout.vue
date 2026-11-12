@@ -34,18 +34,16 @@ function go(name: string) {
   router.push({ name })
 }
 
-async function onSwitchRole(e: Event) {
-  const v = (e.target as HTMLSelectElement).value
-  await auth.switchRole(v)
-  toast(`已切换演示身份：${auth.currentUser?.name}（${auth.currentUser?.roleTxt}）`)
-  await counter.refresh()
-  // 若当前页无权访问，回工作台
-  const route = router.currentRoute.value
-  const roles = route.meta.roles as string[] | undefined
-  if (roles && !roles.includes(auth.role)) router.push({ name: 'workbench' })
+async function onSwitchAccount() {
+  await auth.logout()
+  toast('已退出登录，请选择账号重新登录')
+  await router.push({ name: 'login' })
 }
 
-onMounted(() => counter.refresh())
+onMounted(() => {
+  void counter.refresh()
+  void auth.checkServer()
+})
 watch(() => auth.role, () => counter.refresh())
 </script>
 
@@ -56,12 +54,11 @@ watch(() => auth.role, () => counter.refresh())
       InfoCenter<small>数据库审计客户端</small>
     </div>
     <div class="topbar-right">
-      <div class="srv-status"><i></i>中心服务 · 在线（Mock）</div>
-      <select class="role-switch" :value="auth.role" @change="onSwitchRole">
-        <option value="USER">演示身份：张三（普通用户）</option>
-        <option value="AUDITOR">演示身份：李四（审核人）</option>
-        <option value="ADMIN">演示身份：王五（管理员）</option>
-      </select>
+      <div class="srv-status">
+        <i :class="{ off: auth.online === false }"></i>
+        中心服务 · {{ auth.online === false ? '离线' : auth.online ? '在线' : '检测中' }}
+      </div>
+      <button class="btn btn-sm" title="销毁本地凭证并回到登录页" @click="onSwitchAccount">切换账号</button>
       <div class="user-chip" @click="go('settings')">
         <div class="avatar">{{ auth.currentUser?.name.slice(0, 1) }}</div>
         <div class="info">
@@ -113,7 +110,7 @@ watch(() => auth.role, () => counter.refresh())
       </div>
       <div class="side-foot">
         <div><i></i>只读直连 · 正常</div>
-        <div>客户端 v0.1.0（Mock）</div>
+        <div>客户端 v0.1.0 · 已对接中心服务</div>
       </div>
     </div>
 
@@ -122,3 +119,10 @@ watch(() => auth.role, () => counter.refresh())
     </div>
   </div>
 </template>
+
+<style scoped>
+.srv-status i.off {
+  background: var(--red);
+  animation: none;
+}
+</style>
