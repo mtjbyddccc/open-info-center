@@ -52,6 +52,53 @@
         SELECT `password` FROM `sys_user` WHERE `username` = #{username}
     </select>
 
+    <!-- 管理台分页的公共条件（分页与 count 共用，避免两处漂移） -->
+    <sql id="pageWhere">
+        <where>
+            <if test="keyword != null and keyword != ''">
+                AND (`nickname` LIKE CONCAT('%', #{keyword}, '%')
+                     OR `username` LIKE CONCAT('%', #{keyword}, '%')
+                     OR `wecom_userid` LIKE CONCAT('%', #{keyword}, '%'))
+            </if>
+            <if test="deptName != null and deptName != ''">
+                AND `deptname` LIKE CONCAT('%', #{deptName}, '%')
+            </if>
+            <!-- status 是推导值：ACTIVE=(status=1 AND deleted=0)、DISABLED=(status=0 AND deleted=0)、LEFT=deleted=1 -->
+            <if test="status != null and status != ''">
+                <choose>
+                    <when test="status == 'LEFT'">AND `deleted` = 1</when>
+                    <when test="status == 'DISABLED'">AND `deleted` = 0 AND `status` = 0</when>
+                    <otherwise>AND `deleted` = 0 AND `status` = 1</otherwise>
+                </choose>
+            </if>
+            <if test="roleId != null">
+                AND EXISTS (SELECT 1 FROM `sys_user_role` ur
+                            WHERE ur.`user_id` = `sys_user`.`id` AND ur.`role_id` = #{roleId})
+            </if>
+        </where>
+    </sql>
+
+    <select id="selectPage" resultMap="sysUserMap">
+        SELECT <include refid="cols"/>, <include refid="statusExpr"/>
+        FROM `sys_user`
+        <include refid="pageWhere"/>
+        ORDER BY `id`
+        LIMIT #{size} OFFSET #{offset}
+    </select>
+
+    <select id="countPage" resultType="long">
+        SELECT COUNT(*) FROM `sys_user`
+        <include refid="pageWhere"/>
+    </select>
+
+    <select id="selectByIds" resultMap="sysUserMap">
+        SELECT <include refid="cols"/>, <include refid="statusExpr"/>
+        FROM `sys_user`
+        WHERE `id` IN
+        <foreach collection="ids" item="it" open="(" separator="," close=")">#{it}</foreach>
+        ORDER BY `id`
+    </select>
+
     <select id="selectAll" resultMap="sysUserMap">
         SELECT <include refid="cols"/>, <include refid="statusExpr"/>
         FROM `sys_user` ORDER BY `id`

@@ -22,6 +22,30 @@
         </where>
     </sql>
 
+    <sql id="filterQ">
+        <where>
+            <if test="q.userId != null">AND `user_id` = #{q.userId}</if>
+            <if test="q.dsId != null">AND `ds_id` = #{q.dsId}</if>
+            <if test="q.tableName != null and q.tableName != ''">AND `table_name` = #{q.tableName}</if>
+            <if test="q.isApproved != null">AND `is_approved` = #{q.isApproved}</if>
+            <if test="q.from != null">AND `event_time` &gt;= #{q.from}</if>
+            <if test="q.to != null">AND `event_time` &lt;= #{q.to}</if>
+        </where>
+    </sql>
+
+    <select id="selectPage" resultType="cn.infocenter.domain.entity.AuditExportLog">
+        SELECT <include refid="cols"/>
+        FROM `audit_export_log`
+        <include refid="filterQ"/>
+        ORDER BY `event_time` DESC, `id` DESC
+        LIMIT #{q.size} OFFSET #{q.offset}
+    </select>
+
+    <select id="countPage" resultType="long">
+        SELECT COUNT(*) FROM `audit_export_log`
+        <include refid="filterQ"/>
+    </select>
+
     <insert id="insert" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO `audit_export_log`
           (`event_time`, `user_id`, `user_name`, `dept_name`, `ds_id`, `ds_name`, `db_type`,

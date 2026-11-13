@@ -57,4 +57,13 @@ public interface SysUserDsGrantMapper {
      * @return 数据源 ID 列表（已去重）
      */
     List<Long> selectDsIdsByUser(@Param("userId") Long userId, @Param("canQueryOnly") Boolean canQueryOnly);
+
+    /** 管理台授权清单分页（userId / dsId 可选过滤） */
+    List<SysUserDsGrant> selectPage(@Param("userId") Long userId,
+                                    @Param("dsId") Long dsId,
+                                    @Param("offset") int offset,
+                                    @Param("size") int size);
+
+    /** 与 {@link #selectPage} 同条件的总数 */
+    long countPage(@Param("userId") Long userId, @Param("dsId") Long dsId);
 }

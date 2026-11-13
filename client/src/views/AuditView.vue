@@ -1,179 +1,359 @@
 <script setup lang="ts">
 /**
- * AuditView · 审计日志
- * 分表视图（查询 / 变更与授权 / 导出 / DB 侧采集 / 告警）+ 来源可信度 + 双源对账
+ * AuditView · 审计日志（接真实服务端 /api/v1/audit/*）
+ *
+ * 三个视图分别对应三张 append-only 表：
+ *  - 查询日志   → audit_query_log（谁在什么时候查了哪张表）
+ *  - 变更与授权 → audit_change_log（兼工单流转日志）
+ *  - 导出事件   → audit_export_log（被拒绝的导出同样有记录）
+ *
+ * 过滤与分页都在服务端完成，不在前端全量加载 —— 审计表会持续增长。
  */
-import { computed, onMounted, ref } from 'vue'
-import api from '@/mock/api'
-import { ACT, SRC } from '@/mock/seed'
-import type { AuditLog } from '@/types'
+import { computed, onMounted, ref, watch } from 'vue'
+import auditApi, { type ChangeLogItem, type ExportLogItem, type QueryLogItem } from '@/api/audit'
+import { toast } from '@/composables/useToast'
 
-const logs = ref<AuditLog[]>([])
-const reconcile = ref<{ ds: string; client: number; db: number; diff: number }[]>([])
-
-type TabKey = 'all' | 'query' | 'change' | 'export' | 'db' | 'alert' | 'recon'
-const tab = ref<TabKey>('all')
-
-const fUser = ref('')
-const fAction = ref('')
-const fDs = ref('')
-const fSrc = ref('')
-
-const CHANGE_ACTIONS = ['SUBMIT', 'APPROVE', 'REJECT', 'EXEC', 'DIRECT', 'CANCEL', 'G_REQ', 'G_OK', 'G_NO', 'G_REVOKE', 'G_HIT', 'BACKUP', 'ROLLBACK']
+type TabKey = 'query' | 'change' | 'export'
+const tab = ref<TabKey>('change')
 
 const TABS: { key: TabKey; label: string }[] = [
-  { key: 'all', label: '全部' },
   { key: 'query', label: '查询日志' },
   { key: 'change', label: '变更与授权' },
   { key: 'export', label: '导出事件' },
-  { key: 'db', label: 'DB 侧采集' },
-  { key: 'alert', label: '告警' },
-  { key: 'recon', label: '双源对账' },
 ]
 
-async function load() {
-  logs.value = await api.audit.list()
-  reconcile.value = await api.audit.reconcile()
+const CATEGORY_OPTIONS = [
+  { v: 'LOGIN', t: '登录会话' },
+  { v: 'TICKET', t: '工单流转' },
+  { v: 'PERMISSION', t: '角色权限' },
+  { v: 'GRANT', t: '库表授权' },
+  { v: 'DATASOURCE', t: '数据源配置' },
+  { v: 'POLICY', t: '审批策略' },
+  { v: 'AUDITOR', t: '审核人配置' },
+]
+
+/* ---------------- 检索条件 ---------------- */
+const fUserId = ref('')
+const fCategory = ref('')
+const fKeyword = ref('')
+const timeFrom = ref('')
+const timeTo = ref('')
+
+/* ---------------- 数据 ---------------- */
+const loading = ref(false)
+const error = ref('')
+
+const queryRows = ref<QueryLogItem[]>([])
+const changeRows = ref<ChangeLogItem[]>([])
+const exportRows = ref<ExportLogItem[]>([])
+
+const total = ref(0)
+const page = ref(1)
+const size = ref(20)
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / size.value)))
+
+function numOrUndef(v: string): number | undefined {
+  const t = v.trim()
+  if (!t) return undefined
+  const n = Number(t)
+  return Number.isFinite(n) ? n : undefined
 }
+
+/** datetime-local（2026-11-12T15:30）→ 契约要求的 yyyy-MM-dd HH:mm:ss */
+function toApiTime(v: string): string | undefined {
+  if (!v) return undefined
+  return v.replace('T', ' ') + (v.length === 16 ? ':00' : '')
+}
+
+async function load() {
+  loading.value = true
+  error.value = ''
+  try {
+    const common = {
+      userId: numOrUndef(fUserId.value),
+      timeFrom: toApiTime(timeFrom.value),
+      timeTo: toApiTime(timeTo.value),
+      page: page.value,
+      size: size.value,
+    }
+    if (tab.value === 'query') {
+      const r = await auditApi.queryLogs({ ...common, sqlKeyword: fKeyword.value.trim() || undefined })
+      queryRows.value = r.records
+      total.value = r.total
+    } else if (tab.value === 'change') {
+      const r = await auditApi.changeLogs({
+        ...common,
+        category: fCategory.value || undefined,
+        bizNo: fKeyword.value.trim() || undefined,
+      })
+      changeRows.value = r.records
+      total.value = r.total
+    } else {
+      const r = await auditApi.exportLogs({ ...common, tableName: fKeyword.value.trim() || undefined })
+      exportRows.value = r.records
+      total.value = r.total
+    }
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '加载失败'
+    toast(error.value, 'warn')
+  } finally {
+    loading.value = false
+  }
+}
+
 onMounted(load)
 
-const users = computed(() => Array.from(new Set(logs.value.map((l) => l.user))))
-const dsNames = computed(() => Array.from(new Set(logs.value.map((l) => l.ds))))
-
-const list = computed(() => {
-  let arr = logs.value
-  if (tab.value === 'query') arr = arr.filter((l) => l.action === 'QUERY')
-  else if (tab.value === 'change') arr = arr.filter((l) => CHANGE_ACTIONS.includes(l.action))
-  else if (tab.value === 'export') arr = arr.filter((l) => l.action === 'EXPORT')
-  else if (tab.value === 'db') arr = arr.filter((l) => l.source === 'DB')
-  else if (tab.value === 'alert') arr = arr.filter((l) => l.action === 'VIOLATION')
-
-  if (fUser.value) arr = arr.filter((l) => l.user === fUser.value)
-  if (fAction.value) arr = arr.filter((l) => l.action === fAction.value)
-  if (fDs.value) arr = arr.filter((l) => l.ds === fDs.value)
-  if (fSrc.value) arr = arr.filter((l) => l.source === fSrc.value)
-  return arr
+watch(tab, () => {
+  page.value = 1
+  fCategory.value = ''
+  fKeyword.value = ''
+  void load()
 })
 
-const stats = computed(() => ({
-  today: logs.value.filter((l) => l.action === 'QUERY').length,
-  pendingTicket: 0,
-  changes: logs.value.filter((l) => l.action === 'EXEC').length,
-  diff: reconcile.value.reduce((s, r) => s + r.diff, 0),
-}))
+function search() {
+  page.value = 1
+  void load()
+}
 
 function reset() {
-  fUser.value = ''
-  fAction.value = ''
-  fDs.value = ''
-  fSrc.value = ''
+  fUserId.value = ''
+  fCategory.value = ''
+  fKeyword.value = ''
+  timeFrom.value = ''
+  timeTo.value = ''
+  page.value = 1
+  void load()
 }
+
+function goPage(delta: number) {
+  const next = page.value + delta
+  if (next < 1 || next > pageCount.value) return
+  page.value = next
+  void load()
+}
+
+/** 数据来源标记（三表共用口径） */
+const SRC_TXT: Record<string, { t: string; c: string }> = {
+  CLIENT: { t: '客户端上报', c: 'blue' },
+  DB: { t: 'DB 侧采集', c: 'green' },
+  SERVER: { t: '服务端记录', c: 'purple' },
+  RECONCILED: { t: '对账补录', c: 'amber' },
+}
+const srcOf = (s?: string | null) => (s && SRC_TXT[s]) || { t: s || '—', c: 'gray' }
+
+/** 动作颜色：先看 category 再看 action（REVOKE 在 TICKET 与 PERMISSION 下含义不同） */
+function actionClass(category?: string | null, action?: string): string {
+  if (action === 'LOGIN' || action === 'LOGOUT') return 'b-green'
+  if (action === 'LOGIN_FAIL') return 'b-red'
+  if (category === 'PERMISSION' || category === 'GRANT') {
+    return action === 'REVOKE' || action === 'DELETE' ? 'b-red' : 'b-blue'
+  }
+  if (category === 'TICKET') {
+    return action === 'REJECT' || action === 'EXEC_FAIL' ? 'b-red' : 'b-purple'
+  }
+  return 'b-gray'
+}
+
+const categoryTxt = (c?: string | null) => (c ? (CATEGORY_OPTIONS.find((o) => o.v === c)?.t || c) : '—')
 </script>
 
 <template>
   <section id="pg-audit" class="page on">
     <div class="page-head">
       <h2>审计日志</h2>
-      <span class="desc">客户端上报（体验层）+ 数据库侧采集（强制层）双源对账 · 仅追加不可篡改</span>
+      <span class="desc">客户端上报（体验层）+ 数据库侧采集（强制层）· 仅追加不可篡改</span>
       <div class="spacer"></div>
-      <button class="btn" @click="() => {}">导出</button>
     </div>
 
     <div class="stat-row">
-      <div class="stat-card c-blue"><div class="v">{{ stats.today }}</div><div class="k">查询记录（本次加载）</div></div>
-      <div class="stat-card c-purple"><div class="v">{{ stats.changes }}</div><div class="k">变更执行</div></div>
-      <div class="stat-card c-amber"><div class="v">{{ logs.filter((l) => l.source === 'CLIENT').length }}</div><div class="k">客户端上报（体验层）</div></div>
-      <div class="stat-card c-green"><div class="v">{{ logs.filter((l) => l.source === 'DB').length }}</div><div class="k">DB 侧采集（强制层）</div></div>
-      <div class="stat-card c-red"><div class="v">{{ stats.diff }}</div><div class="k">双源对账差异（条）</div></div>
+      <div class="stat-card c-blue">
+        <div class="v">{{ tab === 'query' ? total : '—' }}</div>
+        <div class="k">查询记录（符合条件）</div>
+      </div>
+      <div class="stat-card c-purple">
+        <div class="v">{{ tab === 'change' ? total : '—' }}</div>
+        <div class="k">变更与授权记录</div>
+      </div>
+      <div class="stat-card c-amber">
+        <div class="v">{{ tab === 'export' ? total : '—' }}</div>
+        <div class="k">导出事件</div>
+      </div>
+      <div class="stat-card c-green">
+        <div class="v">{{ size }}</div>
+        <div class="k">每页条数</div>
+      </div>
+      <div class="stat-card c-red">
+        <div class="v">{{ page }} / {{ pageCount }}</div>
+        <div class="k">当前页</div>
+      </div>
     </div>
 
     <div class="tabs" style="background: #fff; border: 1px solid var(--border); border-radius: 6px 6px 0 0; margin-bottom: -1px">
       <div v-for="t in TABS" :key="t.key" class="tab" :class="{ on: tab === t.key }" @click="tab = t.key">
         {{ t.label }}
-        <span v-if="t.key === 'all'" class="cnt">{{ logs.length }}</span>
       </div>
     </div>
 
     <div class="filters">
-      <select v-model="fUser">
-        <option value="">全部人员</option>
-        <option v-for="u in users" :key="u" :value="u">{{ u }}</option>
+      <input v-model="fUserId" class="input" style="width: 120px" placeholder="用户 ID" @keyup.enter="search" />
+      <select v-if="tab === 'change'" v-model="fCategory">
+        <option value="">全部分类</option>
+        <option v-for="o in CATEGORY_OPTIONS" :key="o.v" :value="o.v">{{ o.t }}</option>
       </select>
-      <select v-model="fAction">
-        <option value="">全部动作</option>
-        <option v-for="(v, k) in ACT" :key="k" :value="k">{{ v.t }}</option>
-      </select>
-      <select v-model="fDs">
-        <option value="">全部数据源</option>
-        <option v-for="d in dsNames" :key="d" :value="d">{{ d }}</option>
-      </select>
-      <select v-model="fSrc">
-        <option value="">全部来源</option>
-        <option value="CLIENT">客户端上报</option>
-        <option value="DB">DB 侧采集</option>
-        <option value="SERVER">服务端记录</option>
-      </select>
+      <input
+        v-model="fKeyword"
+        class="input"
+        :placeholder="tab === 'query' ? 'SQL 关键词' : tab === 'change' ? '工单号' : '表名'"
+        @keyup.enter="search"
+      />
+      <input v-model="timeFrom" class="input" type="datetime-local" style="width: 190px" />
+      <span style="color: var(--text-2)">至</span>
+      <input v-model="timeTo" class="input" type="datetime-local" style="width: 190px" />
+      <button class="btn btn-sm btn-primary" :disabled="loading" @click="search">查询</button>
       <button class="btn btn-sm" @click="reset">重置</button>
+      <span v-if="loading" style="color: var(--text-2); font-size: 12px">加载中…</span>
+      <span v-else-if="error" style="color: var(--red); font-size: 12px">{{ error }}</span>
     </div>
 
-    <!-- 双源对账 -->
-    <div v-if="tab === 'recon'" class="list-card">
+    <div class="list-card">
       <div class="list-scroll">
-        <table class="table">
+        <!-- 查询日志 -->
+        <table v-if="tab === 'query'" class="table">
           <thead>
-            <tr><th>数据源</th><th>客户端上报条数</th><th>DB 侧采集条数</th><th>差值</th><th>判定</th></tr>
+            <tr>
+              <th style="min-width: 140px">发生时间</th>
+              <th>人员</th>
+              <th>部门</th>
+              <th>数据源</th>
+              <th>表</th>
+              <th>SQL</th>
+              <th class="num">耗时</th>
+              <th class="num">返回行</th>
+              <th>标记</th>
+              <th>来源</th>
+              <th>IP</th>
+            </tr>
           </thead>
           <tbody>
-            <tr v-for="r in reconcile" :key="r.ds">
-              <td><b>{{ r.ds }}</b></td>
-              <td class="num">{{ r.client.toLocaleString() }}</td>
-              <td class="num">{{ r.db.toLocaleString() }}</td>
-              <td class="num" :style="{ color: r.diff > 0 ? 'var(--red)' : 'var(--text-2)', fontWeight: r.diff > 0 ? 700 : 400 }">
-                {{ r.diff }}
+            <tr v-for="l in queryRows" :key="l.id">
+              <td class="num nowrap">{{ l.eventTime }}</td>
+              <td class="nowrap">{{ l.userName || '—' }}</td>
+              <td class="nowrap">{{ l.deptName || '—' }}</td>
+              <td class="nowrap">{{ l.dsName || '—' }}</td>
+              <td class="nowrap">{{ l.tableName || '—' }}</td>
+              <td class="wrap" style="font-size: 12px; color: var(--text-2); max-width: 420px">{{ l.sqlText }}</td>
+              <td class="num nowrap">{{ l.durationMs != null ? l.durationMs + ' ms' : '—' }}</td>
+              <td class="num nowrap">{{ l.rowCount ?? '—' }}</td>
+              <td class="nowrap">
+                <span v-if="l.isSlow" class="badge b-amber">慢查询</span>
+                <span v-if="l.isTimeout" class="badge b-red" style="margin-left: 4px">超时</span>
+                <span v-if="!l.isSlow && !l.isTimeout" style="color: var(--text-2)">—</span>
               </td>
-              <td>
-                <span class="badge" :class="r.diff > 0 ? 'b-red' : 'b-green'">
-                  {{ r.diff > 0 ? '疑似绕过或丢报' : '一致' }}
+              <td class="nowrap">
+                <span class="badge" :class="'b-' + srcOf(l.source).c">{{ srcOf(l.source).t }}</span>
+              </td>
+              <td class="num nowrap">{{ l.ip || '—' }}</td>
+            </tr>
+            <tr v-if="!queryRows.length && !loading">
+              <td colspan="11" class="loading-cell">没有符合条件的查询日志</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <!-- 变更与授权日志 -->
+        <table v-else-if="tab === 'change'" class="table">
+          <thead>
+            <tr>
+              <th style="min-width: 140px">发生时间</th>
+              <th>分类</th>
+              <th>动作</th>
+              <th>人员</th>
+              <th>角色</th>
+              <th>对象</th>
+              <th>变更前 → 变更后</th>
+              <th>详情</th>
+              <th>IP</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="l in changeRows" :key="l.id">
+              <td class="num nowrap">{{ l.eventTime }}</td>
+              <td class="nowrap">{{ categoryTxt(l.category) }}</td>
+              <td class="nowrap">
+                <span class="badge" :class="actionClass(l.category, l.action)">{{ l.action }}</span>
+              </td>
+              <td class="nowrap">{{ l.userName || '—' }}</td>
+              <td class="nowrap">{{ l.operatorRole || '—' }}</td>
+              <td class="nowrap">
+                <span v-if="l.bizNo" style="font-family: var(--mono); font-size: 12px">{{ l.bizNo }}</span>
+                <span v-else>{{ l.bizType || '—' }}</span>
+              </td>
+              <td class="wrap" style="font-size: 12px; max-width: 260px">
+                <span style="color: var(--red)">{{ l.fromValue || '∅' }}</span>
+                <span style="color: var(--text-2)"> → </span>
+                <span style="color: var(--green)">{{ l.toValue || '∅' }}</span>
+              </td>
+              <td class="wrap" style="font-size: 12px; color: var(--text-2); max-width: 320px">{{ l.detail || '—' }}</td>
+              <td class="num nowrap">{{ l.ip || '—' }}</td>
+            </tr>
+            <tr v-if="!changeRows.length && !loading">
+              <td colspan="9" class="loading-cell">没有符合条件的变更日志</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <!-- 导出日志 -->
+        <table v-else class="table">
+          <thead>
+            <tr>
+              <th style="min-width: 140px">发生时间</th>
+              <th>人员</th>
+              <th>部门</th>
+              <th>数据源 / 表</th>
+              <th class="num">行数</th>
+              <th class="num">文件大小</th>
+              <th>审批</th>
+              <th>SHA256</th>
+              <th>渠道</th>
+              <th>IP</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="l in exportRows" :key="l.id">
+              <td class="num nowrap">{{ l.eventTime }}</td>
+              <td class="nowrap">{{ l.userName || '—' }}</td>
+              <td class="nowrap">{{ l.deptName || '—' }}</td>
+              <td class="nowrap">{{ l.dsName || '—' }} / {{ l.tableName || '—' }}</td>
+              <td class="num nowrap">{{ l.rowCount ?? '—' }}</td>
+              <td class="num nowrap">{{ l.fileSize != null ? (l.fileSize / 1024).toFixed(1) + ' KB' : '—' }}</td>
+              <td class="nowrap">
+                <span class="badge" :class="l.isApproved ? 'b-green' : 'b-red'">
+                  {{ l.isApproved ? '已批准' : '已拒绝' }}
+                </span>
+                <span v-if="!l.isApproved && l.denyReason" style="font-size: 12px; color: var(--text-2); margin-left: 4px">
+                  {{ l.denyReason }}
                 </span>
               </td>
+              <td class="nowrap" style="font-family: var(--mono); font-size: 11px">
+                {{ l.fileSha256 ? l.fileSha256.slice(0, 12) + '…' : '—' }}
+              </td>
+              <td class="nowrap">{{ l.exportChannel || '—' }}</td>
+              <td class="num nowrap">{{ l.ip || '—' }}</td>
+            </tr>
+            <tr v-if="!exportRows.length && !loading">
+              <td colspan="10" class="loading-cell">没有符合条件的导出记录</td>
             </tr>
           </tbody>
         </table>
-        <div class="pager" style="border-top: 1px solid var(--border)">
-          DB 侧条数多于客户端上报 ⇒ 存在绕过或丢失上报。这是"所有访问都记录"这句承诺的技术兑现方式。
-        </div>
       </div>
-    </div>
 
-    <!-- 日志列表 -->
-    <div v-else class="list-card">
-      <div class="list-scroll">
-        <table class="table">
-          <thead>
-            <tr><th>时间</th><th>人员</th><th>部门</th><th>动作</th><th>数据源</th><th>详情</th><th>来源</th><th>来源 IP</th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="(l, i) in list" :key="i">
-              <td class="num nowrap">{{ l.ts }}</td>
-              <td class="nowrap">{{ l.user }}</td>
-              <td class="nowrap">{{ l.dept }}</td>
-              <td class="nowrap">
-                <span class="badge" :class="'b-' + (ACT[l.action]?.c || 'gray')">{{ ACT[l.action]?.t || l.action }}</span>
-              </td>
-              <td class="nowrap">{{ l.ds }}</td>
-              <td class="wrap" style="font-size: 12px; color: var(--text-2); max-width: 460px">{{ l.detail }}</td>
-              <td class="nowrap">
-                <span class="badge" :class="'b-' + (SRC[l.source]?.c || 'gray')">{{ SRC[l.source]?.t || l.source }}</span>
-              </td>
-              <td class="num nowrap">{{ l.ip }}</td>
-            </tr>
-            <tr v-if="!list.length">
-              <td colspan="8" class="loading-cell">没有符合条件的日志</td>
-            </tr>
-          </tbody>
-        </table>
+      <div class="pager">
+        <span>共 {{ total }} 条 · 审计日志 append-only（应用层 + DB 账号双重限制）</span>
+        <div class="spacer"></div>
+        <button class="btn btn-sm" :disabled="page <= 1 || loading" @click="goPage(-1)">上一页</button>
+        <span style="margin: 0 8px">{{ page }} / {{ pageCount }}</span>
+        <button class="btn btn-sm" :disabled="page >= pageCount || loading" @click="goPage(1)">下一页</button>
       </div>
-      <div class="pager">共 {{ list.length }} 条 · 审计日志 append-only（应用层 + DB 账号双重限制）</div>
     </div>
   </section>
 </template>

@@ -64,14 +64,20 @@ public class DatasourceController {
             if (g.getDsId() == null) {
                 continue;
             }
+            boolean canQuery = Boolean.TRUE.equals(g.getCanQuery());
+            boolean canSubmit = Boolean.TRUE.equals(g.getCanSubmit());
+
             GrantAgg a = agg.computeIfAbsent(g.getDsId(), k -> new GrantAgg());
-            if (Boolean.TRUE.equals(g.getCanQuery())) {
+            if (canQuery) {
                 a.canQuery = true;
             }
-            if (Boolean.TRUE.equals(g.getCanSubmit())) {
+            if (canSubmit) {
                 a.canSubmit = true;
             }
-            if (g.getTableName() != null && !g.getTableName().isBlank()) {
+            // 只把「实际可用」的表计入已授权清单：
+            // 被收回（can_query=0 且 can_submit=0）的精确表行不能算作已授权，
+            // 否则客户端会误以为还能访问该表（见 selftest S2 · T2.3「精确行更严」）。
+            if (g.getTableName() != null && !g.getTableName().isBlank() && (canQuery || canSubmit)) {
                 a.tables.add(g.getTableName());
             }
         }

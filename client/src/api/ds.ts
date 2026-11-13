@@ -1,0 +1,56 @@
+/**
+ * api/ds.ts · 数据源授权闸门（S2，对应 `GET /api/v1/datasources`）
+ *
+ * 这是**第一道闸门（L-B：人 × 库 × 表）**：没授权 = 完全看不见。
+ * 服务端只下发 `can_query` 或 `can_submit` 为真的库，且过滤 `status != ENABLED`。
+ *
+ * **模型 B 红线**：响应里不含任何凭证（账号 / 口令 / 密文），
+ * 所有 SQL 都由服务端代为执行，客户端永远拿不到数据库账号密码。
+ */
+import { request } from './http'
+
+/** 服务端下发的数据源视图（`DataSourceView`） */
+export interface DsView {
+  id: number
+  /** 业务编码，如 `dev-sandbox-db` */
+  dsCode: string
+  /** 显示名，如 `开发沙箱库` */
+  dsName: string
+  /** MYSQL / SQLSERVER */
+  dbType: string
+  host: string
+  port: number
+  dbName: string
+  /** L1 / L2 / L3 */
+  tier: string
+  /** 导出行数阈值（超过需走导出审批） */
+  exportRowThreshold: number
+  /** 当前用户是否可查询 */
+  canQuery: boolean
+  /** 当前用户是否可提单 */
+  canSubmit: boolean
+  /** 已授权的表；`["*"]` 表示整库 */
+  grantedTables: string[]
+  remark?: string | null
+}
+
+/** 层级中文名（与 DB 设计的分级语义一致） */
+export const TIER_LABEL: Record<string, string> = {
+  L1: '核心生产库',
+  L2: '一般业务库',
+  L3: '开发测试库',
+}
+
+export const dsApi = {
+  /**
+   * 当前用户可见的数据源清单。
+   *
+   * 服务端按库实时算，改授权立即生效（不缓存，无需重新登录）。
+   * 无任何授权时返回空数组。
+   */
+  listForCurrentUser(): Promise<DsView[]> {
+    return request<DsView[]>('/datasources')
+  },
+}
+
+export default dsApi

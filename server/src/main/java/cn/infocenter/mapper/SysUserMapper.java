@@ -21,6 +21,32 @@ public interface SysUserMapper {
     SysUser selectByUsername(@Param("username") String username);
 
     /**
+     * 管理台用户分页查询。
+     *
+     * @param keyword  姓名 / 登录名模糊（null 表示不过滤）
+     * @param deptName 部门名模糊
+     * @param status   枚举名（ACTIVE/DISABLED/LEFT）
+     * @param roleId   持有该角色（通过 EXISTS 子查询）
+     * @param offset   偏移量
+     * @param size     每页条数
+     */
+    List<SysUser> selectPage(@Param("keyword") String keyword,
+                             @Param("deptName") String deptName,
+                             @Param("status") String status,
+                             @Param("roleId") Long roleId,
+                             @Param("offset") int offset,
+                             @Param("size") int size);
+
+    /** 与 {@link #selectPage} 同条件的总数 */
+    long countPage(@Param("keyword") String keyword,
+                   @Param("deptName") String deptName,
+                   @Param("status") String status,
+                   @Param("roleId") Long roleId);
+
+    /** 按 ID 批量查询（避免 N+1 取姓名） */
+    List<SysUser> selectByIds(@Param("ids") List<Long> ids);
+
+    /**
      * 按登录名取口令哈希（{@code password} 列，BCrypt 密文）。
      *
      * <p>与 kpi-360 一致：共享表 {@code sys_user.password} 存的就是 BCrypt

@@ -17,6 +17,7 @@ import LevelBadge from '@/components/LevelBadge.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import api from '@/mock/api'
+import dsHttp, { TIER_LABEL } from '@/api/ds'
 import { assess, matchGrant, LEVEL } from '@/core/assess'
 import { classify, highlightSQL } from '@/core/sql'
 import { DEMOS, TABLES, T_ORDER_SCHEMA, SENSITIVE_TABLES, type DataSource } from '@/mock/seed'
@@ -27,7 +28,12 @@ const router = useRouter()
 
 /* ---------------- 数据源 / 对象树 ---------------- */
 const dsList = ref<DataSource[]>([])
-const curDs = ref('prod-order-db')
+const curDs = ref('')
+/** 真实数据源视图（与 dsList 同序，按 dsCode 对应），用于取 canSubmit / 阈值等闸门字段 */
+const dsGrants = ref<Record<string, { canQuery: boolean; canSubmit: boolean; exportRowThreshold: number }>>({})
+/** 加载中 / 错误，用于首屏体验 */
+const dsLoading = ref(true)
+const dsError = ref('')
 
 const curDsMeta = computed(() => dsList.value.find((d) => d.name === curDs.value))
 const curTier = computed(() => curDsMeta.value?.tier || 'L1')
@@ -230,12 +236,52 @@ async function confirmExport() {
 
 /* ---------------- 初始化 ---------------- */
 onMounted(async () => {
-  dsList.value = await api.ds.listForUser(auth.currentUser!.key)
-  if (dsList.value.length && !dsList.value.find((d) => d.name === curDs.value)) {
-    curDs.value = dsList.value[0].name
-  }
+  await loadDatasources()
   history.value = await api.query.history()
 })
+
+/**
+ * 拉取「我有权限的」数据源清单（服务端第一道闸门）。
+ *
+ * 服务端只下发 can_query / can_submit 为真的库，并过滤停用库；
+ * 这里把结果映射成本前端沿用的 DataSource 结构，供对象树与下拉框使用。
+ * 无授权时列表为空 —— 界面应显示「未授权」提示而不是报错。
+ */
+async function loadDatasources() {
+  dsLoading.value = true
+  dsError.value = ''
+  try {
+    const views = await dsHttp.listForCurrentUser()
+    const grants: Record<string, { canQuery: boolean; canSubmit: boolean; exportRowThreshold: number }> = {}
+    dsList.value = views.map((v) => {
+      grants[v.dsCode] = {
+        canQuery: v.canQuery,
+        canSubmit: v.canSubmit,
+        exportRowThreshold: v.exportRowThreshold,
+      }
+      return {
+        name: v.dsCode,
+        db: v.dbName,
+        type: v.dbType === 'SQLSERVER' ? 'PostgreSQL' : 'MySQL',
+        tier: (v.tier as DataSource['tier']) || 'L1',
+        tierName: TIER_LABEL[v.tier] || v.tier,
+        host: `${v.host}:${v.port}`,
+        // 凭证永不下发（模型 B），此处仅占位给旧模板用
+        readonlyAccount: '—',
+        auditors: [],
+        status: 1,
+      } as DataSource
+    })
+    dsGrants.value = grants
+    if (dsList.value.length && !dsList.value.some((d) => d.name === curDs.value)) {
+      curDs.value = dsList.value[0].name
+    }
+  } catch (e) {
+    dsError.value = e instanceof Error ? e.message : '数据源加载失败'
+  } finally {
+    dsLoading.value = false
+  }
+}
 </script>
 
 <template>
@@ -252,6 +298,11 @@ onMounted(async () => {
       </div>
       <div class="tree">
         <div class="grp">我的数据源（按授权下发）</div>
+        <div v-if="dsLoading" class="hint">正在加载数据源…</div>
+        <div v-else-if="dsError" class="hint" style="color: var(--red)">{{ dsError }}</div>
+        <div v-else-if="!dsList.length" class="hint">
+          暂无已授权数据源<br />请联系管理员在「管理台 → 数据源授权」为你开通
+        </div>
         <template v-for="d in dsList" :key="d.name">
           <div class="ds" :class="{ cur: d.name === curDs }" @click="curDs = d.name">
             <span>{{ d.name }}</span>
@@ -265,9 +316,9 @@ onMounted(async () => {
             </div>
           </template>
         </template>
-        <div class="hint">
+        <div v-if="dsList.length" class="hint">
           表清单按我的授权范围渲染；未授权数据源不下发清单与只读凭证。<br />
-          L3 开发测试库（{{ 'dev-order-db' }}）的写操作可直连执行。
+          L3 开发测试库的写操作可直连执行。
         </div>
       </div>
     </div>
@@ -276,21 +327,22 @@ onMounted(async () => {
     <div class="wb-main">
       <div class="wb-topbar">
         <span style="color: var(--text-3); font-size: 12px">数据源</span>
-        <select v-model="curDs">
+        <select v-model="curDs" :disabled="!dsList.length">
           <option v-for="d in dsList" :key="d.name" :value="d.name">
             {{ d.name }} · {{ d.type }}（{{ d.tierName }}）
           </option>
+          <option v-if="!dsList.length" value="">（无已授权数据源）</option>
         </select>
         <span style="color: var(--text-3); font-size: 12px">库</span>
-        <select>
-          <option>{{ curDsMeta?.db || 'order_center' }}</option>
-          <option>information_schema</option>
+        <select :disabled="!dsList.length">
+          <option>{{ curDsMeta?.db || '—' }}</option>
+          <option v-if="curDsMeta?.db">information_schema</option>
         </select>
         <div class="divider"></div>
-        <button class="btn btn-primary btn-sm" :disabled="running" @click="runSQL">▶ 执行</button>
+        <button class="btn btn-primary btn-sm" :disabled="running || !dsList.length" @click="runSQL">▶ 执行</button>
         <button class="btn btn-sm" @click="formatSQL">格式化</button>
         <button class="btn btn-sm" @click="toast('查询已中断（演示）', 'warn')">■ 停止</button>
-        <button class="btn btn-sm" @click="doExport">导出</button>
+        <button class="btn btn-sm" :disabled="!dsList.length" @click="doExport">导出</button>
         <div class="spacer"></div>
         <div class="run-tip">执行 <span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> · 超时 30s · 最多加载 1000 行</div>
       </div>

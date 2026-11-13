@@ -1,0 +1,287 @@
+package cn.infocenter.audit;
+
+import cn.infocenter.audit.dto.AuditQueryParam;
+import cn.infocenter.common.api.ApiResponse;
+import cn.infocenter.common.api.PageResult;
+import cn.infocenter.common.error.BizException;
+import cn.infocenter.common.error.ErrorCode;
+import cn.infocenter.domain.entity.AuditChangeLog;
+import cn.infocenter.domain.entity.AuditExportLog;
+import cn.infocenter.domain.entity.AuditQueryLog;
+import cn.infocenter.mapper.AuditChangeLogMapper;
+import cn.infocenter.mapper.AuditExportLogMapper;
+import cn.infocenter.mapper.AuditQueryLogMapper;
+import cn.infocenter.security.ClientPerms;
+import cn.infocenter.security.RequiresPerm;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 审计检索（契约见 `server/api/04-audit.md`）。
+ *
+ * <p><b>append-only 语义</b>：本类只提供 SELECT，审计三表没有任何 UPDATE / DELETE 通道。
+ * 数据库侧的账号权限也应收紧到「审计表仅 INSERT / SELECT」——
+ * 应用层不写 UPDATE/DELETE 只是一半，另一半靠 DB 账号权限。
+ *
+ * <p><b>快照语义</b>：返回的 {@code userName / deptName / dsName} 都是<b>事件发生当时</b>
+ * 的快照，不是实时关联查出来的 —— 用户改名换部门后历史不失真。
+ *
+ * <p>时间字段：{@code eventTime} 是行为真正发生的时间；{@code createdAt} 是入库时间。
+ * 断网补报时两者可差数小时，检索默认按 {@code eventTime} 排序。
+ */
+@RestController
+@RequestMapping("/api/v1/audit")
+public class AuditController {
+
+    private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final DateTimeFormatter INPUT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    private static final int DEFAULT_SIZE = 20;
+    private static final int MAX_SIZE = 200;
+
+    private final AuditQueryLogMapper queryLogMapper;
+    private final AuditChangeLogMapper changeLogMapper;
+    private final AuditExportLogMapper exportLogMapper;
+
+    public AuditController(AuditQueryLogMapper queryLogMapper,
+                           AuditChangeLogMapper changeLogMapper,
+                           AuditExportLogMapper exportLogMapper) {
+        this.queryLogMapper = queryLogMapper;
+        this.changeLogMapper = changeLogMapper;
+        this.exportLogMapper = exportLogMapper;
+    }
+
+    /**
+     * 查询日志检索（§2.1）。
+     */
+    @GetMapping("/query-logs")
+    @RequiresPerm(ClientPerms.AUDIT)
+    public ApiResponse<PageResult<Map<String, Object>>> queryLogs(
+            @RequestParam(required = false) Long userId,
+            @RequestParam(required = false) Long dsId,
+            @RequestParam(required = false) String tableName,
+            @RequestParam(required = false) String sqlKeyword,
+            @RequestParam(required = false) Boolean isSlow,
+            @RequestParam(required = false) Boolean isTimeout,
+            @RequestParam(required = false) String source,
+            @RequestParam(required = false) String timeFrom,
+            @RequestParam(required = false) String timeTo,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+
+        AuditQueryParam q = base(timeFrom, timeTo, page, size);
+        q.setUserId(userId);
+        q.setDsId(dsId);
+        q.setTableName(trimToNull(tableName));
+        q.setSqlKeyword(trimToNull(sqlKeyword));
+        q.setIsSlow(isSlow);
+        q.setIsTimeout(isTimeout);
+        q.setSource(trimToNull(source));
+
+        long total = queryLogMapper.countPage(q);
+        if (total == 0) {
+            return ApiResponse.ok(PageResult.empty(qPage(page), qSize(size)));
+        }
+        List<AuditQueryLog> rows = queryLogMapper.selectPage(q);
+        List<Map<String, Object>> records = new ArrayList<>(rows.size());
+        for (AuditQueryLog r : rows) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", r.getId());
+            m.put("eventTime", fmt(r.getEventTime()));
+            m.put("createdAt", fmt(r.getCreatedAt()));
+            m.put("userId", r.getUserId());
+            m.put("userName", r.getUserName());
+            m.put("deptName", r.getDeptName());
+            m.put("dsId", r.getDsId());
+            m.put("dsName", r.getDsName());
+            m.put("dbType", r.getDbType());
+            m.put("tableName", r.getTableName());
+            m.put("sqlText", r.getSqlText());
+            m.put("durationMs", r.getDurationMs());
+            m.put("rowCount", r.getRowCount());
+            m.put("scanRows", r.getScanRows());
+            m.put("isSlow", Boolean.TRUE.equals(r.getIsSlow()));
+            m.put("isTimeout", Boolean.TRUE.equals(r.getIsTimeout()));
+            m.put("errorMsg", r.getErrorMsg());
+            m.put("source", r.getSource());
+            m.put("clientVersion", r.getClientVersion());
+            m.put("ip", r.getIp());
+            records.add(m);
+        }
+        return ApiResponse.ok(PageResult.of(records, total, qPage(page), qSize(size)));
+    }
+
+    /**
+     * 变更日志检索（§2.2）—— 同时承担工单流转日志职责。
+     *
+     * <p>传 `bizNo=工单号` 即可看该工单的完整生命周期（本表 `category='TICKET'`）。
+     */
+    @GetMapping("/change-logs")
+    @RequiresPerm(ClientPerms.AUDIT)
+    public ApiResponse<PageResult<Map<String, Object>>> changeLogs(
+            @RequestParam(required = false) Long userId,
+            @RequestParam(required = false) Long dsId,
+            @RequestParam(required = false) String category,
+            @RequestParam(required = false) String action,
+            @RequestParam(required = false) String bizType,
+            @RequestParam(required = false) String bizNo,
+            @RequestParam(required = false) String operatorRole,
+            @RequestParam(required = false) String timeFrom,
+            @RequestParam(required = false) String timeTo,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+
+        AuditQueryParam q = base(timeFrom, timeTo, page, size);
+        q.setUserId(userId);
+        q.setDsId(dsId);
+        q.setCategory(trimToNull(category));
+        q.setAction(trimToNull(action));
+        q.setBizType(trimToNull(bizType));
+        q.setBizNo(trimToNull(bizNo));
+        q.setOperatorRole(trimToNull(operatorRole));
+
+        long total = changeLogMapper.countPage(q);
+        if (total == 0) {
+            return ApiResponse.ok(PageResult.empty(qPage(page), qSize(size)));
+        }
+        List<AuditChangeLog> rows = changeLogMapper.selectPage(q);
+        List<Map<String, Object>> records = new ArrayList<>(rows.size());
+        for (AuditChangeLog r : rows) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", r.getId());
+            m.put("eventTime", fmt(r.getEventTime()));
+            m.put("createdAt", fmt(r.getCreatedAt()));
+            m.put("category", r.getCategory() == null ? null : r.getCategory().name());
+            m.put("action", r.getAction());
+            m.put("bizType", r.getBizType() == null ? null : r.getBizType().name());
+            m.put("bizId", r.getBizId());
+            m.put("bizNo", r.getBizNo());
+            m.put("seqNo", r.getSeqNo());
+            m.put("userId", r.getUserId());
+            m.put("userName", r.getUserName());
+            m.put("deptName", r.getDeptName());
+            m.put("operatorRole", r.getOperatorRole() == null ? null : r.getOperatorRole().name());
+            m.put("dsId", r.getDsId());
+            m.put("dsName", r.getDsName());
+            m.put("fromValue", r.getFromValue());
+            m.put("toValue", r.getToValue());
+            m.put("detail", r.getDetail());
+            m.put("extra", r.getExtra());
+            m.put("ip", r.getIp());
+            m.put("clientVersion", r.getClientVersion());
+            m.put("source", r.getSource() == null ? null : r.getSource().name());
+            records.add(m);
+        }
+        return ApiResponse.ok(PageResult.of(records, total, qPage(page), qSize(size)));
+    }
+
+    /**
+     * 导出日志检索（§2.3）。
+     *
+     * <p>被拒绝的导出同样有记录（{@code isApproved=false} + {@code denyReason}），
+     * 这是「导出管控」可追溯的关键。
+     */
+    @GetMapping("/export-logs")
+    @RequiresPerm(ClientPerms.AUDIT)
+    public ApiResponse<PageResult<Map<String, Object>>> exportLogs(
+            @RequestParam(required = false) Long userId,
+            @RequestParam(required = false) Long dsId,
+            @RequestParam(required = false) String tableName,
+            @RequestParam(required = false) Boolean isApproved,
+            @RequestParam(required = false) String timeFrom,
+            @RequestParam(required = false) String timeTo,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+
+        AuditQueryParam q = base(timeFrom, timeTo, page, size);
+        q.setUserId(userId);
+        q.setDsId(dsId);
+        q.setTableName(trimToNull(tableName));
+        q.setIsApproved(isApproved);
+
+        long total = exportLogMapper.countPage(q);
+        if (total == 0) {
+            return ApiResponse.ok(PageResult.empty(qPage(page), qSize(size)));
+        }
+        List<AuditExportLog> rows = exportLogMapper.selectPage(q);
+        List<Map<String, Object>> records = new ArrayList<>(rows.size());
+        for (AuditExportLog r : rows) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", r.getId());
+            m.put("eventTime", fmt(r.getEventTime()));
+            m.put("createdAt", fmt(r.getCreatedAt()));
+            m.put("userId", r.getUserId());
+            m.put("userName", r.getUserName());
+            m.put("deptName", r.getDeptName());
+            m.put("dsId", r.getDsId());
+            m.put("dsName", r.getDsName());
+            m.put("dbType", r.getDbType());
+            m.put("tableName", r.getTableName());
+            m.put("rowCount", r.getRowCount());
+            m.put("columnsJson", r.getColumnsJson());
+            m.put("fileSha256", r.getFileSha256());
+            m.put("fileSize", r.getFileSize());
+            m.put("exportChannel", r.getExportChannel());
+            m.put("isApproved", Boolean.TRUE.equals(r.getIsApproved()));
+            m.put("approveTicketNo", r.getApproveTicketNo());
+            m.put("denyReason", r.getDenyReason());
+            m.put("source", r.getSource() == null ? null : r.getSource().name());
+            m.put("ip", r.getIp());
+            m.put("clientVersion", r.getClientVersion());
+            records.add(m);
+        }
+        return ApiResponse.ok(PageResult.of(records, total, qPage(page), qSize(size)));
+    }
+
+    // ------------------------------------------------------------------
+    // 内部
+    // ------------------------------------------------------------------
+
+    private static AuditQueryParam base(String timeFrom, String timeTo, Integer page, Integer size) {
+        AuditQueryParam q = new AuditQueryParam();
+        int p = qPage(page);
+        int s = qSize(size);
+        q.setOffset((p - 1) * s);
+        q.setSize(s);
+        q.setFrom(parse(timeFrom, "timeFrom"));
+        q.setTo(parse(timeTo, "timeTo"));
+        return q;
+    }
+
+    private static LocalDateTime parse(String text, String field) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        try {
+            return LocalDateTime.parse(text.trim(), INPUT);
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.INVALID_PARAM,
+                    field + " 格式应为 yyyy-MM-dd HH:mm:ss，实际：" + text);
+        }
+    }
+
+    private static int qPage(Integer page) {
+        return page == null || page < 1 ? 1 : page;
+    }
+
+    private static int qSize(Integer size) {
+        return size == null || size < 1 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
+    }
+
+    private static String fmt(LocalDateTime t) {
+        return t == null ? null : t.format(TS);
+    }
+
+    private static String trimToNull(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
+    }
+}

@@ -27,6 +27,12 @@ public interface AuditExportLogMapper {
      */
     int insert(AuditExportLog log);
 
+    /** 审计检索（仅 SELECT，append-only 表不提供 UPDATE / DELETE） */
+    java.util.List<AuditExportLog> selectPage(@Param("q") cn.infocenter.audit.dto.AuditQueryParam q);
+
+    /** 与 {@link #selectPage} 同条件的总数 */
+    long countPage(@Param("q") cn.infocenter.audit.dto.AuditQueryParam q);
+
     /**
      * 按条件分页查询导出日志（倒序：最近的在最前）。
      *

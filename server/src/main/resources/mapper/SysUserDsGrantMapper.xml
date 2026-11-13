@@ -23,6 +23,27 @@
         WHERE `user_id` = #{userId} AND `ds_id` = #{dsId} AND `table_name` = #{tableName}
     </select>
 
+    <!-- 管理台分页的公共条件 -->
+    <sql id="pageWhere">
+        <where>
+            <if test="userId != null">AND `user_id` = #{userId}</if>
+            <if test="dsId != null">AND `ds_id` = #{dsId}</if>
+        </where>
+    </sql>
+
+    <select id="selectPage" resultType="cn.infocenter.domain.entity.SysUserDsGrant">
+        SELECT <include refid="cols"/>
+        FROM `sys_user_ds_grant`
+        <include refid="pageWhere"/>
+        ORDER BY `user_id`, `ds_id`, `table_name`
+        LIMIT #{size} OFFSET #{offset}
+    </select>
+
+    <select id="countPage" resultType="long">
+        SELECT COUNT(*) FROM `sys_user_ds_grant`
+        <include refid="pageWhere"/>
+    </select>
+
     <insert id="insert" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO `sys_user_ds_grant`
           (`user_id`, `ds_id`, `table_name`, `can_query`, `can_submit`, `granted_by`)
