@@ -116,6 +116,67 @@ public class AuditService {
     }
 
     // ------------------------------------------------------------------
+    // 工单流转（category = TICKET，兼工单时间线数据源）
+    // ------------------------------------------------------------------
+
+    /**
+     * 写一条工单流转日志 —— 工单详情页时间线的数据源（D15：流转日志并入审计表）。
+     *
+     * <p>与通用 {@link #record} 的差别：
+     * <ul>
+     *   <li>{@code seqNo} 在<b>同一工单内递增</b>（现有写入固定为 1，时间线排序需要流水号）；</li>
+     *   <li>{@code fromValue / toValue} 记录状态迁移（REVOKE 类事件 from=to=当前状态）；</li>
+     *   <li>附带 {@code dsId / dsName} 快照，审计页可直接按数据源筛。</li>
+     * </ul>
+     *
+     * <p>写入失败同样不抛（append-only 审计不拖累业务）；seqNo 计数失败时兜底 1，
+     * 时间线仍有 {@code event_time} 升序兜底排序。
+     *
+     * @param ticket   工单（取 id / ticketNo / dsId / dsName 快照）
+     * @param action   动作字面值（AuditAction.SUBMIT / APPROVE / REJECT / SKIP / CANCEL / EXECUTE / …）
+     * @param from     迁移前状态（无状态语义的事件传 {@code null}）
+     * @param to       迁移后状态
+     * @param userId   操作人（系统动作传 {@code null}）
+     * @param userName 操作人姓名快照
+     * @param deptName 操作人部门快照
+     * @param role     操作人当时角色（系统动作传 {@link OperatorRole#SYSTEM}）
+     * @param detail   审批意见 / 驳回原因 / 断点信息
+     */
+    public void recordTicket(cn.infocenter.domain.entity.Ticket ticket, String action,
+                             cn.infocenter.domain.enums.TicketStatus from,
+                             cn.infocenter.domain.enums.TicketStatus to,
+                             Long userId, String userName, String deptName,
+                             OperatorRole role, String detail) {
+        AuditChangeLog entry = base(AuditCategory.TICKET, action, AuditSource.SERVER);
+        entry.setBizType(AuditBizType.TICKET);
+        entry.setBizId(ticket.getId());
+        entry.setBizNo(ticket.getTicketNo());
+        entry.setSeqNo(nextTicketSeq(ticket.getId()));
+        entry.setUserId(userId);
+        entry.setUserName(userName);
+        entry.setDeptName(deptName);
+        entry.setOperatorRole(role);
+        entry.setDsId(ticket.getDsId());
+        entry.setDsName(ticket.getDsNameSnapshot());
+        entry.setFromValue(from == null ? null : from.name());
+        entry.setToValue(to == null ? null : to.name());
+        entry.setDetail(detail);
+        write(entry);
+    }
+
+    /** 工单内流水号 = 该工单已有 TICKET 流转日志条数 + 1（计数失败兜底 1，append-only 不重排） */
+    private int nextTicketSeq(Long ticketId) {
+        try {
+            long n = changeLogMapper.countByConditions(
+                    AuditCategory.TICKET, null, AuditBizType.TICKET, ticketId, null, null, null, null);
+            return (int) Math.min(n + 1, Integer.MAX_VALUE);
+        } catch (Exception e) {
+            log.warn("工单流转序号计数失败，回退 1：{}", e.getMessage());
+            return 1;
+        }
+    }
+
+    // ------------------------------------------------------------------
     // 内部
     // ------------------------------------------------------------------
 

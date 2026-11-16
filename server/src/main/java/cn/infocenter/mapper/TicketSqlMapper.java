@@ -70,4 +70,11 @@ public interface TicketSqlMapper {
                                  @Param("dsId") Long dsId,
                                  @Param("targetTable") String targetTable,
                                  @Param("stmtHash") String stmtHash);
+
+    /**
+     * 重新提审时清空整单执行结果：exec_status 复位 PENDING、结果列全部清空。
+     *
+     * @return 受影响行数
+     */
+    int resetExecResult(@Param("ticketId") Long ticketId);
 }

@@ -1,7 +1,9 @@
 # InfoCenter 接口文档（Phase 2 扩展）
 
-> **版本** V1.0 ｜ **日期** 2026-11-10 ｜ **状态** 契约先行（接口未实现，DDL / 判定内核已定稿）
-> **Phase 1 已实现接口**（ping / auth / me / datasources）见 [`api/openapi.yaml`](openapi.yaml)，本文**不重复**。
+> **版本** V1.2 ｜ **日期** 2026-11-13 ｜ **状态** 契约先行 + 部分实现（管理台 10 / 审计检索 3 已实现；工单 / 查询 / 导出域未实现）
+> **认证已切换**：账号密码登录（`POST /auth/login`，BCrypt 比对共享表 `sys_user.password`），
+> 企微扫码链路（wecom/callback / exchange / dev-login）已于 2026-11-12 移除——见 [`openapi.yaml`](openapi.yaml)。
+> **已实现接口**见 [`openapi.yaml`](openapi.yaml) + Swagger UI（`/swagger-ui.html`，local profile）。
 
 ---
 
@@ -21,6 +23,8 @@ Phase 1 只打通了「登录 → 看到数据源」。Phase 2 要打通完整�
 | 导出管控 | [03-query-export.md](03-query-export.md) §3 | 3 | `audit_export_log` + `ticket(EXPORT)` |
 | 审计检索 + 批量补报 | [04-audit.md](04-audit.md) | 4 | `audit_query_log` `audit_change_log` `audit_export_log` |
 | 管理台（用户/角色/授权/数据源/审核人/策略矩阵） | [05-admin.md](05-admin.md) | 15 | 14 张表全部 |
+
+> **实现进度（2026-11-13，提交 a356628）**：已实现 18 个——Phase 1 全部（login/refresh/logout/me/ping/datasources）+ 管理台 10 + 审计检索 3 + 管理台角色清单等；未实现 18 个——工单域 11、查询/导出域 6、补报 1、管理台数据源写操作与策略矩阵 5。各文件头部有逐域清单与实现差异说明。
 
 > **每个接口都能对应到页面操作**：契约 → 页面 → 需求 FR 的对照见各文件末尾的 FR 对照表。
 
@@ -70,52 +74,58 @@ Phase 1 只打通了「登录 → 看到数据源」。Phase 2 要打通完整�
 
 > **格式说明**：Phase 2 各域契约用 **Markdown** 而非 YAML——字段表里能直接写「必填 / 取值 / 服务端动作 / 失败语义」，评审效率高于纯 YAML；待阶段 3 判定内核定稿后，再统一定义为 OpenAPI YAML（届时以本目录 md 为翻译底稿）。字段名 / 枚举字面值 / 错误码均已按 DDL 与 Java 枚举核对，可直接对照实现。
 
-## 6. 接口总表（Phase 2 新增，36 个）
+## 6. 接口总表（Phase 2，36 个；✅=已实现 ⏳=契约先行）
 
-| # | 方法 | 路径 | 鉴权 | 权限点 | 契约 |
-|---|---|---|---|---|---|
+| # | 方法 | 路径 | 鉴权 | 权限点 | 状态 | 契约 |
+|---|---|---|---|---|---|---|
 | **判定预检** | | | | | |
-| 1 | POST | `/api/v1/tickets/assess` | Bearer | `submit` | [02 §2](02-tickets.md#2-判定预检) |
+| 1 | POST | `/api/v1/tickets/assess` | Bearer | `submit` | ⏳ | [02 §2](02-tickets.md#2-判定预检) |
 | **工单** | | | | | |
-| 2 | POST | `/api/v1/tickets` | Bearer | `submit` | [02 §3](02-tickets.md#3-提交工单) |
-| 3 | GET | `/api/v1/tickets` | Bearer | — | [02 §4](02-tickets.md#4-工单列表) |
-| 4 | GET | `/api/v1/tickets/{ticketNo}` | Bearer | — | [02 §5](02-tickets.md#5-工单详情) |
-| 5 | POST | `/api/v1/tickets/{ticketNo}/approve` | Bearer | `approve` | [02 §6](02-tickets.md#6-审批) |
-| 6 | POST | `/api/v1/tickets/{ticketNo}/cancel` | Bearer | `submit` | [02 §7](02-tickets.md#7-取消工单) |
-| 7 | POST | `/api/v1/tickets/{ticketNo}/execute` | Bearer | `submit` | [02 §8.1](02-tickets.md#81-执行) |
-| 8 | POST | `/api/v1/tickets/{ticketNo}/resubmit` | Bearer | `submit` | [02 §8.2](02-tickets.md#82-重新提审) |
-| 9 | POST | `/api/v1/tickets/{ticketNo}/revoke-whitelist` | Bearer | `cfg`（ADMIN） | [02 §8.3](02-tickets.md#83-撤销语句放行) |
-| 10 | GET | `/api/v1/tickets/{ticketNo}/flow` | Bearer | — | [02 §9](02-tickets.md#9-工单流转时间线) |
-| 11 | GET | `/api/v1/datasources/{dsId}/auditors` | Bearer | `submit` | [02 §3.1](02-tickets.md#31-提单前选审核人) |
+| 2 | POST | `/api/v1/tickets` | Bearer | `submit` | ⏳ | [02 §3](02-tickets.md#3-提交工单) |
+| 3 | GET | `/api/v1/tickets` | Bearer | — | ⏳ | [02 §4](02-tickets.md#4-工单列表) |
+| 4 | GET | `/api/v1/tickets/{ticketNo}` | Bearer | — | ⏳ | [02 §5](02-tickets.md#5-工单详情) |
+| 5 | POST | `/api/v1/tickets/{ticketNo}/approve` | Bearer | `approve` | ⏳ | [02 §6](02-tickets.md#6-审批) |
+| 6 | POST | `/api/v1/tickets/{ticketNo}/cancel` | Bearer | `submit` | ⏳ | [02 §7](02-tickets.md#7-取消工单) |
+| 7 | POST | `/api/v1/tickets/{ticketNo}/execute` | Bearer | `submit` | ⏳ | [02 §8.1](02-tickets.md#81-执行) |
+| 8 | POST | `/api/v1/tickets/{ticketNo}/resubmit` | Bearer | `submit` | ⏳ | [02 §8.2](02-tickets.md#82-重新提审) |
+| 9 | POST | `/api/v1/tickets/{ticketNo}/revoke-whitelist` | Bearer | `cfg`（ADMIN） | ⏳ | [02 §8.3](02-tickets.md#83-撤销语句放行) |
+| 10 | GET | `/api/v1/tickets/{ticketNo}/flow` | Bearer | — | ⏳ | [02 §9](02-tickets.md#9-工单流转时间线) |
+| 11 | GET | `/api/v1/datasources/{dsId}/auditors` | Bearer | `submit` | ⏳ | [02 §3.1](02-tickets.md#31-提单前选审核人) |
 | **查询执行** | | | | | |
-| 12 | POST | `/api/v1/query/run` | Bearer | `wb` | [03 §2.1](03-query-export.md#21-执行查询) |
-| 13 | GET | `/api/v1/query/history` | Bearer | `wb` | [03 §2.4](03-query-export.md#24-查询历史) |
-| 14 | POST | `/api/v1/query/audit` | Bearer | `wb` | [03 §2.5](03-query-export.md#25-查询审计上报) |
+| 12 | POST | `/api/v1/query/run` | Bearer | `wb` | ⏳ | [03 §2.1](03-query-export.md#21-执行查询) |
+| 13 | GET | `/api/v1/query/history` | Bearer | `wb` | ⏳ | [03 §2.4](03-query-export.md#24-查询历史) |
+| 14 | POST | `/api/v1/query/audit` | Bearer | `wb` | ⏳ | [03 §2.5](03-query-export.md#25-查询审计上报) |
 | **导出管控** | | | | | |
-| 15 | POST | `/api/v1/exports/check` | Bearer | `export` | [03 §3.1](03-query-export.md#31-导出前检查) |
-| 16 | POST | `/api/v1/exports` | Bearer | `export` | [03 §3.2](03-query-export.md#32-记录导出事件) |
-| 17 | POST | `/api/v1/exports/tickets` | Bearer | `export` `submit` | [03 §3.3](03-query-export.md#33-提交导出审批工单) |
+| 15 | POST | `/api/v1/exports/check` | Bearer | `export` | ⏳ | [03 §3.1](03-query-export.md#31-导出前检查) |
+| 16 | POST | `/api/v1/exports` | Bearer | `export` | ⏳ | [03 §3.2](03-query-export.md#32-记录导出事件) |
+| 17 | POST | `/api/v1/exports/tickets` | Bearer | `export` `submit` | ⏳ | [03 §3.3](03-query-export.md#33-提交导出审批工单) |
 | **审计** | | | | | |
-| 18 | GET | `/api/v1/audit/query-logs` | Bearer | `audit` | [04 §2.1](04-audit.md#21-查询日志) |
-| 19 | GET | `/api/v1/audit/change-logs` | Bearer | `audit` | [04 §2.2](04-audit.md#22-变更日志兼工单流转日志) |
-| 20 | GET | `/api/v1/audit/export-logs` | Bearer | `audit` | [04 §2.3](04-audit.md#23-导出日志) |
-| 21 | POST | `/api/v1/audit/query-logs/batch` | Bearer | `wb` | [04 §4](04-audit.md#4-查询日志批量补报) |
+| 18 | GET | `/api/v1/audit/query-logs` | Bearer | `audit` | ✅ | [04 §2.1](04-audit.md#21-查询日志) |
+| 19 | GET | `/api/v1/audit/change-logs` | Bearer | `audit` | ✅ | [04 §2.2](04-audit.md#22-变更日志兼工单流转日志) |
+| 20 | GET | `/api/v1/audit/export-logs` | Bearer | `audit` | ✅ | [04 §2.3](04-audit.md#23-导出日志) |
+| 21 | POST | `/api/v1/audit/query-logs/batch` | Bearer | `wb` | ⏳ | [04 §4](04-audit.md#4-查询日志批量补报) |
 | **管理台** | | | | | |
-| 22 | POST | `/api/v1/admin/users` | Bearer | `usermgr` | [05 §2.0](05-admin.md#20-创建登录人员管理员预建档) |
-| 23 | GET | `/api/v1/admin/users` | Bearer | `usermgr` | [05 §2](05-admin.md#2-用户与角色管理) |
-| 24 | POST | `/api/v1/admin/users/{userId}/roles` | Bearer | `usermgr` | [05 §2](05-admin.md#2-用户与角色管理) |
-| 25 | POST | `/api/v1/admin/users/{userId}/status` | Bearer | `usermgr` | [05 §2](05-admin.md#2-用户与角色管理) |
-| 26 | GET | `/api/v1/admin/roles` | Bearer | `role` | [05 §2](05-admin.md#2-用户与角色管理) |
-| 27 | GET | `/api/v1/admin/datasources` | Bearer | `ds` | [05 §3](05-admin.md#3-数据源管理) |
-| 28 | POST | `/api/v1/admin/datasources` | Bearer | `ds` | [05 §3](05-admin.md#3-数据源管理) |
-| 29 | PUT | `/api/v1/admin/datasources/{dsId}` | Bearer | `ds` | [05 §3](05-admin.md#3-数据源管理) |
-| 30 | POST | `/api/v1/admin/datasources/{dsId}/credentials/rotate` | Bearer | `ds` | [05 §3](05-admin.md#3-数据源管理) |
-| 31 | GET | `/api/v1/admin/grants` | Bearer | `grant` | [05 §4](05-admin.md#4-用户数据源授权) |
-| 32 | PUT | `/api/v1/admin/grants` | Bearer | `grant` | [05 §4](05-admin.md#4-用户数据源授权) |
-| 33 | GET | `/api/v1/admin/datasources/{dsId}/auditors` | Bearer | `auditor` | [05 §5](05-admin.md#5-审核人配置) |
-| 34 | PUT | `/api/v1/admin/datasources/{dsId}/auditors` | Bearer | `auditor` | [05 §5](05-admin.md#5-审核人配置) |
-| 35 | GET | `/api/v1/admin/policy-matrix` | Bearer | `cfg` | [05 §6](05-admin.md#6-审批策略矩阵) |
-| 36 | PUT | `/api/v1/admin/policy-matrix/{id}` | Bearer | `cfg` | [05 §6](05-admin.md#6-审批策略矩阵) |
+| 22 | POST | `/api/v1/admin/users` | Bearer | `usermgr` | ✅ | [05 §2.0](05-admin.md#20-创建登录人员管理员预建档) |
+| 23 | GET | `/api/v1/admin/users` | Bearer | `usermgr` | ✅ | [05 §2](05-admin.md#2-用户与角色管理) |
+| 24 | POST | `/api/v1/admin/users/{userId}/roles` | Bearer | `usermgr` | ✅ | [05 §2](05-admin.md#2-用户与角色管理) |
+| 25 | POST | `/api/v1/admin/users/{userId}/status` | Bearer | `usermgr` | ✅ | [05 §2](05-admin.md#2-用户与角色管理) |
+| 26 | GET | `/api/v1/admin/roles` | Bearer | `role` | ✅ | [05 §2](05-admin.md#2-用户与角色管理) |
+| 27 | GET | `/api/v1/admin/datasources` | Bearer | `ds` | ✅（只读） | [05 §3](05-admin.md#3-数据源管理) |
+| 28 | POST | `/api/v1/admin/datasources` | Bearer | `ds` | ⏳ | [05 §3](05-admin.md#3-数据源管理) |
+| 29 | PUT | `/api/v1/admin/datasources/{dsId}` | Bearer | `ds` | ⏳ | [05 §3](05-admin.md#3-数据源管理) |
+| 30 | POST | `/api/v1/admin/datasources/{dsId}/credentials/rotate` | Bearer | `ds` | ⏳ | [05 §3](05-admin.md#3-数据源管理) |
+| 31 | GET | `/api/v1/admin/grants` | Bearer | `grant` | ✅ | [05 §4](05-admin.md#4-用户数据源授权) |
+| 32 | PUT | `/api/v1/admin/grants` | Bearer | `grant` | ✅ | [05 §4](05-admin.md#4-用户数据源授权) |
+| 33 | GET | `/api/v1/admin/datasources/{dsId}/auditors` | Bearer | `auditor` | ✅ | [05 §5](05-admin.md#5-审核人配置) |
+| 34 | PUT | `/api/v1/admin/datasources/{dsId}/auditors` | Bearer | `auditor` | ✅ | [05 §5](05-admin.md#5-审核人配置) |
+| 35 | GET | `/api/v1/admin/policy-matrix` | Bearer | `cfg` | ⏳ | [05 §6](05-admin.md#6-审批策略矩阵) |
+| 36 | PUT | `/api/v1/admin/policy-matrix/{id}` | Bearer | `cfg` | ⏳ | [05 §6](05-admin.md#6-审批策略矩阵) |
+
+> **实现差异说明**（以 2026-11-13 代码 `AdminController` / `AuditController` 为准）：
+> - 审计检索的 `source` 过滤 `query-logs` 支持实现；`export-logs` 暂未暴露 `fileSha256` 精确过滤参数（契约预留，`idx_fingerprint` 索引已在）；
+> - 审核人调整（#34）响应为 `{changed: n}` 而非全量 `DsAuditorItem[]`；移除成员是**置停用**（`is_active=0`）而非删行——比契约更保守，符合「停用不删供审计追溯」原则；
+> - 数据源管理视图（#27）当前为**只读**清单（无凭证/审核人聚合字段）；登记 / 修改 / 轮换（#28~30）未实现；
+> - 策略矩阵（#35/36）与工单 / 查询 / 导出域全部未实现，S3/S4 整体暂不可自测。
 
 > 计数说明：`POST /audit/exports` 与 [03 §3.2](03-query-export.md#32-记录导出事件) 是同一接口，此处只计一次；待我审核的工单走 `GET /tickets?scope=pending`，不单设接口。
 

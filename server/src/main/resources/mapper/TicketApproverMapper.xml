@@ -52,4 +52,40 @@
         WHERE `ticket_id` = #{ticketId} AND `status` = 'PENDING'
     </update>
 
+    <!-- ==================== 工单域业务补充 ==================== -->
+
+    <!-- 行级定位：本人在该单上的审批人行 -->
+    <select id="selectByTicketIdAndUser" resultType="cn.infocenter.domain.entity.TicketApprover">
+        SELECT <include refid="cols"/>
+        FROM `ticket_approver`
+        WHERE `ticket_id` = #{ticketId} AND `user_id` = #{userId}
+        LIMIT 1
+    </select>
+
+    <!-- 批量定位：列表页 myApprovalStatus（一次查询填充整页） -->
+    <select id="selectByTicketIdsAndUser" resultType="cn.infocenter.domain.entity.TicketApprover">
+        SELECT <include refid="cols"/>
+        FROM `ticket_approver`
+        WHERE `user_id` = #{userId}
+          AND `ticket_id` IN
+          <foreach collection="ticketIds" item="tid" open="(" separator="," close=")">#{it}</foreach>
+    </select>
+
+    <!-- 行级守卫的审批写入：仅 PENDING 可操作（防双击 / 已审后再审） -->
+    <update id="updateDecisionGuarded">
+        UPDATE `ticket_approver`
+        SET `status` = #{status},
+            `opinion` = #{opinion},
+            `reject_reason_code` = #{rejectReasonCode},
+            `acted_at` = NOW(3)
+        WHERE `id` = #{id} AND `status` = 'PENDING'
+    </update>
+
+    <!-- 重新提审：全部审批人重置 PENDING 并清空意见（uk_ticket_user 保证不增行） -->
+    <update id="resetAllToPending">
+        UPDATE `ticket_approver`
+        SET `status` = 'PENDING', `opinion` = NULL, `reject_reason_code` = NULL, `acted_at` = NULL
+        WHERE `ticket_id` = #{ticketId}
+    </update>
+
 </mapper>

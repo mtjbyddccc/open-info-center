@@ -97,4 +97,53 @@ public interface TicketMapper {
      * @return 待审核工单数
      */
     long countPendingForAuditor(@Param("userId") Long userId);
+
+    // ------------------------------------------------------------------
+    // 工单域业务补充（TicketService / TicketExecutor 用）
+    // ------------------------------------------------------------------
+
+    /** 工单号前缀（T+yyyyMMdd）下的已有工单数 —— 工单号生成计数用 */
+    long selectCountByNoPrefix(@Param("prefix") String prefix);
+
+    /**
+     * 组合过滤分页（工单列表 scope=mine / all）。
+     *
+     * @param createdBy 提交人（scope=mine 时必填；all 时传 null）
+     * @param statusList 状态过滤（多值，{@code null} 或空表示不限）
+     * @param dsId      数据源过滤，可空
+     * @param bizType   业务类型过滤，可空
+     * @return 工单列表（created_at 倒序）
+     */
+    List<Ticket> selectPageFiltered(@Param("createdBy") Long createdBy,
+                                    @Param("statusList") List<TicketStatus> statusList,
+                                    @Param("dsId") Long dsId,
+                                    @Param("bizType") String bizType,
+                                    @Param("offset") int offset,
+                                    @Param("size") int size);
+
+    /** 与 {@link #selectPageFiltered} 同条件的总数 */
+    long countPageFiltered(@Param("createdBy") Long createdBy,
+                           @Param("statusList") List<TicketStatus> statusList,
+                           @Param("dsId") Long dsId,
+                           @Param("bizType") String bizType);
+
+    /** 提交流转：守卫 DRAFT → PENDING，同时置 submitted_at（返回 0 = 非法流转） */
+    int markSubmitted(@Param("id") Long id);
+
+    /** 免审/放行直批：守卫 DRAFT → APPROVED，同时置 approved_at 与 submitted_at */
+    int markApprovedFromDraft(@Param("id") Long id);
+
+    /** 会签全通过：守卫 PENDING → APPROVED，同时置 approved_at */
+    int markApproved(@Param("id") Long id);
+
+    /** 开始执行：守卫 APPROVED → EXECUTING，同时 exec_batch_no 自增 */
+    int markExecuting(@Param("id") Long id);
+
+    /** 执行收尾：守卫 EXECUTING → SUCCESS/FAILED，同时置 executed_at 与 error_msg */
+    int markExecuted(@Param("id") Long id,
+                     @Param("success") boolean success,
+                     @Param("errorMsg") String errorMsg);
+
+    /** 重新提审：守卫 FAILED → PENDING，审批计数清零、submitted_at 重置；exec_batch_no 保留累计 */
+    int markResubmitted(@Param("id") Long id);
 }

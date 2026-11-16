@@ -1,8 +1,9 @@
 # 02 · 工单域接口契约
 
-> **版本** V1.0 ｜ **日期** 2026-11-10
+> **版本** V1.1 ｜ **日期** 2026-11-13
 > **覆盖**：判定预检 1 + 工单 10 = **11 个接口**（`GET /tickets?scope=pending` 承载待审列表，不单设接口）。字段名以 `db/migration/V4__ticket_domain.sql` 为准（camelCase 为响应键名）。
 > **状态机**：`DRAFT→PENDING→APPROVED→EXECUTING→SUCCESS/FAILED`，`PENDING→REJECTED/CANCELED`、`APPROVED→CANCELED`、`FAILED→PENDING`。非法流转一律 `40902`。
+> **实现状态（2026-11-13）**：⏳ 本域 11 个接口**全部未实现**（`TicketController` 缺位；DDL V4 已就绪）。判定内核（jsqlparser 解析 / 危险规则 / 放行名单）也未接入，契约先行状态。
 
 ---
 

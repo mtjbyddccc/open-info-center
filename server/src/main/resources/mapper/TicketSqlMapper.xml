@@ -69,4 +69,13 @@
         LIMIT 1
     </select>
 
+    <!-- 重提清空执行结果：exec_status 复位、结果列全部置 NULL -->
+    <update id="resetExecResult">
+        UPDATE `ticket_sql`
+        SET `exec_status` = 'PENDING',
+            `affected_rows` = NULL, `error_code` = NULL, `error_msg` = NULL,
+            `executed_at` = NULL, `duration_ms` = NULL
+        WHERE `ticket_id` = #{ticketId}
+    </update>
+
 </mapper>

@@ -1,9 +1,11 @@
 # 04 · 审计域接口契约
 
-> **版本** V1.0 ｜ **日期** 2026-11-10
+> **版本** V1.1 ｜ **日期** 2026-11-13
 > **覆盖**：审计检索 3 + 批量补报 1 = **4 个接口**（导出事件上报与 [03 §3.2](03-query-export.md#32-记录导出事件) 同接口，不重复计）。
 > **表**：`audit_query_log`（6 个月）/ `audit_change_log`（3 年）/ `audit_export_log`（3 年），DDL 见 `db/migration/V5__audit_domain.sql`。
 > **红线**：三张表 **append-only**——只有查询与上报接口，无 UPDATE / DELETE。
+> **实现状态（2026-11-13，`AuditController`）**：✅ 三个检索接口（§2.1/§2.2/§2.3）已实现，扩展过滤参数齐全；⏳ §4 批量补报未实现（批量上报入口缺位）。
+> **实现差异**：① 检索响应为服务端组装的 Map（字段与契约一致，含 `id` 首列）；② `export-logs` 的 `columns` 以 `columnsJson` 原文返回（契约 `columns` 为解析后数组，消费端自行解析）；③ `export-logs` 暂未暴露 `fileSha256` 精确过滤参数（`idx_fingerprint` 索引已建，二阶段补）。
 
 ---
 

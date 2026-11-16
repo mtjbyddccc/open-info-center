@@ -68,4 +68,29 @@ public interface TicketApproverMapper {
      * @return 受影响行数（被跳过的人数）
      */
     int skipRemaining(@Param("ticketId") Long ticketId);
+
+    // ------------------------------------------------------------------
+    // 工单域业务补充（TicketService 用）
+    // ------------------------------------------------------------------
+
+    /** 行级定位：本人在某工单上的审批人行（非审批人返回 {@code null}） */
+    TicketApprover selectByTicketIdAndUser(@Param("ticketId") Long ticketId,
+                                           @Param("userId") Long userId);
+
+    /**
+     * 行级守卫的审批决定写入：只有该行仍为 {@code PENDING} 才更新（防并发双击 / 已审后再审）。
+     *
+     * @return 受影响行数（0 = 已被处理或状态冲突）
+     */
+    int updateDecisionGuarded(@Param("id") Long id,
+                              @Param("status") ApproverStatus status,
+                              @Param("opinion") String opinion,
+                              @Param("rejectReasonCode") String rejectReasonCode);
+
+    /** 批量查询本人在多张工单上的审批行（列表页 myApprovalStatus 批量填充，免 N+1） */
+    List<TicketApprover> selectByTicketIdsAndUser(@Param("ticketIds") List<Long> ticketIds,
+                                                  @Param("userId") Long userId);
+
+    /** 重新提审：该工单全部审批人重置为 PENDING 并清空意见/归因/时间 */
+    int resetAllToPending(@Param("ticketId") Long ticketId);
 }

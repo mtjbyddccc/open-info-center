@@ -108,4 +108,88 @@
           AND t.`status` = 'PENDING'
     </select>
 
+    <!-- ==================== 工单域业务补充 ==================== -->
+
+    <!-- 工单号生成计数：T+yyyyMMdd 前缀下的已有工单数 -->
+    <select id="selectCountByNoPrefix" resultType="long">
+        SELECT COUNT(*) FROM `ticket` WHERE `ticket_no` LIKE CONCAT(#{prefix}, '%')
+    </select>
+
+    <!-- 组合过滤分页（scope=mine 时 createdBy 必传；all 时为 null）。statusList 多值逗号拆分后传入 -->
+    <select id="selectPageFiltered" resultType="cn.infocenter.domain.entity.Ticket">
+        SELECT <include refid="cols"/> FROM `ticket`
+        <where>
+            <if test="createdBy != null">AND `created_by` = #{createdBy}</if>
+            <if test="statusList != null and statusList.size() > 0">
+                AND `status` IN
+                <foreach collection="statusList" item="st" open="(" separator="," close=")">#{st}</foreach>
+            </if>
+            <if test="dsId != null">AND `ds_id` = #{dsId}</if>
+            <if test="bizType != null and bizType != ''">AND `biz_type` = #{bizType}</if>
+        </where>
+        ORDER BY `created_at` DESC, `id` DESC
+        LIMIT #{offset}, #{size}
+    </select>
+
+    <select id="countPageFiltered" resultType="long">
+        SELECT COUNT(*) FROM `ticket`
+        <where>
+            <if test="createdBy != null">AND `created_by` = #{createdBy}</if>
+            <if test="statusList != null and statusList.size() > 0">
+                AND `status` IN
+                <foreach collection="statusList" item="st" open="(" separator="," close=")">#{st}</foreach>
+            </if>
+            <if test="dsId != null">AND `ds_id` = #{dsId}</if>
+            <if test="bizType != null and bizType != ''">AND `biz_type` = #{bizType}</if>
+        </where>
+    </select>
+
+    <!-- 提交流转：守卫 DRAFT → PENDING + submitted_at（insert 时 status 固定 DRAFT，由本语句提交） -->
+    <update id="markSubmitted">
+        UPDATE `ticket`
+        SET `status` = 'PENDING', `submitted_at` = NOW(3)
+        WHERE `id` = #{id} AND `status` = 'DRAFT'
+    </update>
+
+    <!-- 免审/放行直批：守卫 DRAFT → APPROVED + 两个时间戳 -->
+    <update id="markApprovedFromDraft">
+        UPDATE `ticket`
+        SET `status` = 'APPROVED', `submitted_at` = NOW(3), `approved_at` = NOW(3)
+        WHERE `id` = #{id} AND `status` = 'DRAFT'
+    </update>
+
+    <!-- 会签全通过：守卫 PENDING → APPROVED + approved_at -->
+    <update id="markApproved">
+        UPDATE `ticket`
+        SET `status` = 'APPROVED', `approved_at` = NOW(3)
+        WHERE `id` = #{id} AND `status` = 'PENDING'
+    </update>
+
+    <!-- 开始执行：守卫 APPROVED → EXECUTING + 批次自增 -->
+    <update id="markExecuting">
+        UPDATE `ticket`
+        SET `status` = 'EXECUTING', `exec_batch_no` = `exec_batch_no` + 1
+        WHERE `id` = #{id} AND `status` = 'APPROVED'
+    </update>
+
+    <!-- 执行收尾：守卫 EXECUTING → SUCCESS/FAILED + executed_at + error_msg -->
+    <update id="markExecuted">
+        UPDATE `ticket`
+        SET `status` = <choose>
+                          <when test="success">SUCCESS</when>
+                          <otherwise>FAILED</otherwise>
+                       </choose>,
+            `executed_at` = NOW(3),
+            `error_msg` = #{errorMsg}
+        WHERE `id` = #{id} AND `status` = 'EXECUTING'
+    </update>
+
+    <!-- 重新提审：守卫 FAILED → PENDING + 计数清零 + submitted_at 重置；exec_batch_no 保留累计 -->
+    <update id="markResubmitted">
+        UPDATE `ticket`
+        SET `status` = 'PENDING', `approved_count` = 0, `rejected_count` = 0,
+            `submitted_at` = NOW(3), `error_msg` = NULL
+        WHERE `id` = #{id} AND `status` = 'FAILED'
+    </update>
+
 </mapper>

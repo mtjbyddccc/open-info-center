@@ -26,6 +26,29 @@
 **建议执行顺序**：S1 → S2 → S6（先把账号/授权/策略铺好）→ S3 → S4 → S5 → S7。
 S3~S6 之间有数据依赖：S3 产出的工单是 S5 审计检索的数据源；S6 改过的授权会影响 S3 的闸门结果，**所以 S6 的「授权联动」小节要在 S3 之前跑，其余小节放最后**。
 
+## 2.5 下线接口（不测清单）
+
+⛔ 以下接口已随 V1.4 删除（2026-11-12，提交 abd1ed5），**所有涉及它们的步骤跳过不测**：
+
+| 已下线接口 | 原用途 | 涉及用例 |
+|---|---|---|
+| `POST /auth/dev-login` | 本地模拟登录 | 全部改用 `POST /auth/login` 账号密码；旧用例中出现 `dev-login` 的 curl 一律跳过 |
+| `POST /auth/exchange` | 票据换令牌 | 票据相关验证（一次性/60s TTL）整体作废，不测 |
+| `GET /auth/wecom/callback` | 企微扫码回调 | 扫码链路整体作废，不测；T1.3 的 404 回归保护已于 2026-11-12 下线时验证过，**日常免测**（仅改动 JwtAuthFilter/认证路由后重跑） |
+
+> 判别标准：任何用例步骤里出现 `ticket`、`wecom/callback`、`exchange`、`dev-login` 字样，且不带「下线回归」标注的 → 跳过。
+> 未实现接口（404）见各文件头部的 ⏳ 标注，那是"待实现"，和"已下线"不同——待实现的等实现后再测。
+
+**用例标题标签图例**（每个 `## T` 标题行尾都有）：
+
+| 标签 | 含义 | 怎么处理 |
+|---|---|---|
+| `✅ 可测` / `✅ 已实测通过` | 接口已实现 | 正常执行 |
+| `🔶 部分可测` / `🔶 半可测` | 接口部分实现或仅部分断言可做 | 按标题括注的范围测 |
+| `⏳ 待实现` | 接口未实现（404） | 跳过，实现后再测 |
+| `⛔ 不测` | 接口已下线或用例依赖违反红线 | **永远跳过** |
+| `✅（仅回归）` | 下线接口的 404 保护用例 | 唯一要测的"下线相关"用例 |
+
 ## 2. 环境准备
 
 ```bash
@@ -164,3 +187,29 @@ DELETE FROM ticket;
 | 42201/42202/42203 | 参数 / 业务校验 / BLOCK 规则 | 会签人数不足、混入写语句查询 |
 | 42901 | 限流 / 登录锁定 | 30 秒内重复提交同 SQL；连续 5 次口令错误 |
 | 50000 | 目标库连接失败 | 数据源 host 不可达 |
+
+## 7. 迭代日志
+
+### 2026-11-13 实测校准（提交 a356628，服务 8099 / center_security 实库）
+
+> 套件状态修正：**S6 管理台 10/15 已实现、S5 审计检索 3/4 已实现**（原表标 ⏳ 已过时）；
+> S3/S4 整体 + S5 补报 + S6 的数据源写操作/策略矩阵仍未实现（带合法 token 访问返回 404）。
+
+本轮实测结论（自测时直接采信）：
+
+| # | 验证点 | 实测结果 |
+|---|---|---|
+| 1 | 登录响应 | `tokenType=Bearer, expiresIn=1800`；user 含 `name/dept/roleTxt/role/roles/perms/minClientVersion`（**无 key 字段**，openapi.yaml 的 UserProfile 需修订） |
+| 2 | 防枚举 | 错口令与不存在用户：同一 `40105`、同一提示（含剩余次数倒计时）✅ |
+| 3 | refresh | **必须带 clientVersion**，缺失 `42201「缺少客户端版本」`（契约未写，实测补充） |
+| 4 | 建档（T6.2） | 成功；但新账号 `password` 列为 NULL → **登录 40105**（AuthService 拒登无口令账号）——「建档后登录」闭环当前断在初始口令，需与源系统约定 |
+| 5 | 调角色 | 全量替换 ✅；审计 `PERMISSION/GRANT|REVOKE_PERMISSION` |
+| 6 | 启停 | 同状态 `40902 账号已处于该状态`；`LEFT` 拒设（42201）；审计 `PERMISSION/ROLE_UPDATE`，detail=`账号状态 ACTIVE → DISABLED：原因` |
+| 7 | 授权联动 | 服务端强制 ✅（传 canQuery=false+canSubmit=true → 入库双 true）；审计 detail=`user=.. ds=.. table=..`、extra=`canQuery=false→true, ...` |
+| 8 | 候选池 | 响应 `{changed:n}`；移除=置停用不删行；**L1 无 Owner 校验未实现**（契约 42202 暂不成立）⚠️ |
+| 9 | 权限拦截 | 无权限 → `40301 没有该操作的权限（需要：中文权限点名）` ✅ |
+| 10 | 未实现端点 | `/tickets/*`、`/query/*`、`/exports/*`、`/admin/policy-matrix` → 404 ✅ |
+| 11 | 审计检索 | `category/action/bizNo` 过滤可用；action 实际字面值 `REVOKE_PERMISSION` / `ROLE_UPDATE`（与契约枚举 `REVOKE` 有差异） |
+| 12 | 建档审计 | `PERMISSION/GRANT`，bizNo=登录名；`change-logs?bizNo=selftest_a` 可查全链路 ✅ |
+
+**测试账号更新**（实测在用）：`chenbaowei`=ADMIN 主账号（S2 实测在用）、george=USER、kitty=USER+AUDITOR、stella=AUDITOR、huxy=零权限反例。详见 02-授权闸门.md 执行记录。
