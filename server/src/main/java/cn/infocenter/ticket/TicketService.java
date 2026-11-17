@@ -1,0 +1,1061 @@
+package cn.infocenter.ticket;
+
+import cn.infocenter.audit.AuditService;
+import cn.infocenter.common.api.PageResult;
+import cn.infocenter.common.error.BizException;
+import cn.infocenter.common.error.ErrorCode;
+import cn.infocenter.domain.entity.*;
+import cn.infocenter.domain.enums.*;
+import cn.infocenter.mapper.*;
+import cn.infocenter.security.LoginUser;
+import cn.infocenter.ticket.TicketExecutor.ExecOutcome;
+import cn.infocenter.ticket.TicketExecutor.StmtResult;
+import cn.infocenter.ticket.assess.DangerRules;
+import cn.infocenter.ticket.assess.SqlAssessor;
+import cn.infocenter.ticket.assess.SqlParseItem;
+import cn.infocenter.ticket.dto.TicketDtos.*;
+import cn.infocenter.ticket.dto.TicketRequests.*;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+
+/**
+ * 工单域业务服务 —— 「判定 → 提审 → 审批 → 执行 → 放行」全链路。
+ *
+ * <p><b>六条不可让步的语义</b>（对应契约 §1 红线段）：
+ * <ol>
+ *   <li><b>服务端重做解析</b>：入参不含等级结论，全部由 {@link SqlAssessor} 独立计算；</li>
+ *   <li><b>判定快照</b>：提交时把等级 / 审批人数 / Owner 要求 / 危险明细写入 {@code ticket}，之后不再重算；</li>
+ *   <li><b>会签硬约束</b>：放行条件恒为 {@code approvedCount == approverCount}，任一驳回即终态；</li>
+ *   <li><b>审批 ≠ 执行</b>：全部通过只到 {@code APPROVED}，提交人点执行才落库；</li>
+ *   <li><b>自审禁止</b>：勾选人含提交人本人一律 {@code 42202}，不做静默剔除；</li>
+ *   <li><b>免审批仍建单</b>：{@code minApprovers=0} 时直接 {@code APPROVED}，工单与审计照写。</li>
+ * </ol>
+ */
+@Service
+public class TicketService {
+
+    private static final Logger log = LoggerFactory.getLogger(TicketService.class);
+
+    private static final DateTimeFormatter TICKET_NO_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
+    private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    /** 同一用户对同一数据源提交相同 SQL 的冷却时间（契约 §3：42901） */
+    private static final long RESUBMIT_COOLDOWN_MS = 30_000L;
+
+    private final TicketMapper ticketMapper;
+    private final TicketSqlMapper ticketSqlMapper;
+    private final TicketApproverMapper approverMapper;
+    private final DsDatasourceMapper dsMapper;
+    private final DsAuditorMapper dsAuditorMapper;
+    private final SysUserMapper sysUserMapper;
+    private final SysUserDsGrantMapper grantMapper;
+    private final PolicyApprovalMatrixMapper matrixMapper;
+    private final AuditChangeLogMapper changeLogMapper;
+    private final AuditService auditService;
+    private final TicketExecutor executor;
+    private final ObjectMapper objectMapper;
+
+    /** 重复提交冷却：userId|dsId|hash → 上次提交时间戳 */
+    private final Map<String, Long> lastSubmitAt = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public TicketService(TicketMapper ticketMapper,
+                         TicketSqlMapper ticketSqlMapper,
+                         TicketApproverMapper approverMapper,
+                         DsDatasourceMapper dsMapper,
+                         DsAuditorMapper dsAuditorMapper,
+                         SysUserMapper sysUserMapper,
+                         SysUserDsGrantMapper grantMapper,
+                         PolicyApprovalMatrixMapper matrixMapper,
+                         AuditChangeLogMapper changeLogMapper,
+                         AuditService auditService,
+                         TicketExecutor executor,
+                         ObjectMapper objectMapper) {
+        this.ticketMapper = ticketMapper;
+        this.ticketSqlMapper = ticketSqlMapper;
+        this.approverMapper = approverMapper;
+        this.dsMapper = dsMapper;
+        this.dsAuditorMapper = dsAuditorMapper;
+        this.sysUserMapper = sysUserMapper;
+        this.grantMapper = grantMapper;
+        this.matrixMapper = matrixMapper;
+        this.changeLogMapper = changeLogMapper;
+        this.auditService = auditService;
+        this.executor = executor;
+        this.objectMapper = objectMapper;
+    }
+
+    // ==================================================================
+    // §2 判定预检（不落库）
+    // ==================================================================
+
+    /**
+     * 判定预检：纯计算，不写任何表。
+     *
+     * <p>失败语义：无 {@code can_submit} → 40302；R7（存储过程 / 动态 SQL）→ 42203；
+     * 语句数超限 → 42201。
+     */
+    public Assessment assess(LoginUser user, Long dsId, String sql) {
+        DsDatasource ds = requireEnabledDs(dsId);
+        requireSubmitGrant(user.userId(), dsId, null);
+        return doAssess(user, ds, sql).assessment();
+    }
+
+    /**
+     * 判定结果载体：对外视图 + 解析产物。
+     *
+     * <p>特意做成返回值而不是实例字段 —— Service 是单例，多请求并发时字段会互相覆盖，
+     * 导致 A 工单落库用到 B 工单的模板哈希（放行名单会串号）。
+     */
+    private record AssessResult(Assessment assessment, List<SqlParseItem> items) {
+    }
+
+    /** 判定内核调用点（assess / submit 共用，保证两次结论一致） */
+    private AssessResult doAssess(LoginUser user, DsDatasource ds, String sql) {
+        if (sql == null || sql.isBlank()) {
+            throw new BizException(ErrorCode.INVALID_PARAM, "SQL 不能为空");
+        }
+        boolean whitelistEnabled = Boolean.TRUE.equals(ds.getIsStmtWhitelistEnabled());
+
+        // 放行名单判定器：仅当该库开启放行时才真正查库
+        SqlAssessor.WhitelistMatcher matcher = (targetTable, hash) -> {
+            if (targetTable == null || hash == null) {
+                return false;
+            }
+            TicketSql hit = ticketSqlMapper.selectWhitelistHit(user.userId(), ds.getId(), targetTable, hash);
+            return hit != null;
+        };
+
+        List<SqlParseItem> items = SqlAssessor.parse(sql, matcher, whitelistEnabled);
+        if (items.isEmpty()) {
+            throw new BizException(ErrorCode.INVALID_PARAM, "SQL 不能为空");
+        }
+        if (items.size() > DangerRules.STMT_COUNT_LIMIT) {
+            throw new BizException(ErrorCode.INVALID_PARAM,
+                    "单工单语句数不能超过 " + DangerRules.STMT_COUNT_LIMIT + " 条，当前 " + items.size() + " 条");
+        }
+
+        // R7 BLOCK：提示改写，不进工单
+        for (SqlParseItem it : items) {
+            if (it.dangerRuleCodes.contains("R7")) {
+                throw new BizException(ErrorCode.HIGH_RISK_BLOCKED,
+                        "第 " + it.seqNo + " 条为存储过程或动态 SQL，平台不允许这类语句进工单，请改写为可直接执行的 DML/DDL");
+            }
+        }
+
+        // 整单等级取最严
+        StmtClass whole = StmtClass.READ_ONLY;
+        for (SqlParseItem it : items) {
+            if (rank(it.stmtClass) > rank(whole)) {
+                whole = it.stmtClass;
+            }
+        }
+
+        // 写语句的表级授权闸门（具体表行优先于 * 行）
+        int writeCount = 0;
+        boolean allWhitelistHit = true;
+        Set<String> ruleCodes = new LinkedHashSet<>();
+        boolean fullTable = false;
+        for (SqlParseItem it : items) {
+            ruleCodes.addAll(it.dangerRuleCodes);
+            if (it.statementType == StatementType.SELECT) {
+                continue;
+            }
+            writeCount++;
+            requireSubmitGrant(user.userId(), ds.getId(), it.targetTable);
+            if (!it.whitelistHit) {
+                allWhitelistHit = false;
+            }
+            if ((it.statementType == StatementType.UPDATE || it.statementType == StatementType.DELETE)
+                    && (!it.hasWhere || it.isTautology)) {
+                fullTable = true;
+            }
+        }
+
+        // 查矩阵（tier × stmtClass）；查不到 fail-safe 按高危兜底
+        int minApprovers;
+        boolean requireOwner;
+        PolicyApprovalMatrix row = matrixMapper.selectByTierAndClass(ds.getTier(), whole);
+        if (row == null) {
+            log.warn("审批矩阵缺失：tier={} stmtClass={}，按高危兜底", ds.getTier(), whole);
+            minApprovers = Math.max(2, whole == StmtClass.HIGH_RISK ? 2 : 1);
+            requireOwner = ds.getTier() == DsTier.L1;
+            ruleCodes.add("MATRIX_FALLBACK");
+        } else {
+            minApprovers = row.getMinApprovers() == null ? 1 : row.getMinApprovers();
+            requireOwner = Boolean.TRUE.equals(row.getRequireOwner());
+        }
+
+        // 放行命中 ⇒ 免审
+        boolean whitelistHit = writeCount > 0 && allWhitelistHit && whitelistEnabled;
+        if (whitelistHit) {
+            minApprovers = 0;
+            requireOwner = false;
+        }
+
+        List<StmtAssessItem> stmtViews = new ArrayList<>();
+        for (SqlParseItem it : items) {
+            stmtViews.add(new StmtAssessItem(
+                    it.seqNo, it.sqlText,
+                    it.statementType.name(), it.stmtClass.name(),
+                    it.targetTable, it.readTables,
+                    it.hasWhere, it.isTautology, null,
+                    List.copyOf(it.dangerRuleCodes), it.whitelistHit, it.judgeDetail));
+        }
+        Assessment assessment = new Assessment(stmtViews, items.size(), whole.name(), minApprovers, requireOwner,
+                null, null, fullTable, List.copyOf(ruleCodes), whitelistHit, writeCount);
+        return new AssessResult(assessment, items);
+    }
+
+    private int rank(StmtClass c) {
+        return switch (c) {
+            case READ_ONLY -> 0;
+            case NORMAL -> 1;
+            case HIGH_RISK -> 2;
+        };
+    }
+
+    // ==================================================================
+    // §3.1 提单前候选审核人
+    // ==================================================================
+
+    /**
+     * 候选审核人池（{@code ds_auditor} 活跃行，排除当前登录人）。
+     *
+     * <p>池子人数不足 {@code minApprovers} 时<b>正常返回</b>，由前端提示「审核人不足」——
+     * 不做静默降级，也不替用户自动补人。
+     */
+    public AuditorPool auditors(LoginUser user, Long dsId) {
+        DsDatasource ds = requireEnabledDs(dsId);
+        requireSubmitGrant(user.userId(), dsId, null);
+
+        List<DsAuditor> active = dsAuditorMapper.selectActiveByDsId(dsId);
+        List<Long> userIds = new ArrayList<>();
+        for (DsAuditor a : active) {
+            if (a.getUserId() != null && !a.getUserId().equals(user.userId())) {
+                userIds.add(a.getUserId());
+            }
+        }
+        Map<Long, SysUser> userMap = loadUsers(userIds);
+        List<AuditorOption> options = new ArrayList<>();
+        for (DsAuditor a : active) {
+            if (a.getUserId() == null || a.getUserId().equals(user.userId())) {
+                continue;
+            }
+            SysUser u = userMap.get(a.getUserId());
+            options.add(new AuditorOption(a.getUserId(),
+                    u == null ? null : u.getName(),
+                    u == null ? null : u.getDeptName(),
+                    a.getAuditorKind() == null ? AuditorKind.AUDITOR.name() : a.getAuditorKind().name()));
+        }
+
+        PolicyApprovalMatrix row = matrixMapper.selectByTierAndClass(ds.getTier(), StmtClass.NORMAL);
+        int minApprovers = row == null ? 1 : (row.getMinApprovers() == null ? 1 : row.getMinApprovers());
+        boolean requireOwner = row != null && Boolean.TRUE.equals(row.getRequireOwner());
+        return new AuditorPool(minApprovers, requireOwner,
+                Boolean.TRUE.equals(ds.getIsStmtWhitelistEnabled()), options);
+    }
+
+    // ==================================================================
+    // §3 提交工单
+    // ==================================================================
+
+    /**
+     * 提交工单：服务端完整重跑判定链路，不信任客户端预检结果。
+     *
+     * <p>动作顺序严格对齐契约 §3「服务端动作顺序」1~7。
+     */
+    @Transactional
+    public TicketView submit(LoginUser user, SubmitRequest req, String ip, String clientVersion) {
+        DsDatasource ds = requireEnabledDs(req.dsId());
+        requireSubmitGrant(user.userId(), req.dsId(), null);
+
+        //  ② 判定链路
+        AssessResult ar = doAssess(user, ds, req.sql());
+        Assessment a = ar.assessment();
+        if (a.writeCount() == 0) {
+            throw new BizException(ErrorCode.RULE_VIOLATION,
+                    "工单内至少需要 1 条变更语句；纯查询请直接在 SQL 工作台执行");
+        }
+
+        // 30 秒内重复提交同一 SQL → 42901
+        String ckey = user.userId() + "|" + req.dsId() + "|"
+                + (a.stmts().isEmpty() ? "" : String.valueOf(a.stmts().get(0).sqlText().hashCode()));
+        long now = System.currentTimeMillis();
+        Long last = lastSubmitAt.get(ckey);
+        if (last != null && now - last < RESUBMIT_COOLDOWN_MS) {
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
+                    "30 秒内不能重复提交相同 SQL，请稍后再试");
+        }
+        lastSubmitAt.put(ckey, now);
+
+        // ③ 审批人数校验（免审批时跳过）
+        List<Long> picked = req.auditorUserIds() == null ? List.of() : req.auditorUserIds();
+        Map<Long, AuditorKind> kindOf = new HashMap<>();
+        if (a.minApprovers() > 0) {
+            if (picked.contains(user.userId())) {
+                throw new BizException(ErrorCode.RULE_VIOLATION, "不能把自己选为审核人（自审禁止）");
+            }
+            List<DsAuditor> active = dsAuditorMapper.selectActiveByDsId(req.dsId());
+            Set<Long> inPool = new HashSet<>();
+            for (DsAuditor da : active) {
+                if (da.getUserId() != null && Boolean.TRUE.equals(da.getIsActive())) {
+                    inPool.add(da.getUserId());
+                    kindOf.put(da.getUserId(),
+                            da.getAuditorKind() == null ? AuditorKind.AUDITOR : da.getAuditorKind());
+                }
+            }
+            for (Long uid : picked) {
+                if (!inPool.contains(uid)) {
+                    throw new BizException(ErrorCode.RULE_VIOLATION,
+                            "用户 " + uid + " 不在该数据源的审核人候选池中，请联系管理员");
+                }
+            }
+            if (picked.size() < a.minApprovers()) {
+                throw new BizException(ErrorCode.RULE_VIOLATION,
+                        "该工单需要至少 " + a.minApprovers() + " 名审核人，当前勾选 " + picked.size() + " 人");
+            }
+            if (a.requireOwner() && picked.stream().noneMatch(uid -> kindOf.get(uid) == AuditorKind.OWNER)) {
+                throw new BizException(ErrorCode.RULE_VIOLATION,
+                        "该工单必须包含 1 名数据 Owner 审核，当前勾选的人里没有 Owner");
+            }
+        }
+
+        boolean autoApprove = a.minApprovers() == 0;
+
+        // ④ 写 ticket（判定快照）
+        Ticket t = Ticket.builder()
+                .ticketNo(nextTicketNo())
+                .bizType(TicketBizType.CHANGE)
+                .dsId(ds.getId())
+                .dsNameSnapshot(ds.getDsName())
+                .dbTypeSnapshot(ds.getDbType())
+                .title(req.title().trim())
+                .reason(req.reason().trim())
+                .status(TicketStatus.DRAFT)
+                .stmtClass(StmtClass.valueOf(a.stmtClass()))
+                .minApprovers(a.minApprovers())
+                .requireOwner(a.requireOwner())
+                .estAffectedRows(a.estAffectedRows())
+                .estScanRows(a.estScanRows())
+                .isFullTable(a.isFullTable())
+                .dangerSnapshot(toJson(snapshotOf(a)))
+                .approverCount(autoApprove ? 0 : picked.size())
+                .approvedCount(0)
+                .rejectedCount(0)
+                .expectExecAt(parseDateTime(req.expectExecAt()))
+                .createdBy(user.userId())
+                .build();
+        ticketMapper.insert(t);
+
+        // ④ 写 ticket_sql（逐条快照 + 放行模板）
+        writeSqlRows(t, a, ar.items());
+
+        // ⑤ 写 ticket_approver（免审批不写审批人行）
+        if (!autoApprove) {
+            Map<Long, SysUser> userMap = loadUsers(picked);
+            int seq = 0;
+            for (Long uid : picked) {
+                seq++;
+                SysUser u = userMap.get(uid);
+                approverMapper.insert(TicketApprover.builder()
+                        .ticketId(t.getId())
+                        .userId(uid)
+                        .userNameSnapshot(u == null ? null : u.getName())
+                        .deptNameSnapshot(u == null ? null : u.getDeptName())
+                        .auditorKind(kindOf.getOrDefault(uid, AuditorKind.AUDITOR))
+                        .seqNo(seq)
+                        .status(ApproverStatus.PENDING)
+                        .build());
+            }
+        }
+
+        // ⑥ 状态流转：免审批直接 APPROVED（工单照建、审计照写）
+        if (autoApprove) {
+            ticketMapper.markApprovedFromDraft(t.getId());
+        } else {
+            ticketMapper.markSubmitted(t.getId());
+        }
+
+        // ⑦ 审计
+        Ticket fresh = ticketMapper.selectById(t.getId());
+        auditService.recordTicket(fresh, AuditAction.SUBMIT,
+                TicketStatus.DRAFT, fresh.getStatus(),
+                user.userId(), user.name(), user.deptName(),
+                operatorRoleOf(user),
+                autoApprove
+                        ? "免审批提交（" + (a.whitelistHit() ? "命中语句放行名单）" : "审批人数为 0）")
+                        : "提交审核，勾选 " + picked.size() + " 名审核人");
+        return toView(fresh);
+    }
+
+    /** 逐条写 {@code ticket_sql}（判定快照 + 归一化模板 + hash） */
+    private void writeSqlRows(Ticket t, Assessment a, List<SqlParseItem> items) {
+        for (int i = 0; i < a.stmts().size(); i++) {
+            StmtAssessItem si = a.stmts().get(i);
+            SqlParseItem raw = (items != null && i < items.size()) ? items.get(i) : null;
+            ticketSqlMapper.insert(TicketSql.builder()
+                    .ticketId(t.getId())
+                    .seqNo(si.seqNo())
+                    .sqlText(si.sqlText())
+                    .stmtTemplate(raw == null ? null : raw.template)
+                    .stmtHash(raw == null ? null : raw.hash)
+                    .statementType(StatementType.valueOf(si.statementType()))
+                    .stmtClass(StmtClass.valueOf(si.stmtClass()))
+                    .targetTable(si.targetTable())
+                    .readTables(toJson(si.readTables()))
+                    .whereClause(raw == null ? null : raw.whereClause)
+                    .setColumns(raw == null ? null : toJson(raw.judgeDetail.get("setColumns")))
+                    .isTautology(si.isTautology())
+                    .hasWhere(si.hasWhere())
+                    .estAffectedRows(si.estAffectedRows())
+                    .estScanRows(null)
+                    .dangerRuleCodes(toJson(si.dangerRuleCodes()))
+                    .judgeDetail(toJson(si.judgeDetail()))
+                    .execStatus(ExecStatus.PENDING)
+                    .build());
+        }
+    }
+
+    // ==================================================================
+    // §4 工单列表
+    // ==================================================================
+
+    /**
+     * 工单列表。
+     *
+     * @param scope {@code mine}（默认）/ {@code pending}（待我审核）/ {@code all}（需 approve 权限）
+     */
+    public PageResult<TicketListItem> list(LoginUser user, String scope, String status,
+                                           Long dsId, String bizType, int page, int size) {
+        String sc = (scope == null || scope.isBlank()) ? "mine" : scope.trim();
+        int p = Math.max(1, page);
+        int s = Math.min(Math.max(1, size), 200);
+        int offset = (p - 1) * s;
+
+        List<Ticket> rows;
+        long total;
+        if ("pending".equals(sc)) {
+            rows = ticketMapper.selectPendingForAuditor(user.userId(), offset, s);
+            total = ticketMapper.countPendingForAuditor(user.userId());
+        } else {
+            Long createdBy = null;
+            if ("mine".equals(sc)) {
+                createdBy = user.userId();
+            } else if (!"all".equals(sc)) {
+                throw new BizException(ErrorCode.INVALID_PARAM, "scope 只能是 mine / pending / all");
+            } else if (!user.hasPerm(cn.infocenter.security.ClientPerms.APPROVE)) {
+                throw new BizException(ErrorCode.PERM_DENIED, "查看全部工单需要审批权限");
+            }
+
+            List<TicketStatus> statusList = parseStatuses(status);
+            rows = ticketMapper.selectPageFiltered(createdBy, statusList, dsId, bizType, offset, s);
+            total = ticketMapper.countPageFiltered(createdBy, statusList, dsId, bizType);
+        }
+
+        // myApprovalStatus 批量填充（避免 N+1）
+        Map<Long, String> myStatus = new HashMap<>();
+        if (!rows.isEmpty()) {
+            List<Long> ids = new ArrayList<>();
+            for (Ticket t : rows) {
+                ids.add(t.getId());
+            }
+            for (TicketApprover ta : approverMapper.selectByTicketIdsAndUser(ids, user.userId())) {
+                myStatus.put(ta.getTicketId(), ta.getStatus() == null ? null : ta.getStatus().name());
+            }
+        }
+
+        Map<Long, SysUser> submitters = loadUsers(collectCreatedBy(rows));
+        List<TicketListItem> records = new ArrayList<>();
+        for (Ticket t : rows) {
+            SysUser u = submitters.get(t.getCreatedBy());
+            records.add(new TicketListItem(
+                    t.getTicketNo(),
+                    t.getBizType() == null ? null : t.getBizType().name(),
+                    t.getTitle(),
+                    t.getDsNameSnapshot(),
+                    u == null ? null : u.getName(),
+                    t.getStatus() == null ? null : t.getStatus().name(),
+                    t.getStmtClass() == null ? null : t.getStmtClass().name(),
+                    nn(t.getApproverCount()), nn(t.getApprovedCount()), nn(t.getRejectedCount()),
+                    myStatus.get(t.getId()),
+                    fmt(t.getCreatedAt())));
+        }
+        return PageResult.of(records, total, p, s);
+    }
+
+    // ==================================================================
+    // §5 工单详情
+    // ==================================================================
+
+    public TicketView detail(LoginUser user, String ticketNo) {
+        Ticket t = requireTicket(ticketNo);
+        assertVisible(user, t);
+        return toView(t);
+    }
+
+    // ==================================================================
+    // §6 审批
+    // ==================================================================
+
+    /**
+     * 审批（通过 / 驳回）。
+     *
+     * <p>驳回即终态：其余 {@code PENDING} 审批人统一转 {@code SKIPPED}，不可再操作。
+     */
+    @Transactional
+    public TicketView approve(LoginUser user, String ticketNo, ApproveRequest req,
+                              String ip, String clientVersion) {
+        if (!user.hasPerm(cn.infocenter.security.ClientPerms.APPROVE)) {
+            throw new BizException(ErrorCode.PERM_DENIED, "没有审批权限");
+        }
+        Ticket t = requireTicket(ticketNo);
+        if (t.getStatus() != TicketStatus.PENDING) {
+            throw new BizException(ErrorCode.STATE_CONFLICT,
+                    "工单当前状态为 " + t.getStatus().getDesc() + "，不能审批");
+        }
+
+        TicketApprover mine = approverMapper.selectByTicketIdAndUser(t.getId(), user.userId());
+        if (mine == null) {
+            throw new BizException(ErrorCode.PERM_DENIED, "你不是本工单的审批人");
+        }
+        if (mine.getStatus() != ApproverStatus.PENDING) {
+            throw new BizException(ErrorCode.STATE_CONFLICT,
+                    "你在本工单的审批状态已是「" + mine.getStatus().getDesc() + "」，不能重复审批");
+        }
+
+        String decision = req.decision() == null ? "" : req.decision().trim().toUpperCase(Locale.ROOT);
+        boolean approve = "APPROVED".equals(decision);
+        boolean reject = "REJECTED".equals(decision);
+        if (!approve && !reject) {
+            throw new BizException(ErrorCode.INVALID_PARAM, "decision 只能是 APPROVED 或 REJECTED");
+        }
+        if (reject) {
+            if (req.opinion() == null || req.opinion().isBlank()) {
+                throw new BizException(ErrorCode.INVALID_PARAM, "驳回必须填写审批意见");
+            }
+            if (req.rejectReasonCode() == null || req.rejectReasonCode().isBlank()) {
+                throw new BizException(ErrorCode.INVALID_PARAM, "驳回必须选择归因（rejectReasonCode）");
+            }
+        }
+
+        // 行级守卫：只有仍为 PENDING 才能写（防并发双击 / 已审后再审）
+        int updated = approverMapper.updateDecisionGuarded(mine.getId(),
+                approve ? ApproverStatus.APPROVED : ApproverStatus.REJECTED,
+                req.opinion(), reject ? req.rejectReasonCode() : null);
+        if (updated == 0) {
+            throw new BizException(ErrorCode.STATE_CONFLICT, "该审批已被处理，请刷新后重试");
+        }
+
+        int approved = approverMapper.countApproved(t.getId());
+        int rejected = approverMapper.countRejected(t.getId());
+        ticketMapper.updateApprovalCounters(t.getId(), nn(t.getApproverCount()), approved, rejected);
+
+        if (reject) {
+            ticketMapper.updateStatus(t.getId(), TicketStatus.PENDING, TicketStatus.REJECTED);
+            int skipped = approverMapper.skipRemaining(t.getId());
+            auditService.recordTicket(t, AuditAction.REJECT,
+                    TicketStatus.PENDING, TicketStatus.REJECTED,
+                    user.userId(), user.name(), user.deptName(), operatorRoleOf(user),
+                    "驳回：" + req.opinion() + "（归因 " + req.rejectReasonCode() + "）");
+            if (skipped > 0) {
+                // 跳过事件无工单状态迁移（from/to 均为 null），仅记下被跳过的人数
+                auditService.recordTicket(t, AuditAction.SKIP,
+                        null, null, null, null, null,
+                        OperatorRole.SYSTEM, "其余 " + skipped + " 名审批人因驳回终止而跳过");
+            }
+        } else {
+            tryFinishApproval(t, approved, user);
+        }
+        return toView(ticketMapper.selectById(t.getId()));
+    }
+
+    /** 会签收尾：approvedCount == approverCount 时转 APPROVED */
+    private void tryFinishApproval(Ticket t, int approvedCount, LoginUser operator) {
+        int need = nn(t.getApproverCount());
+        if (approvedCount < need) {
+            auditService.recordTicket(t, AuditAction.APPROVE, null, null,
+                    operator.userId(), operator.name(), operator.deptName(), operatorRoleOf(operator),
+                    "审批通过（" + approvedCount + "/" + need + "）");
+            return;
+        }
+        int updated = ticketMapper.markApproved(t.getId());
+        if (updated == 0) {
+            throw new BizException(ErrorCode.STATE_CONFLICT, "工单状态已变更，请刷新后重试");
+        }
+        auditService.recordTicket(t, AuditAction.APPROVE,
+                TicketStatus.PENDING, TicketStatus.APPROVED,
+                operator.userId(), operator.name(), operator.deptName(), operatorRoleOf(operator),
+                "会签全部通过（" + approvedCount + "/" + need + "），等待提交人执行");
+    }
+
+    // ==================================================================
+    // §7 取消
+    // ==================================================================
+
+    @Transactional
+    public TicketView cancel(LoginUser user, String ticketNo, String ip, String clientVersion) {
+        Ticket t = requireTicket(ticketNo);
+        if (!user.userId().equals(t.getCreatedBy())) {
+            throw new BizException(ErrorCode.PERM_DENIED, "只有提交人本人可以取消工单");
+        }
+        TicketStatus cur = t.getStatus();
+        if (cur != TicketStatus.PENDING && cur != TicketStatus.APPROVED) {
+            throw new BizException(ErrorCode.STATE_CONFLICT,
+                    "工单当前状态为「" + cur.getDesc() + "」，只有待审核 / 待执行可以取消");
+        }
+        int updated = ticketMapper.updateStatus(t.getId(), cur, TicketStatus.CANCELED);
+        if (updated == 0) {
+            throw new BizException(ErrorCode.STATE_CONFLICT, "工单状态已变更，请刷新后重试");
+        }
+        auditService.recordTicket(t, AuditAction.CANCEL, cur, TicketStatus.CANCELED,
+                user.userId(), user.name(), user.deptName(), operatorRoleOf(user), "提交人取消工单");
+        return toView(ticketMapper.selectById(t.getId()));
+    }
+
+    // ==================================================================
+    // §8.1 执行
+    // ==================================================================
+
+    /**
+     * 提交人触发执行。
+     *
+     * <p>先置 {@code EXECUTING}（状态守卫），再执行目标库；无论成功失败都必须落终态 + 审计，
+     * 不允许工单卡在 {@code EXECUTING}。
+     */
+    public TicketView execute(LoginUser user, String ticketNo, String ip, String clientVersion) {
+        Ticket t = requireTicket(ticketNo);
+        if (!user.userId().equals(t.getCreatedBy())) {
+            throw new BizException(ErrorCode.PERM_DENIED, "只有提交人本人可以触发执行");
+        }
+        if (t.getStatus() != TicketStatus.APPROVED) {
+            throw new BizException(ErrorCode.STATE_CONFLICT,
+                    "工单当前状态为「" + t.getStatus().getDesc() + "」，只有待执行可以执行");
+        }
+        int updated = ticketMapper.markExecuting(t.getId());
+        if (updated == 0) {
+            throw new BizException(ErrorCode.STATE_CONFLICT, "工单状态已变更，请刷新后重试");
+        }
+        Ticket executing = ticketMapper.selectById(t.getId());
+        auditService.recordTicket(executing, AuditAction.EXECUTE,
+                TicketStatus.APPROVED, TicketStatus.EXECUTING,
+                user.userId(), user.name(), user.deptName(), operatorRoleOf(user),
+                "提交人触发执行，批次 " + nn(executing.getExecBatchNo()));
+
+        DsDatasource ds = dsMapper.selectById(t.getDsId());
+        List<TicketSql> sqls = ticketSqlMapper.selectByTicketId(t.getId());
+        ExecOutcome outcome;
+        try {
+            if (ds == null) {
+                outcome = new ExecOutcome(false, "目标数据源已不存在（dsId=" + t.getDsId() + "）", List.of());
+            } else {
+                outcome = executor.execute(ds, sqls);
+            }
+        } catch (Exception e) {
+            log.error("工单 {} 执行异常", ticketNo, e);
+            outcome = new ExecOutcome(false, "执行异常：" + e.getMessage(), List.of());
+        }
+
+        // 逐条回写执行结果；单条回写失败不能影响整单落终态（否则工单会永远卡在 EXECUTING）
+        try {
+            for (StmtResult r : outcome.results()) {
+                ticketSqlMapper.updateExecResult(r.sql().getId(),
+                        r.success() ? ExecStatus.SUCCESS
+                                : ("SKIPPED".equals(r.errorCode()) ? ExecStatus.SKIPPED : ExecStatus.FAILED),
+                        r.success() ? r.affectedRows() : null,
+                        r.errorCode(), r.errorMsg(), r.durationMs());
+            }
+        } catch (Exception e) {
+            log.error("工单 {} 回写语句执行结果失败", ticketNo, e);
+        }
+
+        // 无论前面发生什么，都必须把工单从 EXECUTING 挪到终态
+        ticketMapper.markExecuted(t.getId(), outcome.success(), outcome.errorMsg());
+        Ticket done = ticketMapper.selectById(t.getId());
+        auditService.recordTicket(done,
+                outcome.success() ? AuditAction.EXEC_SUCCESS : AuditAction.EXEC_FAIL,
+                TicketStatus.EXECUTING, done.getStatus(),
+                user.userId(), user.name(), user.deptName(), operatorRoleOf(user),
+                outcome.success()
+                        ? "执行成功，共 " + outcome.results().size() + " 条语句"
+                        : "执行失败：" + outcome.errorMsg());
+        return toView(done);
+    }
+
+    // ==================================================================
+    // §8.2 重新提审
+    // ==================================================================
+
+    /**
+     * 执行失败 → 重新提审。
+     *
+     * <p>会签全部重置：{@code approvedCount/rejectedCount} 清零、审批人回 {@code PENDING}、
+     * 语句执行结果清空；{@code execBatchNo} <b>保留累计</b>（重试次数是可审计事实）。
+     */
+    @Transactional
+    public TicketView resubmit(LoginUser user, String ticketNo, String ip, String clientVersion) {
+        Ticket t = requireTicket(ticketNo);
+        if (!user.userId().equals(t.getCreatedBy())) {
+            throw new BizException(ErrorCode.PERM_DENIED, "只有提交人本人可以重新提审");
+        }
+        if (t.getStatus() != TicketStatus.FAILED) {
+            throw new BizException(ErrorCode.STATE_CONFLICT,
+                    "工单当前状态为「" + t.getStatus().getDesc() + "」，只有执行失败可以重新提审");
+        }
+        int updated = ticketMapper.markResubmitted(t.getId());
+        if (updated == 0) {
+            throw new BizException(ErrorCode.STATE_CONFLICT, "工单状态已变更，请刷新后重试");
+        }
+        approverMapper.resetAllToPending(t.getId());
+        ticketSqlMapper.resetExecResult(t.getId());
+        auditService.recordTicket(t, AuditAction.RESUBMIT, TicketStatus.FAILED, TicketStatus.PENDING,
+                user.userId(), user.name(), user.deptName(), operatorRoleOf(user),
+                "执行失败后重新提审，会签重置，等待审批");
+        return toView(ticketMapper.selectById(t.getId()));
+    }
+
+    // ==================================================================
+    // §8.3 撤销语句放行
+    // ==================================================================
+
+    /**
+     * 撤销该工单带来的「语句放行」资格。
+     *
+     * <p><b>不改变工单状态</b> —— 撤销的是「以后同样模板可免审」的资格，
+     * 不是工单本身。已 {@code SUCCESS} 的工单同样可撤（防「批过一次长期能跑」）。
+     */
+    @Transactional
+    public TicketView revokeWhitelist(LoginUser user, String ticketNo, String reason,
+                                      String ip, String clientVersion) {
+        if (!user.hasPerm(cn.infocenter.security.ClientPerms.CFG)) {
+            throw new BizException(ErrorCode.PERM_DENIED, "撤销语句放行需要系统参数权限（管理员）");
+        }
+        Ticket t = requireTicket(ticketNo);
+        // 幂等：已撤销过不再覆盖 revoked_at / revoked_by
+        ticketMapper.markRevoked(t.getId(), user.userId());
+        Ticket fresh = ticketMapper.selectById(t.getId());
+        auditService.recordTicket(fresh, AuditAction.REVOKE, fresh.getStatus(), fresh.getStatus(),
+                user.userId(), user.name(), user.deptName(), operatorRoleOf(user),
+                "撤销语句放行" + (reason == null || reason.isBlank() ? "" : "：" + reason));
+        return toView(fresh);
+    }
+
+    // ==================================================================
+    // §9 流转时间线
+    // ==================================================================
+
+    /** 时间线数据源为 {@code audit_change_log}（category='TICKET'），无需 JOIN */
+    public List<FlowItem> flow(LoginUser user, String ticketNo) {
+        Ticket t = requireTicket(ticketNo);
+        assertVisible(user, t);
+        List<AuditChangeLog> logs = changeLogMapper.listByBiz(AuditBizType.TICKET, t.getId());
+        List<FlowItem> out = new ArrayList<>();
+        for (AuditChangeLog l : logs) {
+            out.add(new FlowItem(
+                    l.getSeqNo() == null ? 0 : l.getSeqNo(),
+                    fmt(l.getEventTime()),
+                    l.getAction(),
+                    l.getUserName(),
+                    l.getOperatorRole() == null ? null : l.getOperatorRole().name(),
+                    l.getFromValue(), l.getToValue(),
+                    l.getDetail(), parseJsonOrNull(l.getExtra())));
+        }
+        return out;
+    }
+
+    // ==================================================================
+    // 内部：数据装载 / 校验 / 视图装配
+    // ==================================================================
+
+    private Ticket requireTicket(String ticketNo) {
+        Ticket t = ticketMapper.selectByNo(ticketNo);
+        if (t == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "工单不存在：" + ticketNo);
+        }
+        return t;
+    }
+
+    private DsDatasource requireEnabledDs(Long dsId) {
+        DsDatasource ds = dsMapper.selectById(dsId);
+        if (ds == null || ds.getDeletedAt() != null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "数据源不存在");
+        }
+        if (ds.getStatus() != DsStatus.ENABLED) {
+            throw new BizException(ErrorCode.DATASOURCE_DENIED, "数据源已停用，暂不可提交或查询");
+        }
+        return ds;
+    }
+
+    /**
+     * 授权闸门：{@code can_submit} 校验。
+     *
+     * <p>表名非空时<b>具体表行优先</b>于 {@code *} 行 —— 管理员给某人开了整库但单表收紧时，
+     * 表级配置必须赢。
+     */
+    private void requireSubmitGrant(Long userId, Long dsId, String tableName) {
+        List<SysUserDsGrant> grants = grantMapper.selectByUserAndDs(userId, dsId);
+        SysUserDsGrant specific = null;
+        SysUserDsGrant wildcard = null;
+        for (SysUserDsGrant g : grants) {
+            if (g.getTableName() == null) {
+                continue;
+            }
+            if ("*".equals(g.getTableName())) {
+                wildcard = g;
+            } else if (tableName != null && tableName.equalsIgnoreCase(g.getTableName())) {
+                specific = g;
+            }
+        }
+        SysUserDsGrant effective = specific != null ? specific : wildcard;
+        if (effective == null || !Boolean.TRUE.equals(effective.getCanSubmit())) {
+            String which = tableName == null ? "该数据源" : "表 " + tableName;
+            throw new BizException(ErrorCode.DATASOURCE_DENIED,
+                    "你对" + which + "没有提交工单的权限，请联系管理员授权");
+        }
+    }
+
+    /** 详情可见性：提交人 / 被勾选审批人 / 持有 approve 权限者 */
+    private void assertVisible(LoginUser user, Ticket t) {
+        if (user.userId().equals(t.getCreatedBy())) {
+            return;
+        }
+        if (user.hasPerm(cn.infocenter.security.ClientPerms.APPROVE)) {
+            return;
+        }
+        TicketApprover ta = approverMapper.selectByTicketIdAndUser(t.getId(), user.userId());
+        if (ta != null) {
+            return;
+        }
+        throw new BizException(ErrorCode.PERM_DENIED, "你没有查看该工单的权限");
+    }
+
+    private OperatorRole operatorRoleOf(LoginUser user) {
+        if (user.hasPerm(cn.infocenter.security.ClientPerms.USERMGR)
+                || user.hasPerm(cn.infocenter.security.ClientPerms.CFG)) {
+            return OperatorRole.ADMIN;
+        }
+        if (user.hasPerm(cn.infocenter.security.ClientPerms.APPROVE)) {
+            return OperatorRole.AUDITOR;
+        }
+        return OperatorRole.USER;
+    }
+
+    /** 工单号：T + yyyyMMdd + 6 位序号（并发下重算，最多 5 次） */
+    private String nextTicketNo() {
+        String prefix = "T" + LocalDate.now().format(TICKET_NO_DATE);
+        for (int attempt = 0; attempt < 5; attempt++) {
+            long n = ticketMapper.selectCountByNoPrefix(prefix);
+            String candidate = prefix + String.format("%06d", n + 1 + attempt);
+            if (ticketMapper.selectByNo(candidate) == null) {
+                return candidate;
+            }
+        }
+        // 极端并发兜底：退化为纳秒后缀，长度仍在列宽内
+        return prefix + String.format("%06d", System.nanoTime() % 1_000_000);
+    }
+
+    private Map<Long, SysUser> loadUsers(Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> distinct = new ArrayList<>(new LinkedHashSet<>(ids));
+        List<SysUser> users = sysUserMapper.selectByIds(distinct);
+        Map<Long, SysUser> map = new HashMap<>();
+        if (users != null) {
+            for (SysUser u : users) {
+                map.put(u.getId(), u);
+            }
+        }
+        return map;
+    }
+
+    private List<Long> collectCreatedBy(List<Ticket> rows) {
+        List<Long> ids = new ArrayList<>();
+        for (Ticket t : rows) {
+            if (t.getCreatedBy() != null) {
+                ids.add(t.getCreatedBy());
+            }
+        }
+        return ids;
+    }
+
+    /** 组装详情视图（含审批人、语句明细） */
+    private TicketView toView(Ticket t) {
+        List<TicketApprover> approvers = approverMapper.selectByTicketId(t.getId());
+        List<TicketSql> sqls = ticketSqlMapper.selectByTicketId(t.getId());
+
+        Map<Long, SysUser> users = loadUsers(collectApproverIds(approvers, t.getCreatedBy()));
+
+        List<ApproverItem> approverItems = new ArrayList<>();
+        for (TicketApprover a : approvers) {
+            approverItems.add(new ApproverItem(
+                    a.getUserId(), a.getUserNameSnapshot(), a.getDeptNameSnapshot(),
+                    a.getAuditorKind() == null ? null : a.getAuditorKind().name(),
+                    nn(a.getSeqNo()),
+                    a.getStatus() == null ? null : a.getStatus().name(),
+                    a.getOpinion(), a.getRejectReasonCode(), fmt(a.getActedAt())));
+        }
+
+        List<TicketSqlItem> sqlItems = new ArrayList<>();
+        for (TicketSql s : sqls) {
+            sqlItems.add(new TicketSqlItem(
+                    nn(s.getSeqNo()), s.getSqlText(), s.getStmtTemplate(),
+                    s.getStatementType() == null ? null : s.getStatementType().name(),
+                    s.getStmtClass() == null ? null : s.getStmtClass().name(),
+                    s.getTargetTable(),
+                    Boolean.TRUE.equals(s.getHasWhere()), Boolean.TRUE.equals(s.getIsTautology()),
+                    s.getEstAffectedRows(), s.getEstScanRows(),
+                    toStringList(s.getDangerRuleCodes()),
+                    s.getExecStatus() == null ? null : s.getExecStatus().name(),
+                    s.getAffectedRows(), s.getErrorCode(), s.getErrorMsg(),
+                    fmt(s.getExecutedAt()), s.getDurationMs()));
+        }
+
+        SysUser submitter = users.get(t.getCreatedBy());
+        UserSnapshot sub = new UserSnapshot(t.getCreatedBy(),
+                submitter == null ? null : submitter.getName(),
+                submitter == null ? null : submitter.getDeptName());
+
+        return new TicketView(
+                t.getTicketNo(),
+                t.getBizType() == null ? null : t.getBizType().name(),
+                t.getDsId(), t.getDsNameSnapshot(),
+                t.getDbTypeSnapshot() == null ? null : t.getDbTypeSnapshot().name(),
+                t.getTitle(), t.getReason(),
+                t.getStatus() == null ? null : t.getStatus().name(),
+                sub,
+                t.getStmtClass() == null ? null : t.getStmtClass().name(),
+                nn(t.getMinApprovers()), Boolean.TRUE.equals(t.getRequireOwner()),
+                t.getEstAffectedRows(), t.getEstScanRows(), Boolean.TRUE.equals(t.getIsFullTable()),
+                parseJsonOrNull(t.getDangerSnapshot()),
+                parseJsonOrNull(t.getExportPayload()),
+                fmt(t.getExpectExecAt()), fmt(t.getSubmittedAt()), fmt(t.getApprovedAt()),
+                fmt(t.getExecutedAt()), nn(t.getExecBatchNo()),
+                fmt(t.getRevokedAt()), t.getRevokedBy(), t.getErrorMsg(),
+                approverItems, sqlItems, fmt(t.getCreatedAt()), fmt(t.getUpdatedAt()));
+    }
+
+    private List<Long> collectApproverIds(List<TicketApprover> list, Long createdBy) {
+        List<Long> ids = new ArrayList<>();
+        if (createdBy != null) {
+            ids.add(createdBy);
+        }
+        for (TicketApprover a : list) {
+            if (a.getUserId() != null) {
+                ids.add(a.getUserId());
+            }
+        }
+        return ids;
+    }
+
+    /** 判定快照：整单结论 + 逐条摘要，落 {@code ticket.danger_snapshot} */
+    private Map<String, Object> snapshotOf(Assessment a) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("stmtClass", a.stmtClass());
+        m.put("stmtCount", a.stmtCount());
+        m.put("minApprovers", a.minApprovers());
+        m.put("requireOwner", a.requireOwner());
+        m.put("isFullTable", a.isFullTable());
+        m.put("dangerRuleCodes", a.dangerRuleCodes());
+        m.put("whitelistHit", a.whitelistHit());
+        m.put("writeCount", a.writeCount());
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (StmtAssessItem s : a.stmts()) {
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("seqNo", s.seqNo());
+            one.put("statementType", s.statementType());
+            one.put("stmtClass", s.stmtClass());
+            one.put("targetTable", s.targetTable());
+            one.put("hasWhere", s.hasWhere());
+            one.put("isTautology", s.isTautology());
+            one.put("dangerRuleCodes", s.dangerRuleCodes());
+            items.add(one);
+        }
+        m.put("stmts", items);
+        return m;
+    }
+
+    private List<TicketStatus> parseStatuses(String status) {
+        if (status == null || status.isBlank()) {
+            return null;
+        }
+        List<TicketStatus> out = new ArrayList<>();
+        for (String s : status.split(",")) {
+            String v = s.trim();
+            if (v.isEmpty()) {
+                continue;
+            }
+            try {
+                out.add(TicketStatus.valueOf(v.toUpperCase(Locale.ROOT)));
+            } catch (IllegalArgumentException e) {
+                throw new BizException(ErrorCode.INVALID_PARAM, "未知的工单状态：" + v);
+            }
+        }
+        return out.isEmpty() ? null : out;
+    }
+
+    private LocalDateTime parseDateTime(String text) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        try {
+            return LocalDateTime.parse(text.trim(), DATE_TIME);
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.INVALID_PARAM,
+                    "时间格式须为 yyyy-MM-dd HH:mm:ss，收到：" + text);
+        }
+    }
+
+    private String fmt(LocalDateTime t) {
+        return t == null ? null : t.format(DATE_TIME);
+    }
+
+    private int nn(Integer v) {
+        return v == null ? 0 : v;
+    }
+
+    private String toJson(Object o) {
+        if (o == null) {
+            return null;
+        }
+        try {
+            return objectMapper.writeValueAsString(o);
+        } catch (Exception e) {
+            log.warn("JSON 序列化失败：{}", e.getMessage());
+            return null;
+        }
+    }
+
+    private Object parseJsonOrNull(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<Object>() {
+            });
+        } catch (Exception e) {
+            // 历史数据可能是非 JSON 文本：原样返回，不要丢信息
+            return json;
+        }
+    }
+
+    private List<String> toStringList(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<List<String>>() {
+            });
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+}

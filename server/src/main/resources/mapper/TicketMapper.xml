@@ -176,8 +176,8 @@
     <update id="markExecuted">
         UPDATE `ticket`
         SET `status` = <choose>
-                          <when test="success">SUCCESS</when>
-                          <otherwise>FAILED</otherwise>
+                          <when test="success">'SUCCESS'</when>
+                          <otherwise>'FAILED'</otherwise>
                        </choose>,
             `executed_at` = NOW(3),
             `error_msg` = #{errorMsg}
@@ -188,8 +188,25 @@
     <update id="markResubmitted">
         UPDATE `ticket`
         SET `status` = 'PENDING', `approved_count` = 0, `rejected_count` = 0,
-            `submitted_at` = NOW(3), `error_msg` = NULL
+            `submitted_at` = NOW(3), `error_msg` = NULL,
+            -- 重新提审开启新一轮审批周期：上一轮的通过/执行时间必须清空，
+            -- 否则详情页会同时显示「待审核」和「上一轮已通过」，误导审批人。
+            -- 历史不丢：每一轮的迁移时间都在 audit_change_log 里（category='TICKET'）。
+            `approved_at` = NULL, `executed_at` = NULL
         WHERE `id` = #{id} AND `status` = 'FAILED'
+    </update>
+
+    <!--
+      卡死恢复：EXECUTING 是唯一的「中间态」，必须在有限时间内离开。
+      服务启动时执行一次，把上次进程异常退出留下的 EXECUTING 统一落 FAILED，
+      让提交人能走「重新提审」自救，而不是变成无法操作的死数据。
+    -->
+    <update id="recoverStuckExecuting">
+        UPDATE `ticket`
+        SET `status` = 'FAILED',
+            `error_msg` = #{errorMsg},
+            `executed_at` = NOW(3)
+        WHERE `status` = 'EXECUTING'
     </update>
 
 </mapper>

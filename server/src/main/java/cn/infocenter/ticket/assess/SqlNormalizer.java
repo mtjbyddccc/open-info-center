@@ -51,45 +51,62 @@ public final class SqlNormalizer {
         try {
             net.sf.jsqlparser.statement.Statement stmt =
                     net.sf.jsqlparser.parser.CCJSqlParserUtil.parse(stripComments(statementText));
-            // AST 通道：字面量 → ? （自定义 ExpressionDeParser 拦截全部常量表达式）
-            net.sf.jsqlparser.expression.ExpressionVisitorAdapter exprVisitor =
-                    new net.sf.jsqlparser.expression.ExpressionVisitorAdapter() {
-                        @Override
-                        public void visit(net.sf.jsqlparser.expression.StringValue v) { /* 占位符 */ }
-                        public void visit(net.sf.jsqlparser.expression.LongValue v) { /* ? */ }
-                        public void visit(net.sf.jsqlparser.expression.DoubleValue v) { /* ? */ }
-                        public void visit(net.sf.jsqlparser.expression.NullValue v) { /* ? */ }
-                        public void visit(net.sf.jsqlparser.expression.DateValue v) { /* ? */ }
-                        public void visit(net.sf.jsqlparser.expression.TimeValue v) { /* ? */ }
-                        public void visit(net.sf.jsqlparser.expression.TimestampValue v) { /* ? */ }
-                    };
             StringBuilder sb = new StringBuilder();
-            net.sf.jsqlparser.expression.ExpressionDeParser exprDeParser =
-                    new net.sf.jsqlparser.expression.ExpressionDeParser(null, sb) {
+            // AST 通道：所有常量字面量反解析为 ? （jsqlparser 4.6 的 deparser 位于 util.deparser 包）
+            net.sf.jsqlparser.util.deparser.ExpressionDeParser exprDeParser =
+                    new net.sf.jsqlparser.util.deparser.ExpressionDeParser(null, sb) {
                         @Override
-                        public void visit(net.sf.jsqlparser.expression.StringValue v) { sb.append('?'); }
+                        public void visit(net.sf.jsqlparser.expression.StringValue v) {
+                            sb.append('?');
+                        }
+
                         @Override
-                        public void visit(net.sf.jsqlparser.expression.LongValue v) { sb.append('?'); }
+                        public void visit(net.sf.jsqlparser.expression.LongValue v) {
+                            sb.append('?');
+                        }
+
                         @Override
-                        public void visit(net.sf.jsqlparser.expression.DoubleValue v) { sb.append('?'); }
+                        public void visit(net.sf.jsqlparser.expression.DoubleValue v) {
+                            sb.append('?');
+                        }
+
                         @Override
-                        public void visit(net.sf.jsqlparser.expression.NullValue v) { sb.append('?'); }
+                        public void visit(net.sf.jsqlparser.expression.NullValue v) {
+                            sb.append('?');
+                        }
+
                         @Override
-                        public void visit(net.sf.jsqlparser.expression.DateValue v) { sb.append('?'); }
+                        public void visit(net.sf.jsqlparser.expression.DateValue v) {
+                            sb.append('?');
+                        }
+
                         @Override
-                        public void visit(net.sf.jsqlparser.expression.TimeValue v) { sb.append('?'); }
+                        public void visit(net.sf.jsqlparser.expression.TimeValue v) {
+                            sb.append('?');
+                        }
+
                         @Override
-                        public void visit(net.sf.jsqlparser.expression.TimestampValue v) { sb.append('?'); }
+                        public void visit(net.sf.jsqlparser.expression.TimestampValue v) {
+                            sb.append('?');
+                        }
+
+                        @Override
+                        public void visit(net.sf.jsqlparser.expression.HexValue v) {
+                            sb.append('?');
+                        }
+
                         @Override
                         public void visit(net.sf.jsqlparser.expression.operators.relational.ExpressionList list) {
                             // IN 列表归一：任意长度 → 单个 ?
                             sb.append('?');
                         }
                     };
-            net.sf.jsqlparser.statement.select.SelectDeParser selectDeParser =
-                    new net.sf.jsqlparser.statement.select.SelectDeParser(exprDeParser, sb);
+            net.sf.jsqlparser.util.deparser.SelectDeParser selectDeParser =
+                    new net.sf.jsqlparser.util.deparser.SelectDeParser(exprDeParser, sb);
             exprDeParser.setSelectVisitor(selectDeParser);
-            stmt.accept(selectDeParser);
+            net.sf.jsqlparser.util.deparser.StatementDeParser statementDeParser =
+                    new net.sf.jsqlparser.util.deparser.StatementDeParser(exprDeParser, selectDeParser, sb);
+            stmt.accept(statementDeParser);
             return fallback(sb.toString());
         } catch (Exception e) {
             // AST 通道未覆盖的语法节点 → 弱归一兜底（该条不参与放行精确匹配）

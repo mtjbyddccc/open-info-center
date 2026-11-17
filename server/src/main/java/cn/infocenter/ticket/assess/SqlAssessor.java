@@ -135,9 +135,37 @@ public final class SqlAssessor {
         }
         // stmt == null：解析失败，statementType 保持 OTHER、callLike=false（不 BLOCK，fail-safe HIGH_RISK）
 
+        // 文本层兜底：解析器不认识的 CALL / EXEC / sp_ 仍必须判 R7。
+        // 否则「解析失败 → HIGH_RISK」会被当成普通高危语句放行进审批，绕过「BLOCK 直接拒绝」的红线。
+        if (!item.callLike) {
+            String lead = SqlAssessor.firstWord(sqlText);
+            if ("CALL".equals(lead) || "EXEC".equals(lead) || "EXECUTE".equals(lead)
+                    || "DECLARE".equals(lead) || "PREPARE".equals(lead)) {
+                item.statementType = StatementType.OTHER;
+                item.callLike = true;
+                item.targetTable = "unknown";
+                item.judgeDetail.put("r7", "存储过程/动态 SQL 不允许进工单（文本层识别：" + lead + "）");
+            }
+        }
+
         failSafeClassify(item);
         normalizeAndHash(item);
         return item;
+    }
+
+    /** 取首个大写单词（跳过前导空白与括号），供文本层识别 CALL / EXEC 等 */
+    static String firstWord(String sql) {
+        String t = SqlNormalizer.stripComments(sql == null ? "" : sql);
+        int i = 0;
+        int n = t.length();
+        while (i < n && !Character.isLetter(t.charAt(i))) {
+            i++;
+        }
+        int start = i;
+        while (i < n && (Character.isLetterOrDigit(t.charAt(i)) || t.charAt(i) == '_')) {
+            i++;
+        }
+        return t.substring(start, i).toUpperCase(Locale.ROOT);
     }
 
     // ------------------------------------------------------------------
@@ -185,8 +213,11 @@ public final class SqlAssessor {
     private static void extractInsert(net.sf.jsqlparser.statement.insert.Insert ins, SqlParseItem item) {
         item.targetTable = ins.getTable().getName().toLowerCase(Locale.ROOT);
         item.hasWhere = false;
-        // R8：INSERT...SELECT
-        item.multiTableWrite = ins.getSelect() != null;
+        // R8 只针对 INSERT...SELECT（从别的表读数据写入本表），普通 INSERT...VALUES 不算跨表写。
+        // 注意：jsqlparser 4.6 里 isUseValues() 已废弃且对两种写法都返回 false，getSelect() 也恒非 null，
+        // 唯一可靠的区分是 selectBody 的具体类型 —— PlainSelect 才是 SELECT，ValuesStatement 是 VALUES。
+        item.multiTableWrite = ins.getSelect() != null
+                && ins.getSelect().getSelectBody() instanceof PlainSelect;
         if (ins.getColumns() != null) {
             List<String> cols = new ArrayList<>();
             ins.getColumns().forEach(c -> cols.add(c.getColumnName()));

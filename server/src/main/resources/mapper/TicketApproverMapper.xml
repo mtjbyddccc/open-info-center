@@ -68,7 +68,7 @@
         FROM `ticket_approver`
         WHERE `user_id` = #{userId}
           AND `ticket_id` IN
-          <foreach collection="ticketIds" item="tid" open="(" separator="," close=")">#{it}</foreach>
+          <foreach collection="ticketIds" item="tid" open="(" separator="," close=")">#{tid}</foreach>
     </select>
 
     <!-- 行级守卫的审批写入：仅 PENDING 可操作（防双击 / 已审后再审） -->

@@ -63,6 +63,12 @@ public final class DangerRules {
             escalate = true;
         }
 
+        // R6：DELETE 无条件（与 R1 重叠但语义独立 —— 审计报表按 R6 单独统计「整表删除」）
+        if (item.statementType == cn.infocenter.domain.enums.StatementType.DELETE && !item.hasWhere) {
+            codes.add("R6");
+            escalate = true;
+        }
+
         // R2：DROP / TRUNCATE
         if (item.dropOrTruncate) {
             codes.add("R2");

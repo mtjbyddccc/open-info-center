@@ -1,66 +1,126 @@
 <script setup lang="ts">
 /**
- * TicketListView · 变更工单列表
- * 会签进度在「审核人」列体现；只有「待我审核」tab 会过滤出我未审的工单。
+ * TicketListView · 变更工单列表（接真实服务端 /api/v1/tickets）
+ *
+ * 三个 scope 由服务端过滤，不在前端拉全量再筛：
+ *  - mine    我提交的
+ *  - pending 待我审核（联查 ticket_approver，仅 PENDING 且我未审）
+ *  - all     全部（需 approve 权限，无权限服务端返 40301）
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import LevelBadge from '@/components/LevelBadge.vue'
 import { useAuthStore } from '@/stores/auth'
-import api from '@/mock/api'
-import { RISK, ST } from '@/mock/seed'
-import type { Ticket } from '@/types'
+import { toast } from '@/composables/useToast'
+import ticketApi, { STMT_CLASS, TICKET_STATUS, type TicketListItem } from '@/api/ticket'
+import dsApi, { type DsView } from '@/api/ds'
 
 const auth = useAuthStore()
 const router = useRouter()
 
-const tickets = ref<Ticket[]>([])
-const filter = ref<'all' | 'mine' | 'audit'>('all')
+type Scope = 'mine' | 'pending' | 'all'
+const scope = ref<Scope>('mine')
+
+const rows = ref<TicketListItem[]>([])
+const total = ref(0)
+const page = ref(1)
+const size = ref(20)
+const loading = ref(false)
+
 const fStatus = ref('')
-const fDs = ref('')
+const fDsId = ref<number | ''>('')
 const kw = ref('')
 
-async function load() {
-  tickets.value = await api.ticket.list()
-}
-onMounted(load)
+const dsList = ref<DsView[]>([])
 
-const dsNames = computed(() => Array.from(new Set(tickets.value.map((t) => t.ds))))
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / size.value)))
 
-/** 待我审核 = 我是审核人 + 工单待审 + 我还没审 */
-const pendingForMe = computed(() =>
-  tickets.value.filter((t) => t.status === 'PENDING' && t.auditors.includes(auth.currentUser!.name) && !t.approvals[auth.currentUser!.name]),
-)
-
-const counts = computed(() => ({
-  all: tickets.value.length,
-  mine: tickets.value.filter((t) => t.submitter === auth.currentUser!.name).length,
-  audit: pendingForMe.value.length,
-}))
-
+/** 关键词在前端过滤当前页（服务端无 keyword 参数） */
 const list = computed(() => {
-  let arr = tickets.value
-  if (filter.value === 'mine') arr = arr.filter((t) => t.submitter === auth.currentUser!.name)
-  if (filter.value === 'audit') arr = pendingForMe.value
-  if (fStatus.value) arr = arr.filter((t) => t.status === fStatus.value)
-  if (fDs.value) arr = arr.filter((t) => t.ds === fDs.value)
-  if (kw.value.trim()) {
-    const k = kw.value.trim().toLowerCase()
-    arr = arr.filter(
-      (t) => t.no.toLowerCase().includes(k) || t.title.toLowerCase().includes(k) || t.submitter.includes(k),
-    )
-  }
-  return arr
+  const k = kw.value.trim().toLowerCase()
+  if (!k) return rows.value
+  return rows.value.filter(
+    (t) =>
+      t.ticketNo.toLowerCase().includes(k) ||
+      (t.title || '').toLowerCase().includes(k) ||
+      (t.submitterName || '').toLowerCase().includes(k),
+  )
 })
 
-/** 会签进度文案：2/3 或 已驳回 */
-function signText(t: Ticket) {
-  if (!t.auditors.length) return t.autoApproved ? '系统（自动审批）' : '—'
-  const ok = t.auditors.filter((a) => t.approvals[a]?.r === 'ok').length
-  const no = t.auditors.some((a) => t.approvals[a]?.r === 'no')
-  if (no) return `${t.auditors.length} 人会签 · 已驳回`
-  return `${t.auditors.length} 人会签 · ${ok}/${t.auditors.length}`
+async function load() {
+  loading.value = true
+  try {
+    const r = await ticketApi.list({
+      scope: scope.value,
+      status: fStatus.value || undefined,
+      dsId: fDsId.value === '' ? undefined : Number(fDsId.value),
+      page: page.value,
+      size: size.value,
+    })
+    rows.value = r.records
+    total.value = r.total
+  } catch (e) {
+    rows.value = []
+    total.value = 0
+    toast(e instanceof Error ? e.message : '工单列表加载失败', 'warn')
+  } finally {
+    loading.value = false
+  }
 }
+
+async function loadDs() {
+  try {
+    // 用「我能看到的数据源」而不是管理员全量清单：审批人通常没有 grant 权限，
+    // 调 /admin/datasources 会拿到 403 并在控制台报错。筛选只需要本人可见范围。
+    dsList.value = await dsApi.listForCurrentUser()
+  } catch {
+    dsList.value = []
+  }
+}
+
+const pendingCount = ref<number | null>(null)
+
+async function loadPendingCount() {
+  if (!auth.hasPerm('approve')) return
+  try {
+    const r = await ticketApi.list({ scope: 'pending', page: 1, size: 1 })
+    pendingCount.value = r.total
+  } catch {
+    pendingCount.value = null
+  }
+}
+
+onMounted(async () => {
+  await loadDs()
+  await load()
+  await loadPendingCount()
+})
+
+watch(scope, () => {
+  page.value = 1
+  void load()
+})
+watch([fStatus, fDsId], () => {
+  page.value = 1
+  void load()
+})
+
+function goPage(delta: number) {
+  const next = page.value + delta
+  if (next < 1 || next > pageCount.value) return
+  page.value = next
+  void load()
+}
+
+/** 会签进度：免审批 / 单人 1/1 / 多人 n/m / 已驳回 */
+function signText(t: TicketListItem) {
+  if (t.approverCount === 0) return '免审批'
+  if (t.rejectedCount > 0) return t.approverCount + ' 人会签 · 已驳回'
+  if (t.approvedCount >= t.approverCount) return t.approverCount + ' 人会签 · 已全部通过'
+  return t.approverCount + ' 人会签 · ' + t.approvedCount + '/' + t.approverCount
+}
+
+const statusOf = (s: string) => TICKET_STATUS[s] || { t: s, c: 'gray' }
+const classOf = (s: string) => STMT_CLASS[s] || { t: s, c: 'gray' }
 
 function open(no: string) {
   router.push({ name: 'ticket-detail', params: { no } })
@@ -80,27 +140,32 @@ function open(no: string) {
       class="tabs"
       style="background: #fff; border: 1px solid var(--border); border-radius: 6px 6px 0 0; margin-bottom: -1px"
     >
-      <div class="tab" :class="{ on: filter === 'all' }" @click="filter = 'all'">
-        全部<span class="cnt">{{ counts.all }}</span>
+      <div class="tab" :class="{ on: scope === 'mine' }" @click="scope = 'mine'">我提交的</div>
+      <div
+        v-if="auth.hasPerm('approve')"
+        class="tab"
+        :class="{ on: scope === 'pending' }"
+        @click="scope = 'pending'"
+      >
+        待我审核
+        <span v-if="pendingCount" class="cnt">{{ pendingCount }}</span>
       </div>
-      <div class="tab" :class="{ on: filter === 'mine' }" @click="filter = 'mine'">
-        我提交的<span class="cnt">{{ counts.mine }}</span>
-      </div>
-      <div v-if="auth.isAuditor" class="tab" :class="{ on: filter === 'audit' }" @click="filter = 'audit'">
-        待我审核<span class="cnt">{{ counts.audit }}</span>
+      <div v-if="auth.hasPerm('approve')" class="tab" :class="{ on: scope === 'all' }" @click="scope = 'all'">
+        全部
       </div>
     </div>
 
     <div class="filters">
       <select v-model="fStatus">
         <option value="">全部状态</option>
-        <option v-for="(v, k) in ST" :key="k" :value="k">{{ v.t }}</option>
+        <option v-for="(v, k) in TICKET_STATUS" :key="k" :value="k">{{ v.t }}</option>
       </select>
-      <select v-model="fDs">
+      <select v-model="fDsId">
         <option value="">全部数据源</option>
-        <option v-for="d in dsNames" :key="d" :value="d">{{ d }}</option>
+        <option v-for="d in dsList" :key="d.id" :value="d.id">{{ d.dsName }}</option>
       </select>
-      <input v-model="kw" class="input" placeholder="搜索工单号 / 标题 / 提交人" />
+      <input v-model="kw" class="input" placeholder="搜索工单号 / 标题 / 提交人（当前页）" />
+      <span v-if="loading" style="font-size: 12px; color: var(--text-2)">加载中…</span>
     </div>
 
     <div class="list-card">
@@ -112,38 +177,45 @@ function open(no: string) {
               <th>标题</th>
               <th>数据源</th>
               <th>提交人</th>
-              <th>语句</th>
-              <th>可写集合</th>
-              <th>等级</th>
-              <th>风险</th>
+              <th>语句等级</th>
+              <th>会签进度</th>
               <th>状态</th>
               <th>创建时间</th>
-              <th>审核人</th>
+              <th>我的审批</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="t in list" :key="t.no" class="clickable" @click="open(t.no)">
-              <td class="num nowrap" style="color: var(--primary); font-weight: 600">{{ t.no }}</td>
+            <tr v-for="t in list" :key="t.ticketNo" class="clickable" @click="open(t.ticketNo)">
+              <td class="num nowrap" style="color: var(--primary); font-weight: 600">{{ t.ticketNo }}</td>
               <td class="wrap">{{ t.title }}</td>
-              <td class="nowrap">{{ t.ds }}</td>
-              <td class="nowrap">{{ t.submitter }}</td>
+              <td class="nowrap">{{ t.dsName || '—' }}</td>
+              <td class="nowrap">{{ t.submitterName || '—' }}</td>
               <td>
-                <span v-for="(s, i) in t.sqls" :key="i" class="badge b-gray" style="margin-right: 3px">{{ s.type }}</span>
+                <span class="badge" :class="'b-' + classOf(t.stmtClass).c">{{ classOf(t.stmtClass).t }}</span>
               </td>
-              <td class="num nowrap">{{ t.blast }}</td>
-              <td><LevelBadge :level="t.level" /></td>
-              <td><span class="badge" :class="'b-' + RISK[t.risk].c">{{ RISK[t.risk].t }}</span></td>
-              <td><span class="badge" :class="'b-' + ST[t.status].c">{{ ST[t.status].t }}</span></td>
-              <td class="num nowrap">{{ t.createdAt }}</td>
               <td class="nowrap" style="font-size: 12px; color: var(--text-2)">{{ signText(t) }}</td>
+              <td>
+                <span class="badge" :class="'b-' + statusOf(t.status).c">{{ statusOf(t.status).t }}</span>
+              </td>
+              <td class="num nowrap">{{ t.createdAt }}</td>
+              <td class="nowrap" style="font-size: 12px">
+                <span v-if="t.myApprovalStatus" class="badge b-gray">{{ t.myApprovalStatus }}</span>
+                <span v-else style="color: var(--text-3)">—</span>
+              </td>
             </tr>
-            <tr v-if="!list.length">
-              <td colspan="11" class="loading-cell">没有符合条件的工单</td>
+            <tr v-if="!list.length && !loading">
+              <td colspan="9" class="loading-cell">没有符合条件的工单</td>
             </tr>
           </tbody>
         </table>
       </div>
-      <div class="pager">共 {{ list.length }} 条 · 每页 20 条 · 服务端记录全生命周期，不可篡改</div>
+      <div class="pager">
+        <span>共 {{ total }} 条 · 服务端记录全生命周期，不可篡改</span>
+        <div class="spacer"></div>
+        <button class="btn btn-sm" :disabled="page <= 1 || loading" @click="goPage(-1)">上一页</button>
+        <span style="margin: 0 8px">{{ page }} / {{ pageCount }}</span>
+        <button class="btn btn-sm" :disabled="page >= pageCount || loading" @click="goPage(1)">下一页</button>
+      </div>
     </div>
   </section>
 </template>

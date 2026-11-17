@@ -1,0 +1,189 @@
+package cn.infocenter.ticket;
+
+import cn.infocenter.auth.AuthService;
+import cn.infocenter.common.api.ApiResponse;
+import cn.infocenter.common.api.PageResult;
+import cn.infocenter.common.web.ClientIp;
+import cn.infocenter.security.ClientPerms;
+import cn.infocenter.security.CurrentUserHolder;
+import cn.infocenter.security.LoginUser;
+import cn.infocenter.security.RequiresPerm;
+import cn.infocenter.ticket.dto.TicketDtos.*;
+import cn.infocenter.ticket.dto.TicketRequests.*;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+
+/**
+ * 工单域接口（11 个，契约见 `server/api/02-tickets.md`）。
+ *
+ * <p>分层约定：本类只做参数绑定、权限点声明与当前用户提取；
+ * 所有业务语义（判定、会签、状态机）全部在 {@link TicketService}，
+ * 避免「Controller 里藏判定」这种最难审计的写法。
+ *
+ * <p>权限点说明：
+ * <ul>
+ *   <li>{@code submit} —— 预检、提交、执行、重提、取消；</li>
+ *   <li>{@code approve} —— 审批；列表 {@code scope=all} 也要求它；</li>
+ *   <li>{@code cfg} —— 撤销语句放行（管理员专属止损阀）。</li>
+ * </ul>
+ */
+@RestController
+@RequestMapping("/api/v1")
+public class TicketController {
+
+    private final TicketService ticketService;
+
+    public TicketController(TicketService ticketService) {
+        this.ticketService = ticketService;
+    }
+
+    // ------------------------------------------------------------------
+    // §2 判定预检
+    // ------------------------------------------------------------------
+
+    /**
+     * 判定预检：返回等级 / 危险项 / 审批人数建议，<b>不落库</b>。
+     *
+     * <p>这是「服务端重做解析」红线的验证点 —— 请求体只有 {@code dsId} 与 {@code sql}，
+     * 不含任何等级字段。
+     */
+    @PostMapping("/tickets/assess")
+    @RequiresPerm(ClientPerms.SUBMIT)
+    public ApiResponse<Assessment> assess(@Valid @RequestBody AssessRequest req) {
+        LoginUser me = CurrentUserHolder.require();
+        return ApiResponse.ok(ticketService.assess(me, req.dsId(), req.sql()));
+    }
+
+    // ------------------------------------------------------------------
+    // §3 提交工单
+    // ------------------------------------------------------------------
+
+    @PostMapping("/tickets")
+    @RequiresPerm(ClientPerms.SUBMIT)
+    public ApiResponse<TicketView> submit(@Valid @RequestBody SubmitRequest req,
+                                          HttpServletRequest request) {
+        LoginUser me = CurrentUserHolder.require();
+        return ApiResponse.ok(ticketService.submit(me, req,
+                ClientIp.of(request), me.clientVersion()));
+    }
+
+    /**
+     * 提单前候选审核人池。
+     *
+     * <p>注意与 {@code GET /admin/datasources/{dsId}/auditors} 的区别：
+     * 那个是管理员的配置视图（含已停用行、不排除自己），这个是提单人的选择视图（只含活跃、排除自己）。
+     */
+    @GetMapping("/datasources/{dsId}/auditors")
+    @RequiresPerm(ClientPerms.SUBMIT)
+    public ApiResponse<AuditorPool> auditors(@PathVariable Long dsId) {
+        LoginUser me = CurrentUserHolder.require();
+        return ApiResponse.ok(ticketService.auditors(me, dsId));
+    }
+
+    // ------------------------------------------------------------------
+    // §4 工单列表
+    // ------------------------------------------------------------------
+
+    @GetMapping("/tickets")
+    public ApiResponse<PageResult<TicketListItem>> list(
+            @RequestParam(required = false) String scope,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) Long dsId,
+            @RequestParam(required = false) String bizType,
+            @RequestParam(required = false, defaultValue = "1") int page,
+            @RequestParam(required = false, defaultValue = "20") int size) {
+        LoginUser me = CurrentUserHolder.require();
+        return ApiResponse.ok(ticketService.list(me, scope, status, dsId, bizType, page, size));
+    }
+
+    // ------------------------------------------------------------------
+    // §5 详情
+    // ------------------------------------------------------------------
+
+    @GetMapping("/tickets/{ticketNo}")
+    public ApiResponse<TicketView> detail(@PathVariable String ticketNo) {
+        LoginUser me = CurrentUserHolder.require();
+        return ApiResponse.ok(ticketService.detail(me, ticketNo));
+    }
+
+    // ------------------------------------------------------------------
+    // §6 审批
+    // ------------------------------------------------------------------
+
+    @PostMapping("/tickets/{ticketNo}/approve")
+    @RequiresPerm(ClientPerms.APPROVE)
+    public ApiResponse<TicketView> approve(@PathVariable String ticketNo,
+                                           @Valid @RequestBody ApproveRequest req,
+                                           HttpServletRequest request) {
+        LoginUser me = CurrentUserHolder.require();
+        return ApiResponse.ok(ticketService.approve(me, ticketNo, req,
+                ClientIp.of(request), me.clientVersion()));
+    }
+
+    // ------------------------------------------------------------------
+    // §7 取消
+    // ------------------------------------------------------------------
+
+    @PostMapping("/tickets/{ticketNo}/cancel")
+    @RequiresPerm(ClientPerms.SUBMIT)
+    public ApiResponse<TicketView> cancel(@PathVariable String ticketNo,
+                                          HttpServletRequest request) {
+        LoginUser me = CurrentUserHolder.require();
+        return ApiResponse.ok(ticketService.cancel(me, ticketNo,
+                ClientIp.of(request), me.clientVersion()));
+    }
+
+    // ------------------------------------------------------------------
+    // §8.1 执行
+    // ------------------------------------------------------------------
+
+    @PostMapping("/tickets/{ticketNo}/execute")
+    @RequiresPerm(ClientPerms.SUBMIT)
+    public ApiResponse<TicketView> execute(@PathVariable String ticketNo,
+                                           HttpServletRequest request) {
+        LoginUser me = CurrentUserHolder.require();
+        return ApiResponse.ok(ticketService.execute(me, ticketNo,
+                ClientIp.of(request), me.clientVersion()));
+    }
+
+    // ------------------------------------------------------------------
+    // §8.2 重新提审
+    // ------------------------------------------------------------------
+
+    @PostMapping("/tickets/{ticketNo}/resubmit")
+    @RequiresPerm(ClientPerms.SUBMIT)
+    public ApiResponse<TicketView> resubmit(@PathVariable String ticketNo,
+                                            HttpServletRequest request) {
+        LoginUser me = CurrentUserHolder.require();
+        return ApiResponse.ok(ticketService.resubmit(me, ticketNo,
+                ClientIp.of(request), me.clientVersion()));
+    }
+
+    // ------------------------------------------------------------------
+    // §8.3 撤销语句放行
+    // ------------------------------------------------------------------
+
+    @PostMapping("/tickets/{ticketNo}/revoke-whitelist")
+    @RequiresPerm(ClientPerms.CFG)
+    public ApiResponse<TicketView> revokeWhitelist(@PathVariable String ticketNo,
+                                                   @RequestBody(required = false) RevokeWhitelistRequest req,
+                                                   HttpServletRequest request) {
+        LoginUser me = CurrentUserHolder.require();
+        return ApiResponse.ok(ticketService.revokeWhitelist(me, ticketNo,
+                req == null ? null : req.reason(),
+                ClientIp.of(request), me.clientVersion()));
+    }
+
+    // ------------------------------------------------------------------
+    // §9 流转时间线
+    // ------------------------------------------------------------------
+
+    @GetMapping("/tickets/{ticketNo}/flow")
+    public ApiResponse<List<FlowItem>> flow(@PathVariable String ticketNo) {
+        LoginUser me = CurrentUserHolder.require();
+        return ApiResponse.ok(ticketService.flow(me, ticketNo));
+    }
+}

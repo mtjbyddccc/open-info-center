@@ -146,4 +146,19 @@ public interface TicketMapper {
 
     /** 重新提审：守卫 FAILED → PENDING，审批计数清零、submitted_at 重置；exec_batch_no 保留累计 */
     int markResubmitted(@Param("id") Long id);
+
+    /**
+     * <b>卡死工单恢复</b>：把所有停留在 {@code EXECUTING} 的工单强制落 {@code FAILED}。
+     *
+     * <p>为什么需要它：执行是「先置 EXECUTING，再连目标库，最后落终态」的三段式，
+     * 中间任何一步被硬中断（JVM 崩溃、重启、落终态语句报错）都会把工单永久卡在 EXECUTING ——
+     * 此时取消（仅允许 PENDING/APPROVED）、重新提审（仅允许 FAILED）、再执行（仅允许 APPROVED）
+     * 全部不可用，工单彻底变成死数据。
+     *
+     * <p>转成 FAILED 后提交人可走「重新提审」自救，会签重置、批次号保留，符合状态机语义。
+     *
+     * @param errorMsg 写入 {@code error_msg} 的中断原因（需可读，便于提交人判断下一步）
+     * @return 被恢复的工单数
+     */
+    int recoverStuckExecuting(@Param("errorMsg") String errorMsg);
 }
