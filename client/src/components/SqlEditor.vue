@@ -65,7 +65,59 @@ function resetScroll() {
   onScroll()
 }
 
-defineExpose({ resetScroll })
+/**
+ * 在光标处插入文本（供对象树「单击表名」调用）。
+ *
+ * <p><b>为什么不直接替换整段 SQL</b>：用户正在写的语句会被清空，
+ * 这是最容易被骂的交互。插入语义保证「点表名只是补一个名字」。
+ *
+ * <p>若当前有选中内容则替换选中部分（与编辑器通用习惯一致）。
+ * 插入后把光标停在插入文本之后，并让编辑器获得焦点，方便继续输入。
+ */
+function insertText(text: string) {
+  const el = ta.value
+  if (!el) {
+    emit('update:modelValue', props.modelValue + text)
+    return
+  }
+  const start = el.selectionStart ?? props.modelValue.length
+  const end = el.selectionEnd ?? start
+  const next = props.modelValue.slice(0, start) + text + props.modelValue.slice(end)
+  emit('update:modelValue', next)
+  nextTick(() => {
+    el.focus()
+    const pos = start + text.length
+    el.selectionStart = el.selectionEnd = pos
+    onScroll()
+  })
+}
+
+/**
+ * 整体替换内容（供「点击表名生成查询模板」调用）。
+ *
+ * @param text     新的 SQL 全文
+ * @param selStart 替换后选区的起点（默认末尾）；传了就把光标/选区落到这里
+ * @param selEnd   替换后选区的终点（默认与 selStart 相同 = 光标）
+ *
+ * <p>生成模板时会传入 `*` 的位置，让用户敲第一个字符就能替换掉占位符 ——
+ * 「点一下表名 → 直接改列名 → 执行」不用再手动找位置。
+ */
+function replaceAll(text: string, selStart?: number, selEnd?: number) {
+  emit('update:modelValue', text)
+  nextTick(() => {
+    const el = ta.value
+    if (!el) return
+    el.focus()
+    const s = selStart == null ? text.length : Math.min(Math.max(0, selStart), text.length)
+    const e = selEnd == null ? s : Math.min(Math.max(s, selEnd), text.length)
+    el.selectionStart = s
+    el.selectionEnd = e
+    el.scrollTop = 0
+    onScroll()
+  })
+}
+
+defineExpose({ resetScroll, insertText, replaceAll })
 
 watch(
   () => props.modelValue,

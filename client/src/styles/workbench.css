@@ -3,22 +3,52 @@
 ============================================================ */
 
 /* ---------- 左侧对象树 ---------- */
-.wb-left{width:225px;flex:none;display:flex;flex-direction:column;background:#fff;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+.wb-left{width:245px;flex:none;display:flex;flex-direction:column;background:#fff;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;position:relative}
 .wb-left .hd{padding:9px 12px;border-bottom:1px solid var(--border);font-weight:600;font-size:12.5px;display:flex;align-items:center;gap:6px;color:var(--text-2)}
 .tree{flex:1;overflow:auto;padding:6px 4px;font-size:12.5px}
+
 .tree .grp{padding:4px 8px;color:var(--text-2);display:flex;align-items:center;gap:6px;cursor:default}
-.tree .ds{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:4px;cursor:pointer;color:var(--text);font-weight:600}
+
+/* 数据源行：可折叠，整行可点 */
+.tree .ds{display:flex;align-items:center;gap:6px;padding:7px 8px;border-radius:4px;cursor:pointer;
+  color:var(--text);font-weight:600;user-select:none;transition:background .12s}
 .tree .ds:hover{background:var(--gray-bg)}
 .tree .ds.cur{background:var(--primary-bg);color:var(--primary)}
-.tree .ds.cur svg{color:var(--primary)}
-.tree .ds .cur-mark{margin-left:auto;font-size:10.5px;color:var(--primary);background:#fff;border:1px solid var(--primary);border-radius:3px;padding:0 4px;font-weight:500}
-.tree .tbl{display:flex;align-items:center;gap:6px;padding:4px 8px 4px 26px;border-radius:4px;cursor:pointer;color:var(--text-2)}
+.tree .ds .caret{width:12px;flex:none;font-size:10px;color:var(--text-3);display:inline-block;
+  transition:transform .15s;transform-origin:50% 50%}
+.tree .ds .caret.open{transform:rotate(90deg)}
+.tree .ds .ds-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tree .ds .cur-mark{margin-left:auto;font-size:10.5px;color:var(--primary);background:#fff;
+  border:1px solid var(--primary);border-radius:3px;padding:0 4px;font-weight:500;flex:none}
+
+/* 表清单容器 */
+.tree .tbl-box{padding-bottom:4px}
+.tree .tbl-filter{display:flex;align-items:center;gap:6px;padding:2px 8px 6px 22px}
+.tree .tbl-filter input{flex:1;min-width:0;padding:4px 7px;border:1px solid var(--border-2);
+  border-radius:4px;font-size:12px;background:#fff}
+.tree .tbl-filter input:focus{border-color:var(--primary);box-shadow:0 0 0 2px rgba(43,95,217,.1)}
+.tree .tbl-filter .cnt{font-size:10.5px;color:var(--text-3);font-family:var(--mono);flex:none}
+.tree .tbl-tip{padding:0 8px 5px 22px;font-size:10.5px;color:var(--text-3);line-height:1.5}
+
+/* 表行：加大点击区域，结构按钮常显（原来 hover 才出现，发现性差） */
+.tree .tbl{display:flex;align-items:center;gap:6px;padding:6px 8px 6px 22px;border-radius:4px;
+  cursor:pointer;color:var(--text-2);user-select:none;transition:background .12s,color .12s}
 .tree .tbl:hover{background:var(--primary-bg);color:var(--primary)}
-.tree .tbl .rows{margin-left:auto;font-size:11px;color:var(--text-3);font-family:var(--mono)}
-.tree .tbl .st{opacity:0;margin-left:auto;cursor:pointer;color:var(--text-3)}
-.tree .tbl:hover .st{opacity:1}
-.tree .tbl:hover .rows{display:none}
+.tree .tbl:active{background:var(--blue-bg)}
+.tree .tbl-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tree .tbl .rows{flex:none;font-size:10.5px;color:var(--text-3);font-family:var(--mono);
+  background:var(--gray-bg);border-radius:3px;padding:0 4px;min-width:22px;text-align:center}
+.tree .tbl .st{flex:none;font-size:11px;color:var(--text-3);border:1px solid var(--border);
+  border-radius:3px;padding:0 5px;line-height:16px;background:#fff}
+.tree .tbl .st:hover{color:var(--primary);border-color:var(--primary);background:var(--primary-bg)}
+
 .tree .hint{padding:10px;color:var(--text-3);font-size:11.5px;line-height:1.7;border-top:1px dashed var(--border);margin-top:6px}
+
+/* 操作反馈气泡（贴在对象树底部，避免用户「点了没反应」） */
+.tree-toast{position:sticky;bottom:0;margin:6px 6px 0;padding:7px 10px;border-radius:5px;
+  background:rgba(36,41,47,.92);color:#fff;font-size:11.5px;line-height:1.5;
+  animation:treeToastIn .18s ease-out}
+@keyframes treeToastIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 
 /* ---------- 顶部工具栏 ---------- */
 .wb-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px}
@@ -27,6 +57,17 @@
 .wb-topbar .divider{width:1px;height:18px;background:var(--border);margin:0 2px}
 .wb-topbar .spacer{flex:1}
 .run-tip{color:var(--text-3);font-size:11.5px;display:flex;align-items:center;gap:4px}
+
+/* ---------- 编辑区 / 结果区 拖动分隔条 ----------
+   位于 .wb-main 内（gap 10px）。负外边距把自身 10px 高度完全填进两段 gap 里，
+   所以视觉间距和加之前一模一样，但那 10px 变成了可拖拽的热区。 */
+.wb-splitter{flex:none;height:10px;margin:-10px 0;cursor:row-resize;
+  display:flex;align-items:center;justify-content:center;
+  border-radius:4px;transition:background .12s;touch-action:none}
+.wb-splitter:hover,.wb-splitter.dragging{background:rgba(43,95,217,.07)}
+.wb-splitter .grip{width:48px;height:3px;border-radius:2px;background:var(--border-2);
+  transition:background .12s,width .12s}
+.wb-splitter:hover .grip,.wb-splitter.dragging .grip{background:var(--primary);width:72px}
 
 /* ---------- SQL 编辑器（深色） ---------- */
 .editor{flex:1.05;min-height:120px;display:flex;flex-direction:column;background:#21232b;border:1px solid #2c2f38;border-radius:var(--radius);overflow:hidden}
@@ -60,3 +101,61 @@
 .res-status .dot{width:7px;height:7px;border-radius:50%;background:var(--green)}
 .msg-log{padding:10px 14px;font:12px/1.9 var(--mono);color:var(--text-2);white-space:pre-wrap}
 .msg-log .t{color:var(--text-3)}
+
+/* ---------- 结果集 · 数据库网格（对齐 DBeaver / Navicat 的观感） ----------
+   表头吸顶 + 行号槽固定 + 斑马行 + 单元格分隔线 + 等宽字体 + NULL 灰斜体。
+   注意：这里刻意不复用 .table（那是业务列表，行高更松、无吸顶、无行号）。 */
+.grid{width:100%;border-collapse:separate;border-spacing:0;font:12.5px/1.45 var(--mono);white-space:nowrap}
+
+/* 表头：吸顶（滚动容器是 .res-body），列之间用细竖线分隔 */
+.grid thead th{
+  position:sticky;top:0;z-index:2;
+  padding:5px 10px;text-align:left;
+  font:600 12px/1.5 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  color:var(--text-2);background:#f0f3f7;
+  border-bottom:1px solid var(--border-2);border-right:1px solid var(--border);
+}
+.grid thead th:last-child{border-right:0}
+
+/* 行号槽：左右滚动时钉在左边，便于对齐第 N 行 */
+.grid th.rowno,.grid td.rowno{
+  position:sticky;left:0;z-index:1;
+  width:1%;padding:4px 8px;text-align:right;
+  color:var(--text-3);font-size:11.5px;user-select:none;
+  background:#f7f8fa;border-right:1px solid var(--border-2);
+}
+.grid thead th.rowno{z-index:3;background:#e8ecf2}
+
+/* 数据单元格：单行 + 超长省略（完整值走 title 悬浮） */
+.grid td{
+  padding:4px 10px;vertical-align:top;
+  border-bottom:1px solid #eef0f3;border-right:1px solid #f4f6f8;
+}
+.grid td:last-child{border-right:0}
+
+/* 列宽收缩到内容实际宽度，富余空间全部交给末尾的「填充列」（.filler）。
+   如果改用「最后一列自动吃掉剩余宽度」，当最后一列恰好很窄（比如整列 NULL）时
+   会被撑成上千像素的空列，比留白更难看。 */
+.grid th:not(.rowno):not(.filler),.grid td:not(.rowno):not(.filler){width:1px}
+.grid .filler{width:auto;padding:0;border-right:0}
+
+/* 截断必须挂在单元格内层块上：td 上的 max-width 在 auto 表格布局里不起作用，
+   遇到 300 个 x 这种不可断行的长值仍会把列撑到上千像素。
+   display:block 也不能少 —— 行内元素上的 max-width 同样无效。 */
+.grid td>.cell{
+  display:block;max-width:420px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+
+/* 斑马行 + 悬停高亮（行号槽单独给底色，否则会被 td 通用规则覆盖） */
+.grid tbody tr:nth-child(even) td{background:#fafbfc}
+.grid tbody tr td.rowno{background:#f7f8fa}
+.grid tbody tr:nth-child(even) td.rowno{background:#f1f3f6}
+.grid tbody tr:hover td{background:#eef4ff}
+.grid tbody tr:hover td.rowno{background:#e4ecfb}
+
+/* 数值右对齐并弱化色相，扫一列数字时更容易比大小 */
+.grid td.num{text-align:right;color:#1f4cc0}
+/* NULL 必须和空字符串区分开：灰斜体是数据库客户端的通用约定 */
+.grid td.is-null{color:#b0b6bf;font-style:italic}
+

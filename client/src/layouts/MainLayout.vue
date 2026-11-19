@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useCounterStore } from '@/stores/counter'
@@ -8,6 +8,20 @@ import { toast } from '@/composables/useToast'
 const router = useRouter()
 const auth = useAuthStore()
 const counter = useCounterStore()
+
+/**
+ * 侧边栏收起状态（收起后只留图标，宽度 190 → 56）。
+ *
+ * 持久化到 localStorage：这是纯展示偏好，刷新/重开客户端应保持用户上次的选择。
+ * 反过来若只存内存，每次进来都要重新收一次，等于没做。
+ */
+const SIDEBAR_KEY = 'infocenter.sidebar.collapsed'
+const collapsed = ref(localStorage.getItem(SIDEBAR_KEY) === '1')
+
+function toggleSidebar() {
+  collapsed.value = !collapsed.value
+  localStorage.setItem(SIDEBAR_KEY, collapsed.value ? '1' : '0')
+}
 
 const navs = computed(() => {
   const list = [
@@ -68,13 +82,14 @@ watch(() => auth.role, () => counter.refresh())
   </div>
 
   <div class="shell">
-    <div class="sidebar">
+    <div class="sidebar" :class="{ collapsed }">
       <div class="nav">
         <div
           v-for="n in navs"
           :key="n.name"
           class="nav-item"
           :class="{ on: activeName === n.name }"
+          :title="collapsed ? n.label : undefined"
           @click="go(n.name)"
         >
           <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -99,14 +114,42 @@ watch(() => auth.role, () => counter.refresh())
               <circle cx="12" cy="8" r="4" /><path d="M4 21v-1a7 7 0 0 1 13-3.5" /><path d="M17.5 17.5l3 3" /><path d="M20.5 17.5l-3 3" />
             </template>
           </svg>
-          {{ n.label }}
-          <span v-if="n.badge > 0" class="badge b-red">{{ n.badge }}</span>
+          <span class="nav-label">{{ n.label }}</span>
+          <span v-if="n.badge > 0 && !collapsed" class="badge b-red">{{ n.badge }}</span>
+          <!-- 收起时数字会没有位置放，退化成一个小红点（悬浮 title 里给出条数） -->
+          <i
+            v-else-if="n.badge > 0"
+            class="nav-dot"
+            :title="`${n.badge} 条待处理`"
+          ></i>
         </div>
       </div>
-      <div class="side-foot">
+      <div v-if="!collapsed" class="side-foot">
         <div><i></i>只读直连 · 正常</div>
         <div>客户端 v0.1.0 · 已对接中心服务</div>
       </div>
+
+      <!-- 收起 / 展开：收起后只留图标，给结果表格腾出 134px -->
+      <button
+        class="side-toggle"
+        type="button"
+        :title="collapsed ? '展开侧边栏' : '收起侧边栏（只保留图标）'"
+        @click="toggleSidebar"
+      >
+        <svg
+          class="ic chev"
+          :class="{ flipped: collapsed }"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <polyline points="15 6 9 12 15 18" />
+        </svg>
+        <span v-if="!collapsed">收起</span>
+      </button>
     </div>
 
     <div class="main">

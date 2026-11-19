@@ -179,6 +179,74 @@ const grantUserId = ref<number | null>(null)
 const grantRows = ref<GrantItem[]>([])
 const grantLoading = ref(false)
 
+/**
+ * 授权页签的用户选择器。
+ *
+ * <p><b>为什么要单独一套选项</b>：`userRows` 只是「用户与角色」页签当前页的 20 条，
+ * 而 `sys_user` 有 2162 人（OA 同步）。直接拿 `userRows` 做下拉，管理员只能给前 20 个人授权。
+ * 这里默认列出「已有角色的 3 个人」+ 搜索结果，并把已选中的人始终保留在列表里。
+ */
+const grantUserKeyword = ref('')
+const grantUserSearching = ref(false)
+const grantUserOptions = ref<AdminUserItem[]>([])
+
+/**
+ * 拉「所有已分配角色的人」作为默认选项。
+ *
+ * <p>为什么不复用 {@code userRows}：那只是「用户与角色」页签当前页的 20 条，
+ * 而 `sys_user` 有 2162 人。`raphael`(id=36)、`fuxiaobo`(id=915) 根本不在第一页，
+ * 管理员想给审核人开权限却在下拉里找不到人。
+ *
+ * <p>按 {@code roleId} 逐角色查（角色只有 3 个，每个角色下的人很少），
+ * 这样能拿到**全部**有角色的人，与实际需要授权的对象一致。
+ */
+async function loadGrantUserOptions() {
+  const map = new Map<number, AdminUserItem>()
+  const roleIds = roles.value.map((r) => r.roleId).filter((x): x is number => typeof x === 'number')
+  if (!roleIds.length) {
+    // 角色还没加载出来：退化为当前页里筛有角色的人
+    for (const u of userRows.value) {
+      if (u.roleCodes && u.roleCodes.length) map.set(u.userId, u)
+    }
+  } else {
+    const results = await Promise.all(
+      roleIds.map((roleId) =>
+        adminApi.listUsers({ roleId, page: 1, size: 200 }).catch(() => ({ records: [] as AdminUserItem[] })),
+      ),
+    )
+    for (const r of results) {
+      for (const u of r.records) map.set(u.userId, u)
+    }
+  }
+  // 保留已选中的人与搜索结果，避免下拉项在刷新后消失
+  for (const u of grantUserOptions.value) map.set(u.userId, u)
+  if (grantUserId.value != null && !map.has(grantUserId.value)) {
+    const cur = userRows.value.find((u) => u.userId === grantUserId.value)
+    if (cur) map.set(cur.userId, cur)
+  }
+  grantUserOptions.value = [...map.values()].sort((a, b) => a.userId - b.userId)
+}
+
+async function searchGrantUsers() {
+  const kw = grantUserKeyword.value.trim()
+  if (!kw) {
+    await loadGrantUserOptions()
+    return
+  }
+  grantUserSearching.value = true
+  try {
+    const r = await adminApi.listUsers({ keyword: kw, page: 1, size: 20 })
+    const map = new Map(grantUserOptions.value.map((u) => [u.userId, u]))
+    for (const u of r.records) map.set(u.userId, u)
+    grantUserOptions.value = [...map.values()]
+    if (!r.records.length) toast(`没有匹配「${kw}」的用户`, 'warn')
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '用户检索失败', 'warn')
+  } finally {
+    grantUserSearching.value = false
+  }
+}
+
 /** 某用户在某库上的整库（tableName='*'）授权状态 */
 function grantState(dsId: number): { canQuery: boolean; canSubmit: boolean } {
   const hit = grantRows.value.find((g) => g.dsId === dsId && g.tableName === '*')
@@ -572,9 +640,16 @@ function isL1Write(r: import('@/api/admin').PolicyMatrixItem): boolean {
 /* ================= 初始化 / 页签切换 ================= */
 async function loadAll() {
   await Promise.all([loadUsers(), loadRoles(), loadDatasources()])
-  if (!grantUserId.value && userRows.value.length) {
+
+  // 授权页签的人选：优先「已分配角色的人」，其次当前页第一条
+  // （默认选 admin(id=1) 那种无角色账号会让整张表看起来全是「未开」，容易误判）
+  await loadGrantUserOptions()
+  if (!grantUserId.value && grantUserOptions.value.length) {
+    grantUserId.value = grantUserOptions.value[0].userId
+  } else if (!grantUserId.value && userRows.value.length) {
     grantUserId.value = userRows.value[0].userId
   }
+
   await Promise.all([loadUserGrants(), loadAllGrants()])
   if (audDsId.value === '' && dsList.value.length) {
     audDsId.value = dsList.value[0].dsId
@@ -585,8 +660,9 @@ async function loadAll() {
 onMounted(loadAll)
 
 watch(tab, (t) => {
-  if (t === 'users') void loadUsers()
-  else if (t === 'role') void loadRoles()
+  if (t === 'users') {
+    void loadUsers().then(loadGrantUserOptions)
+  } else if (t === 'role') void loadRoles()
   else if (t === 'grants') void loadAllGrants()
   else if (t === 'ds') void loadDatasources()
   else if (t === 'policy') void loadPolicy()
@@ -742,31 +818,44 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
         <div v-else-if="tab === 'grant'" class="list-scroll">
           <div class="filters">
             <span style="font-size: 12.5px; color: var(--text-2)">用户</span>
-            <select v-model="grantUserId">
-              <option v-for="u in userRows" :key="u.userId" :value="u.userId">
-                {{ u.name }}（{{ u.username }}）
+            <select v-model="grantUserId" style="min-width: 190px">
+              <option v-if="!grantUserOptions.length" :value="null">（请先搜索用户）</option>
+              <option v-for="u in grantUserOptions" :key="u.userId" :value="u.userId">
+                {{ u.name }}（{{ u.username }}）{{ u.roleTxt ? ' · ' + u.roleTxt : ' · 无角色' }}
               </option>
             </select>
+
+            <input
+              v-model="grantUserKeyword"
+              class="input"
+              style="width: 180px"
+              placeholder="搜索姓名 / 登录名后回车"
+              @keyup.enter="searchGrantUsers"
+            />
+            <button class="btn btn-sm" :disabled="grantUserSearching" @click="searchGrantUsers">
+              {{ grantUserSearching ? '搜索中…' : '搜索' }}
+            </button>
+
             <span style="font-size: 11.5px; color: var(--text-3)">
               开「可提单」自动开「可查询」；关「可查询」联动关「可提单」（服务端强制）
             </span>
             <span v-if="grantLoading" style="font-size: 12px; color: var(--text-2)">加载中…</span>
           </div>
-          <table class="table">
+          <table class="table grant-table">
             <thead>
               <tr>
                 <th>数据源</th>
-                <th>分级</th>
-                <th>库</th>
-                <th style="width: 110px">可查询</th>
-                <th style="width: 110px">可提单</th>
+                <th style="width: 105px">分级</th>
+                <th style="width: 130px">库</th>
+                <th style="width: 150px; text-align: center">可查询</th>
+                <th style="width: 150px; text-align: center">可提单</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="d in dsList" :key="d.dsId">
                 <td>
                   <b>{{ d.dsName }}</b>
-                  <div style="font-size: 11.5px; color: var(--text-3)">{{ d.dsCode }}</div>
+                  <div class="ds-code">{{ d.dsCode }}</div>
                 </td>
                 <td>
                   <span class="badge" :class="TIER_CLASS[d.tier || ''] || 'b-gray'">
@@ -774,19 +863,41 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
                   </span>
                 </td>
                 <td class="num">{{ d.dbName || '—' }}</td>
-                <td>
+                <td style="text-align: center">
                   <span
-                    class="switch"
+                    class="switch-wrap"
                     :class="{ on: grantState(d.dsId).canQuery }"
+                    role="switch"
+                    :aria-checked="grantState(d.dsId).canQuery"
+                    tabindex="0"
+                    :title="grantState(d.dsId).canQuery ? '点击关闭查询权限（会同时关闭提单）' : '点击开启查询权限'"
                     @click="toggleGrant(d, 'q')"
-                  ></span>
+                    @keydown.enter.prevent="toggleGrant(d, 'q')"
+                    @keydown.space.prevent="toggleGrant(d, 'q')"
+                  >
+                    <span class="switch" :class="{ on: grantState(d.dsId).canQuery }"></span>
+                    <span class="sw-txt">{{ grantState(d.dsId).canQuery ? '已开' : '未开' }}</span>
+                  </span>
                 </td>
-                <td>
+                <td style="text-align: center">
                   <span
-                    class="switch"
+                    class="switch-wrap"
                     :class="{ on: grantState(d.dsId).canSubmit }"
+                    role="switch"
+                    :aria-checked="grantState(d.dsId).canSubmit"
+                    tabindex="0"
+                    :title="
+                      grantState(d.dsId).canSubmit
+                        ? '点击关闭提单权限（查询权限保留）'
+                        : '点击开启提单权限（会自动开启查询）'
+                    "
                     @click="toggleGrant(d, 't')"
-                  ></span>
+                    @keydown.enter.prevent="toggleGrant(d, 't')"
+                    @keydown.space.prevent="toggleGrant(d, 't')"
+                  >
+                    <span class="switch" :class="{ on: grantState(d.dsId).canSubmit }"></span>
+                    <span class="sw-txt">{{ grantState(d.dsId).canSubmit ? '已开' : '未开' }}</span>
+                  </span>
                 </td>
               </tr>
               <tr v-if="!dsList.length && !dsLoading">

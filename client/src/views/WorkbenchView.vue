@@ -9,7 +9,7 @@
  *
  * ⚠️ 本地拦截只是体验层；真正的强制在服务端 AST 重新判定 + 只读账号 DB 权限兜底。
  */
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import SqlEditor from '@/components/SqlEditor.vue'
 import AppModal from '@/components/AppModal.vue'
@@ -52,8 +52,17 @@ const dsError = ref('')
 const tables = ref<DsTableItem[]>([])
 const tablesLoading = ref(false)
 const tablesError = ref('')
-/** 表名关键词过滤（336 张表下拉找不动，必须能搜） */
+/** 表名关键词过滤（337 张表平铺找不动，必须能搜） */
 const tableFilter = ref('')
+
+/** 对象树操作提示（点表名后短暂说明做了什么，避免「点了没反应」的错觉） */
+const treeTip = ref('')
+let treeTipTimer: number | undefined
+function showTreeTip(msg: string) {
+  treeTip.value = msg
+  if (treeTipTimer) window.clearTimeout(treeTipTimer)
+  treeTipTimer = window.setTimeout(() => (treeTip.value = ''), 2600)
+}
 
 const filteredTables = computed(() => {
   const kw = tableFilter.value.trim().toLowerCase()
@@ -86,11 +95,97 @@ watch(curDs, (code) => {
   else tables.value = []
 })
 
+/* ---------------- 对象树交互 ---------------- */
+/** 已展开的数据源集合（默认只有当前数据源展开；点标题可折叠） */
+const expandedDs = ref<Set<string>>(new Set())
+
+function toggleDs(name: string) {
+  // 切换数据源 = 选中它并展开（保持「当前数据源一定展开」的直觉）
+  if (curDs.value !== name) {
+    curDs.value = name
+    expandedDs.value = new Set([name])
+    return
+  }
+  const next = new Set(expandedDs.value)
+  if (next.has(name)) next.delete(name)
+  else next.add(name)
+  expandedDs.value = next
+}
+
+const editorRef = ref<InstanceType<typeof SqlEditor> | null>(null)
+
+/** 表名是否已带 schema 前缀（`dbo.xxx` / `[dbo].[xxx]`），避免重复拼接 */
+function qualifiedName(t: DsTableItem): string {
+  const tbl = t.table
+  if (/[.[]/.test(tbl)) return tbl
+  const sch = (t.schema || '').trim()
+  return sch ? `${sch}.${tbl}` : tbl
+}
+
+/**
+ * 按当前数据源方言生成可执行查询模板。
+ *
+ *  - SQL Server：`SELECT TOP 100 *`（没有 LIMIT，写 LIMIT 直接语法错）
+ *  - MySQL    ：`SELECT * ... LIMIT 100`
+ *
+ * <p>同时返回 `*` 在文本里的区间，供编辑器生成后直接选中它 ——
+ * 用户敲第一个字符就替换掉占位符，不用再手动定位。
+ */
+function buildSelectTemplate(t: DsTableItem): { sql: string; selStart: number; selEnd: number } {
+  const name = qualifiedName(t)
+  const isSqlServer = (curDsMeta.value?.type || '').includes('SQL Server')
+  const sql = isSqlServer ? `SELECT TOP 100 *\nFROM ${name};` : `SELECT *\nFROM ${name}\nLIMIT 100;`
+  const star = sql.indexOf('*')
+  return { sql, selStart: star, selEnd: star + 1 }
+}
+
+/**
+ * 单击表名：一键生成可执行查询，并把 `*` 选中候选。
+ *
+ * <p><b>不会吞掉已有 SQL</b>：
+ * <ul>
+ *   <li>当前标签页是自动生成的，或内容为空 → 原地重新生成；</li>
+ *   <li>当前标签页有用户写的 SQL → <b>新开一个标签页</b>放模板，原内容原封不动。</li>
+ * </ul>
+ *
+ * <p>重复点同一张表（含双击产生的两次 click）都会命中第一种情况，
+ * 不会堆出一堆重复标签页。
+ */
+function openTableQuery(t: DsTableItem) {
+  const { sql, selStart, selEnd } = buildSelectTemplate(t)
+  const cur = activeTab.value
+  if (cur && (cur.autoGen || !cur.sql.trim())) {
+    cur.sql = sql
+    cur.autoGen = true
+    cur.title = t.table
+  } else {
+    tabSeq++
+    const id = tabSeq
+    tabs.push({ id, title: t.table, sql, autoGen: true })
+    activeTabId.value = id
+  }
+  // 等新内容渲染进 textarea 后再设选区，否则会被 :value 覆盖
+  void nextTick(() => editorRef.value?.replaceAll(sql, selStart, selEnd))
+  showTreeTip(`已生成 ${t.table} 的查询 · 光标已选中 *，直接敲列名即可`)
+}
+
+/** 表名点击入口：Alt+单击退化为「只插入表名」，供拼复杂语句时使用 */
+function onTableClick(t: DsTableItem, e: MouseEvent) {
+  if (e.altKey) {
+    editorRef.value?.insertText(t.table)
+    showTreeTip(`已插入 ${t.table}（单击表名可生成可执行查询）`)
+    return
+  }
+  openTableQuery(t)
+}
+
 /* ---------------- 编辑器多标签 ---------------- */
 interface EditorTab {
   id: number
   title: string
   sql: string
+  /** 内容由「点表名」自动生成（可被下一次生成原地覆盖；用户点示例 SQL 后置 false） */
+  autoGen?: boolean
 }
 let tabSeq = 1
 const tabs = reactive<EditorTab[]>([{ id: tabSeq, title: '查询 1', sql: DEMOS.select }])
@@ -126,6 +221,9 @@ const assessment = computed<Assessment>(() => assess(sqlText.value))
 
 function loadDemo(key: string) {
   sqlText.value = DEMOS[key] ?? ''
+  // 示例 SQL 现在是用户正在看的内容，后续点表名应新开标签页而不是覆盖它
+  const t = tabs.find((x) => x.id === activeTabId.value)
+  if (t) t.autoGen = false
 }
 
 function formatSQL() {
@@ -142,16 +240,123 @@ function formatSQL() {
   toast('已格式化（演示级：关键字大写）')
 }
 
+/* ---------------- 编辑区 / 结果区 分隔条 ---------------- */
+const mainRef = ref<HTMLElement | null>(null)
+const editorPaneRef = ref<HTMLElement | null>(null)
+
+/**
+ * 编辑器高度（px）。`null` = 不干预，用 CSS 里 editor:1.05 / result:1 的默认比例。
+ *
+ * 只有用户真正拖过分隔条才会变成固定像素 —— 否则一上来就被钉死，
+ * 窗口变高变矮时反而不如弹性分配合理。
+ */
+const editorHeight = ref<number | null>(null)
+const splitDragging = ref(false)
+
+/** 两区最小高度：与 CSS 里 .editor / .wb-result 的 min-height 保持一致，
+ *  否则夹到 96 也会被 CSS 的 120 顶回去，拖拽上限算出来是假的 */
+const MIN_EDITOR_H = 120
+const MIN_RESULT_H = 120
+
+const editorPaneStyle = computed(() =>
+  editorHeight.value == null ? undefined : { flex: `0 0 ${editorHeight.value}px` },
+)
+
+/** 把目标高度夹到合法区间（不能把任何一区挤没，也不能超出容器） */
+function clampEditorHeight(h: number): number {
+  const main = mainRef.value
+  const pane = editorPaneRef.value
+  if (!main || !pane) return Math.max(MIN_EDITOR_H, h)
+  // 按真实几何算上限，不按「topbar + gap」去推 ——
+  // 分隔条用的是负外边距，加减起来容易差一截（差 20px 就会把结果区挤到 130 而不是 120）
+  const paneTop = pane.getBoundingClientRect().top
+  const mainBottom = main.getBoundingClientRect().bottom
+  // 编辑器底 → 结果区底 之间是「10px 间隙 + 结果区最小高度」
+  const max = Math.max(MIN_EDITOR_H, Math.floor(mainBottom - paneTop - 10 - MIN_RESULT_H))
+  return Math.min(Math.max(MIN_EDITOR_H, h), max)
+}
+
+let splitStartY = 0
+let splitStartH = 0
+
+function onSplitterDown(e: PointerEvent) {
+  const pane = editorPaneRef.value
+  if (!pane) return
+  e.preventDefault()
+  splitDragging.value = true
+  splitStartY = e.clientY
+  splitStartH = pane.getBoundingClientRect().height
+  ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
+  window.addEventListener('pointermove', onSplitterMove)
+  window.addEventListener('pointerup', onSplitterUp)
+  window.addEventListener('pointercancel', onSplitterUp)
+  // 拖拽期间禁掉文本选中和光标样式，否则鼠标扫过整片文字会泛蓝
+  document.body.style.userSelect = 'none'
+  document.body.style.cursor = 'row-resize'
+}
+
+function onSplitterMove(e: PointerEvent) {
+  if (!splitDragging.value) return
+  // 向上拖（clientY 变小）编辑器变矮、结果区变高
+  editorHeight.value = clampEditorHeight(splitStartH + (e.clientY - splitStartY))
+}
+
+function onSplitterUp() {
+  if (!splitDragging.value) return
+  splitDragging.value = false
+  window.removeEventListener('pointermove', onSplitterMove)
+  window.removeEventListener('pointerup', onSplitterUp)
+  window.removeEventListener('pointercancel', onSplitterUp)
+  document.body.style.userSelect = ''
+  document.body.style.cursor = ''
+}
+
+/** 双击分隔条：回到默认弹性比例 */
+function resetSplit() {
+  editorHeight.value = null
+  toast('已恢复默认高度')
+}
+
+/** 窗口尺寸变化后，旧的固定高度可能把结果区挤没，重新夹一次 */
+function onWinResize() {
+  if (editorHeight.value != null) editorHeight.value = clampEditorHeight(editorHeight.value)
+}
+
+onBeforeUnmount(() => {
+  onSplitterUp()
+  window.removeEventListener('resize', onWinResize)
+})
+
 /* ---------------- 结果区 ---------------- */
 type ResultTab = 'result' | 'msg' | 'hist'
 const resTab = ref<ResultTab>('result')
 
 const cols = ref<string[]>([])
 const rows = ref<(string | number | null)[][]>([])
+/**
+ * 最近一次执行的结局 —— <b>不能用 `rows.length` 判断「有没有执行过」</b>：
+ * 查询成功但命中 0 行时 `rows` 也是空的，按空数组判会误报「尚未执行查询」。
+ */
+const runState = ref<'idle' | 'ok' | 'fail'>('idle')
 const msgs = ref<string[]>([])
 const history = ref<QueryHistoryItem[]>([])
 const statusText = ref('就绪 · 查询将由服务端用只读账号代执行')
 const running = ref(false)
+
+/**
+ * 单元格展示值。
+ *
+ * <p><b>NULL 必须与空字符串区分</b>：数据库客户端约定用灰斜体 NULL 表示，
+ * 否则「字段是 NULL」和「字段是 ''」在界面上长得一模一样，排查数据时会误判。
+ */
+function cellText(v: string | number | null | undefined): string {
+  if (v === null || v === undefined) return 'NULL'
+  return String(v)
+}
+
+function isNullCell(v: string | number | null | undefined): boolean {
+  return v === null || v === undefined
+}
 
 function pushMsg(m: string) {
   msgs.value.unshift(m)
@@ -258,9 +463,10 @@ async function execReadOnly(dsId: number, text: string, confirmToken?: string) {
     const r = await queryApi.run(dsId, text, { maxRows: 1000, timeoutSec: 30, confirmToken })
     cols.value = r.cols
     rows.value = r.rows
+    runState.value = 'ok'
     resTab.value = 'result'
     const trunc = r.truncated ? '（已截断，仅返回前 1000 行）' : ''
-    statusText.value = `查询成功 · ${r.rowCount} 行 · ${r.durationMs}ms${trunc}${r.isSlow ? ' · 慢查询' : ''}`
+    statusText.value = `查询成功 · ${r.rowCount} 行 · ${r.cols.length} 列 · ${r.durationMs}ms${trunc}${r.isSlow ? ' · 慢查询' : ''}`
     if (r.truncated) pushMsg(`结果超过 1000 行上限，已截断；请加 LIMIT 或缩小范围`)
   } catch (e) {
     const err = e as { code?: number; message?: string; data?: unknown }
@@ -277,6 +483,10 @@ async function execReadOnly(dsId: number, text: string, confirmToken?: string) {
     }
     pushMsg(`[错误] ${err.message || String(e)}`)
     statusText.value = '执行失败'
+    // 清掉上一次的结果，避免把旧语句的数据当成这次的结果看
+    cols.value = []
+    rows.value = []
+    runState.value = 'fail'
   } finally {
     running.value = false
   }
@@ -528,6 +738,7 @@ function nowText(): string {
 onMounted(async () => {
   await loadDatasources()
   await refreshHistory()
+  window.addEventListener('resize', onWinResize)
 })
 
 /**
@@ -567,6 +778,8 @@ async function loadDatasources() {
     if (dsList.value.length && !dsList.value.some((d) => d.name === curDs.value)) {
       curDs.value = dsList.value[0].name
     }
+    // 首屏默认展开当前数据源，否则进来只看到一排折叠行，还得再点一下
+    if (curDs.value) expandedDs.value = new Set([curDs.value])
   } catch (e) {
     dsError.value = e instanceof Error ? e.message : '数据源加载失败'
   } finally {
@@ -594,12 +807,15 @@ async function loadDatasources() {
         <div v-else-if="!dsList.length" class="hint">
           暂无已授权数据源<br />请联系管理员在「管理台 → 数据源授权」为你开通
         </div>
+
         <template v-for="d in dsList" :key="d.name">
-          <div class="ds" :class="{ cur: d.name === curDs }" @click="curDs = d.name">
-            <span>{{ d.name }}</span>
+          <div class="ds" :class="{ cur: d.name === curDs }" @click="toggleDs(d.name)">
+            <span class="caret" :class="{ open: expandedDs.has(d.name) }">▸</span>
+            <span class="ds-name">{{ d.name }}</span>
             <span class="cur-mark">{{ d.tier }}</span>
           </div>
-          <template v-if="d.name === curDs">
+
+          <div v-if="d.name === curDs && expandedDs.has(d.name)" class="tbl-box">
             <div class="tbl-filter">
               <input
                 v-model="tableFilter"
@@ -607,29 +823,41 @@ async function loadDatasources() {
                 placeholder="搜索表名…"
                 :disabled="tablesLoading || !tables.length"
               />
+              <span v-if="tables.length && !tablesLoading" class="cnt">{{ filteredTables.length }}/{{ tables.length }}</span>
             </div>
+
+            <div class="tbl-tip">单击表名 → 生成可执行查询（已选中 *）　·　Alt+单击 → 只插入表名</div>
+
             <div v-if="tablesLoading" class="hint">正在从目标库读取表清单…</div>
             <div v-else-if="tablesError" class="hint" style="color: var(--red)">{{ tablesError }}</div>
             <div v-else-if="!tables.length" class="hint">该库未读到任何表</div>
             <template v-else>
-              <div v-for="t in filteredTables" :key="t.table" class="tbl">
-                <span @click="sqlText = `SELECT TOP 100 * FROM ${t.table};`">{{ t.table }}</span>
-                <span class="rows">{{ t.columnCount }} 列</span>
-                <span class="st" title="表结构" @click.stop="openSchema(t.table)">结构</span>
+              <div
+                v-for="t in filteredTables"
+                :key="t.table"
+                class="tbl"
+                :title="`${t.table}（${t.columnCount} 列）\n单击：生成可执行查询（选中 *）\nAlt+单击：只插入表名`"
+                @click="onTableClick(t, $event)"
+              >
+                <span class="tbl-name">{{ t.table }}</span>
+                <span class="rows">{{ t.columnCount }}</span>
+                <span class="st" title="查看表结构" @click.stop="openSchema(t.table)">结构</span>
               </div>
               <div v-if="!filteredTables.length" class="hint">没有匹配「{{ tableFilter }}」的表</div>
             </template>
-          </template>
+          </div>
         </template>
+
+        <div v-if="treeTip" class="tree-toast">{{ treeTip }}</div>
         <div v-if="dsList.length" class="hint">
-          表清单由服务端用只读账号从目标库实时读取（共 {{ tables.length }} 张）。<br />
+          表清单由服务端用只读账号从目标库实时读取。<br />
           L3 开发测试库的写操作走免审批工单，仍会建单留痕。
         </div>
       </div>
     </div>
 
     <!-- 主区 -->
-    <div class="wb-main">
+    <div ref="mainRef" class="wb-main">
       <div class="wb-topbar">
         <span style="color: var(--text-3); font-size: 12px">数据源</span>
         <select v-model="curDs" :disabled="!dsList.length">
@@ -653,7 +881,7 @@ async function loadDatasources() {
       </div>
 
       <!-- 编辑器 -->
-      <div class="editor">
+      <div ref="editorPaneRef" class="editor" :style="editorPaneStyle">
         <div class="ed-tabs">
           <div
             v-for="t in tabs"
@@ -668,7 +896,7 @@ async function loadDatasources() {
           <div class="ed-tab" style="border-right: 0" @click="addTab">＋</div>
         </div>
 
-        <SqlEditor v-model="sqlText" @run="runSQL" />
+        <SqlEditor ref="editorRef" v-model="sqlText" @run="runSQL" />
 
         <div class="stmt-bar">
           <span>语句识别：</span>
@@ -691,6 +919,19 @@ async function loadDatasources() {
         </div>
       </div>
 
+      <!-- 拖动分隔条：上下拉分配编辑区 / 结果区高度，双击恢复默认 -->
+      <div
+        class="wb-splitter"
+        :class="{ dragging: splitDragging }"
+        role="separator"
+        aria-orientation="horizontal"
+        title="上下拖动调整编辑区 / 结果区高度 · 双击恢复默认"
+        @pointerdown="onSplitterDown"
+        @dblclick="resetSplit"
+      >
+        <span class="grip"></span>
+      </div>
+
       <!-- 结果区 -->
       <div class="wb-result">
         <div class="res-tabs">
@@ -706,25 +947,52 @@ async function loadDatasources() {
         <div class="res-body">
           <!-- 结果 -->
           <template v-if="resTab === 'result'">
-            <table v-if="rows.length" class="table">
+            <!-- 有列头就渲染表格：0 行时保留列头，一眼能看出「查了，只是没数据」 -->
+            <table v-if="cols.length" class="grid">
               <thead>
                 <tr>
+                  <th class="rowno">#</th>
                   <th v-for="c in cols" :key="c">{{ c }}</th>
+                  <!-- 填充列：只用来吸收富余宽度，让网格线铺满面板 -->
+                  <th class="filler"></th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="(r, i) in rows" :key="i">
-                  <td v-for="(v, j) in r" :key="j" :class="typeof v === 'number' ? 'num' : ''">{{ v }}</td>
+                  <td class="rowno">{{ i + 1 }}</td>
+                  <td
+                    v-for="(v, j) in r"
+                    :key="j"
+                    :class="{
+                      num: typeof v === 'number',
+                      'is-null': isNullCell(v),
+                    }"
+                    :title="isNullCell(v) ? 'NULL' : String(v)"
+                  >
+                    <!-- 内层块才是截断主体：td 的 max-width 在 auto 表格布局下不生效 -->
+                    <span class="cell">{{ cellText(v) }}</span>
+                  </td>
+                  <td class="filler"></td>
                 </tr>
               </tbody>
             </table>
-            <div v-else class="loading-cell">尚未执行查询 · 输入只读语句后按 Ctrl+Enter</div>
+            <div v-if="runState === 'ok' && !rows.length" class="loading-cell">
+              查询成功 · 0 行 —— 语句已执行，没有符合条件的数据
+            </div>
+            <div v-else-if="runState === 'fail'" class="loading-cell" style="color: var(--red)">
+              执行失败 · 详情见「消息」页签
+            </div>
+            <div v-else-if="runState === 'idle'" class="loading-cell">
+              尚未执行查询 · 输入只读语句后按 Ctrl+Enter
+            </div>
           </template>
 
           <!-- 消息 -->
           <template v-else-if="resTab === 'msg'">
             <div class="msg-log">
-              <div v-if="!msgs.length" style="color: var(--text-3)">暂无消息</div>
+              <div v-if="!msgs.length" style="color: var(--text-3)">
+                暂无消息 · 截断预警、成本熔断、执行失败等提示会出现在这里
+              </div>
               <div v-for="(m, i) in msgs" :key="i">{{ m }}</div>
             </div>
           </template>

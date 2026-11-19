@@ -66,6 +66,10 @@ svg.ic{width:16px;height:16px;flex:none;vertical-align:-3px}
 .table .num{font-family:var(--mono);font-size:12px}
 .table td.nowrap{white-space:nowrap}
 .table td.wrap{white-space:normal;word-break:break-word}
+
+/* 授权矩阵：开关列需要更宽松的行高与居中对齐，否则两列开关挤在一起分不清 */
+.grant-table td{padding:9px 12px}
+.grant-table .ds-code{font-size:11.5px;color:var(--text-3);font-family:var(--mono);margin-top:1px}
 .tabs{display:flex;gap:2px;border-bottom:1px solid var(--border);padding:0 8px}
 .tab{padding:8px 14px;color:var(--text-2);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;font-size:13px;white-space:nowrap}
 .tab:hover{color:var(--primary)}
@@ -98,10 +102,36 @@ svg.ic{width:16px;height:16px;flex:none;vertical-align:-3px}
 .loading-cell{padding:40px;text-align:center;color:var(--text-3)}
 .spinner{display:inline-block;width:18px;height:18px;border:2px solid var(--border-2);border-top-color:var(--primary);border-radius:50%;animation:spin .7s linear infinite;vertical-align:-4px;margin-right:8px}
 @keyframes spin{to{transform:rotate(360deg)}}
-.switch{position:relative;width:34px;height:18px;background:#cfd4db;border-radius:10px;cursor:pointer;transition:.15s;flex:none}
-.switch::after{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:.15s}
-.switch.on{background:var(--green)}
-.switch.on::after{left:18px}
+/* ---------- 开关 ----------
+   原实现关闭态 #cfd4db 在白色卡片上对比度约 1.35:1，几乎看不见；
+   这里加大尺寸、加边框与投影、补 hover / focus / disabled 三态。
+   表格里使用时请配 .switch-wrap 加「已开 / 未开」文字，光靠颜色不足以分辨。 */
+.switch{
+  position:relative;width:40px;height:22px;flex:none;
+  background:#b9c0ca;border:1px solid #97a0ac;border-radius:11px;
+  cursor:pointer;transition:background .18s,border-color .18s;
+  display:inline-block;vertical-align:middle;
+}
+.switch::after{
+  content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;
+  border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);
+  transition:left .18s;
+}
+.switch:hover{background:#a4acb8;border-color:#7d8794}
+.switch.on{background:var(--green);border-color:#0d7745}
+.switch.on:hover{background:#128a53}
+.switch.on::after{left:20px}
+.switch.disabled,.switch[aria-disabled="true"]{opacity:.45;cursor:not-allowed}
+.switch:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+
+/* 开关 + 文字（表格内使用，避免只靠颜色分辨状态） */
+.switch-wrap{display:inline-flex;align-items:center;gap:7px;cursor:pointer;user-select:none;
+  padding:3px 8px 3px 4px;border-radius:14px;transition:background .15s}
+.switch-wrap:hover{background:var(--gray-bg)}
+.switch-wrap .sw-txt{font-size:12px;color:var(--text-2);min-width:30px}
+.switch-wrap.on .sw-txt{color:var(--green);font-weight:600}
+.switch-wrap.disabled{cursor:not-allowed;opacity:.6}
+.switch-wrap.disabled:hover{background:transparent}
 
 /* ---------- 信息列表 / 风险条 / 预检 / 时间线 / 统计卡 ---------- */
 .info-list{font-size:12.5px}
