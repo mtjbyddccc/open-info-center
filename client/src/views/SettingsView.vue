@@ -71,7 +71,7 @@ async function logout() {
               <div class="row"><span class="k">设备</span><span class="v">Windows 11 · InfoCenter Client v0.1.0</span></div>
               <div class="row">
                 <span class="k">凭证状态</span>
-                <span class="v"><span class="badge b-green">令牌仅存内存 · 关闭客户端即销毁</span></span>
+                <span class="v"><span class="badge b-green">令牌仅存本次会话 · 关闭客户端即销毁</span></span>
               </div>
               <div class="row">
                 <span class="k">写账号</span>
@@ -113,7 +113,7 @@ async function logout() {
 
           <div class="card">
             <div class="card-body">
-              <button class="btn btn-danger" @click="logout">退出登录（销毁内存凭证）</button>
+              <button class="btn btn-danger" @click="logout">退出登录（销毁本地凭证）</button>
             </div>
           </div>
         </div>

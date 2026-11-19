@@ -218,6 +218,10 @@ export const adminApi = {
     /** ACTIVE / DISABLED / LEFT */
     status?: string
     roleId?: number
+    /** true = 仅有角色的；false = 仅无角色的（不传 = 不过滤） */
+    hasRole?: boolean
+    /** true = 仅有有效数据源授权的；false = 仅未授权（不传 = 不过滤） */
+    hasGrant?: boolean
     page?: number
     size?: number
   } = {}): Promise<PageResult<AdminUserItem>> {

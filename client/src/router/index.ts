@@ -56,8 +56,16 @@ setSessionExpiredHandler(() => {
   void router.push({ name: 'login' })
 })
 
-router.beforeEach((to) => {
+/**
+ * 全局前置守卫。
+ *
+ * <p><b>必须先 await 会话恢复</b>：浏览器刷新后 Pinia 是全新实例，不等
+ * `bootstrap()` 完成就判定 `isLoggedIn`，会把刚刷新的人当成未登录踢回登录页
+ * —— 这正是「F5 就掉登录」的原因。`bootstrap()` 只真正跑一次，后续导航是空等。
+ */
+router.beforeEach(async (to) => {
   const auth = useAuthStore()
+  await auth.bootstrap()
 
   // 未登录只能访问公开页
   if (!to.meta.public && !auth.isLoggedIn) {

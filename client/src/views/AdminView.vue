@@ -53,15 +53,47 @@ const userPage = ref(1)
 const userSize = ref(20)
 const userKeyword = ref('')
 const userStatus = ref('')
+/** 部门关键词（服务端 LIKE 匹配，不必先拉部门清单） */
+const userDept = ref('')
+/**
+ * 角色筛选：'' 全部 / 'HAS' 有角色 / 'NONE' 无角色 / 具体角色 code
+ *
+ * <p>「有角色 / 无角色」走服务端的 hasRole 布尔参数；具体角色转成 roleId
+ * （服务端按 roleId 走 EXISTS 子查询）。分成两种值是因为两者语义不同：
+ * 前者问「有没有角色」，后者问「是不是这个角色」。
+ */
+const userRole = ref('')
+/** 授权筛选：'' 全部 / 'HAS' 已授权 / 'NONE' 未授权 */
+const userGrant = ref('')
 const usersLoading = ref(false)
 const userPageCount = computed(() => Math.max(1, Math.ceil(userTotal.value / userSize.value)))
+
+/** 是否启用了任何筛选（用于「重置」按钮的可用态与提示） */
+const hasUserFilter = computed(
+  () =>
+    !!userKeyword.value.trim() ||
+    !!userStatus.value ||
+    !!userDept.value.trim() ||
+    !!userRole.value ||
+    !!userGrant.value,
+)
+
+/** 角色 code → roleId（具体角色筛选需要） */
+function roleIdOf(code: string): number | undefined {
+  return roles.value.find((r) => r.roleCode === code)?.roleId
+}
 
 async function loadUsers() {
   usersLoading.value = true
   try {
+    const roleSel = userRole.value
     const r = await adminApi.listUsers({
       keyword: userKeyword.value.trim() || undefined,
+      deptName: userDept.value.trim() || undefined,
       status: userStatus.value || undefined,
+      roleId: roleSel && roleSel !== 'HAS' && roleSel !== 'NONE' ? roleIdOf(roleSel) : undefined,
+      hasRole: roleSel === 'HAS' ? true : roleSel === 'NONE' ? false : undefined,
+      hasGrant: userGrant.value === 'HAS' ? true : userGrant.value === 'NONE' ? false : undefined,
       page: userPage.value,
       size: userSize.value,
     })
@@ -77,6 +109,16 @@ async function loadUsers() {
 function searchUsers() {
   userPage.value = 1
   void loadUsers()
+}
+
+/** 清空所有筛选条件并重新查询 */
+function resetUserFilters() {
+  userKeyword.value = ''
+  userStatus.value = ''
+  userDept.value = ''
+  userRole.value = ''
+  userGrant.value = ''
+  searchUsers()
 }
 
 function userGoPage(delta: number) {
@@ -137,6 +179,26 @@ const STATUS_LABEL: Record<string, { t: string; c: string }> = {
   LEFT: { t: '离职', c: 'gray' },
 }
 const statusOf = (s: string) => STATUS_LABEL[s] || { t: s, c: 'gray' }
+
+/**
+ * 生效中的筛选条件文案（逐条列出，供表格上方蓝色条展示）。
+ *
+ * <p>用数组 + `join(' · ')` 而不是模板里一堆 `v-if="…" · …`：
+ * 后者在「只选了授权」这种组合下会剩下一个孤立的分隔符（`过滤 · · 已授权数据源`）。
+ */
+const userFilterSummary = computed(() => {
+  const parts: string[] = []
+  if (userKeyword.value.trim()) parts.push(`关键词「${userKeyword.value.trim()}」`)
+  if (userDept.value.trim()) parts.push(`部门含「${userDept.value.trim()}」`)
+  if (userRole.value === 'HAS') parts.push('有角色')
+  else if (userRole.value === 'NONE') parts.push('无角色')
+  else if (userRole.value) {
+    parts.push(roles.value.find((r) => r.roleCode === userRole.value)?.roleName || userRole.value)
+  }
+  if (userGrant.value) parts.push(userGrant.value === 'HAS' ? '已授权数据源' : '未授权')
+  if (userStatus.value) parts.push(`状态 ${statusOf(userStatus.value).t}`)
+  return parts
+})
 
 /* ================= 角色权限（只读） ================= */
 const roles = ref<RoleItem[]>([])
@@ -949,8 +1011,35 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
       <div class="admin-body">
         <!-- ============ 1. 用户与角色 ============ -->
         <div v-if="tab === 'users'" class="list-scroll">
-          <div class="filters">
-            <input v-model="userKeyword" class="input" placeholder="姓名 / 登录名 / 工号" @keyup.enter="searchUsers" />
+          <div class="filters user-filters">
+            <input
+              v-model="userKeyword"
+              class="input"
+              placeholder="姓名 / 登录名 / 工号"
+              @keyup.enter="searchUsers"
+            />
+            <input
+              v-model="userDept"
+              class="input"
+              style="width: 130px"
+              placeholder="部门"
+              @keyup.enter="searchUsers"
+            />
+            <select v-model="userRole" @change="searchUsers">
+              <option value="">全部角色</option>
+              <option value="HAS">有角色</option>
+              <option value="NONE">无角色</option>
+              <optgroup label="按具体角色">
+                <option v-for="r in roles" :key="r.roleCode" :value="r.roleCode">
+                  {{ r.roleName }}
+                </option>
+              </optgroup>
+            </select>
+            <select v-model="userGrant" @change="searchUsers">
+              <option value="">全部授权</option>
+              <option value="HAS">已授权数据源</option>
+              <option value="NONE">未授权</option>
+            </select>
             <select v-model="userStatus" @change="searchUsers">
               <option value="">全部状态</option>
               <option value="ACTIVE">启用</option>
@@ -958,7 +1047,16 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               <option value="LEFT">离职</option>
             </select>
             <button class="btn btn-sm btn-primary" :disabled="usersLoading" @click="searchUsers">查询</button>
+            <button class="btn btn-sm" :disabled="!hasUserFilter || usersLoading" @click="resetUserFilters">
+              重置
+            </button>
             <span v-if="usersLoading" style="font-size: 12px; color: var(--text-2)">加载中…</span>
+          </div>
+          <div v-if="hasUserFilter" class="filter-summary">
+            已按 <b>{{ userTotal }}</b> 条结果过滤 ·
+            <span v-for="(p, i) in userFilterSummary" :key="p">
+              {{ i > 0 ? ' · ' : '' }}{{ p }}
+            </span>
           </div>
           <table class="table">
             <thead>
@@ -1000,12 +1098,16 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
                 </td>
               </tr>
               <tr v-if="!userRows.length && !usersLoading">
-                <td colspan="8" class="loading-cell">没有符合条件的用户</td>
+                <td colspan="8" class="loading-cell">
+                  {{ hasUserFilter ? '没有符合筛选条件的用户' : '没有用户' }}
+                </td>
               </tr>
             </tbody>
           </table>
           <div class="pager" style="border-top: 1px solid var(--border)">
-            <span>共 {{ userTotal }} 人 · 账号由 OA 源系统主导，平台只做角色与状态调整，不新增/删除</span>
+            <span>
+              共 {{ userTotal }} 人 · 有角色的排在前面 · 账号由 OA 源系统主导，平台只做角色与状态调整，不新增/删除
+            </span>
             <div class="spacer"></div>
             <button class="btn btn-sm" :disabled="userPage <= 1 || usersLoading" @click="userGoPage(-1)">上一页</button>
             <span style="margin: 0 8px">{{ userPage }} / {{ userPageCount }}</span>

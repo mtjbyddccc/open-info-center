@@ -2,7 +2,8 @@
  * useAuthStore · 登录态、角色与权限点（对接服务端认证域）
  *
  * 会话语义（对齐 selftest/01-登录与会话.md 与 AuthService）：
- *  - 无状态 JWT：令牌只存内存（`api/session.ts`），刷新页面/关闭 App 即失效
+ *  - 无状态 JWT：令牌存内存 + `sessionStorage`（`api/session.ts`）——
+ *    刷新页面不丢，**关闭窗口即销毁**（与「App 关闭即销毁凭证」的安全假说一致）
  *  - 静默续期：在访问令牌到期前自动 refresh，用户无感；续期会重新拉角色，回收即时生效
  *  - 禁用即时生效：服务端返回 40103 时由 `api/http.ts` 统一清会话并回登录页
  *
@@ -14,7 +15,7 @@ import { computed, ref } from 'vue'
 import type { CurrentUser, TokenResponse, UserProfile } from '@/types'
 import authApi from '@/api/auth'
 import { ApiError, notifySessionExpired, setRefreshHandler } from '@/api/http'
-import { tokens, type SessionMode } from '@/api/session'
+import { restoreSession, tokens, type SessionMode } from '@/api/session'
 
 const ROLE_LABEL: Record<string, string> = {
   USER: '普通用户',
@@ -135,7 +136,7 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  /** 清空登录态（令牌只存内存，这里即"销毁凭证"） */
+  /** 清空登录态（同时删除 sessionStorage 里的副本，即"销毁凭证"） */
   function reset(): void {
     clearRefreshTimer()
     tokens.clear()
@@ -144,6 +145,69 @@ export const useAuthStore = defineStore('auth', () => {
     expiresAt.value = 0
     sessionMode.value = ''
     error.value = ''
+  }
+
+  /* ---------------- 刷新页面后的会话恢复 ---------------- */
+
+  /** 已尝试过恢复（无论成功与否，一次启动只跑一次） */
+  let bootstrapped = false
+  let bootstrapTask: Promise<void> | null = null
+
+  /**
+   * 启动时恢复会话（由路由守卫在首次导航前 await）。
+   *
+   * <p>刷新后 Pinia 是全新的，内存里的令牌与档案全没了。令牌能从
+   * `sessionStorage` 取回（见 `api/session.ts`），但**用户档案必须重新问服务端**：
+   * 角色与权限点可能在两次页面加载之间被管理员改掉，缓存档案会让旧菜单继续显示。
+   *
+   * <p><b>全程静默</b>：不弹 toast、不主动跳路由。刷新时本来就未登录（比如第一次打开客户端）
+   * 是最正常的情况，不该提示「登录已失效」；恢复失败就让路由守卫按未登录处理。
+   */
+  function bootstrap(): Promise<void> {
+    if (bootstrapped) return Promise.resolve()
+    if (!bootstrapTask) {
+      bootstrapTask = doBootstrap().finally(() => {
+        bootstrapped = true
+        bootstrapTask = null
+      })
+    }
+    return bootstrapTask
+  }
+
+  async function doBootstrap(): Promise<void> {
+    if (!restoreSession()) return
+
+    // 访问令牌过期：用刷新令牌换一对新的（这里不走 silentRefresh，
+    // 它在失败时会触发全局的「会话失效」回调，与启动期的静默语义冲突）
+    if (tokens.isExpired()) {
+      const rt = tokens.refreshToken
+      const mode = tokens.mode || 'password'
+      if (!rt) {
+        tokens.clear()
+        return
+      }
+      try {
+        applyToken(await authApi.refresh(rt), mode)
+      } catch {
+        tokens.clear()
+      }
+      return
+    }
+
+    // 访问令牌仍有效：只需把档案（姓名 / 角色 / 权限点）重新拉一遍
+    try {
+      const p = await authApi.me()
+      profile.value = p
+      currentUser.value = toCurrentUser(p)
+      expiresAt.value = tokens.expiresAt
+      sessionMode.value = tokens.mode
+      const remainSec = Math.max(30, Math.floor((tokens.expiresAt - Date.now()) / 1000))
+      scheduleRefresh(remainSec)
+    } catch {
+      // 401（账号被禁用 / 令牌被吊销）或网络不通：都按无会话处理，
+      // 避免停在一个「令牌在但档案为空」的半死状态
+      reset()
+    }
   }
 
   /* ---------------- 登录 / 登出 ---------------- */
@@ -226,6 +290,7 @@ export const useAuthStore = defineStore('auth', () => {
     login,
     logout,
     reset,
+    bootstrap,
     refreshProfile,
     checkServer,
   }

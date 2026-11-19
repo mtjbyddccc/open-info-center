@@ -134,16 +134,19 @@ public class AdminController {
             @RequestParam(required = false) String deptName,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) Long roleId,
+            @RequestParam(required = false) Boolean hasRole,
+            @RequestParam(required = false) Boolean hasGrant,
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer size) {
         int p = page == null || page < 1 ? 1 : page;
         int s = size == null || size < 1 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
 
-        long total = sysUserMapper.countPage(keyword, deptName, status, roleId);
+        long total = sysUserMapper.countPage(keyword, deptName, status, roleId, hasRole, hasGrant);
         if (total == 0) {
             return ApiResponse.ok(PageResult.empty(p, s));
         }
-        List<SysUser> rows = sysUserMapper.selectPage(keyword, deptName, status, roleId, (p - 1) * s, s);
+        List<SysUser> rows = sysUserMapper.selectPage(
+                keyword, deptName, status, roleId, hasRole, hasGrant, (p - 1) * s, s);
         return ApiResponse.ok(PageResult.of(toUserItems(rows), total, p, s));
     }
 
@@ -596,12 +599,32 @@ public class AdminController {
         List<AdminUserItem> items = new ArrayList<>(users.size());
         for (SysUser u : users) {
             List<SysRole> roles = sysUserRoleMapper.selectRolesByUserId(u.getId());
+            // 角色按权限高低排（管理员 > 审核人 > 普通用户），而不是按授权先后。
+            //
+            // 数据层是 `ORDER BY ur.id`，即「先授了哪个角色就先显示哪个」——
+            // 一个先给了 USER、后升级成 ADMIN 的人，界面上会显示成「USER、ADMIN」，
+            // 看起来像权限很低。展示顺序必须反映实际权限级别。
             List<String> codes = roles == null ? List.of()
-                    : roles.stream().map(SysRole::getRoleCode).toList();
+                    : roles.stream().map(SysRole::getRoleCode)
+                            .sorted(Comparator.comparingInt(AdminController::roleRank))
+                            .toList();
             String roleTxt = codes.isEmpty() ? "未分配角色"
                     : codes.stream().map(c -> ROLE_NAME.getOrDefault(c, c))
                             .collect(Collectors.joining("、"));
-            int grantCount = grantMapper.selectByUserId(u.getId()).size();
+            // 授权数只算「有效」的行（can_query 或 can_submit 为真）。
+            //
+            // 收回授权时是把两项都置 0 但保留行（供审计追溯），所以直接 size()
+            // 会把已收回的人算成"有 N 个库"—— 这与「未授权」筛选项自相矛盾：
+            // admin 明明列在「未授权」结果里，旁边却写着"授权 1"。
+            int grantCount = 0;
+            List<SysUserDsGrant> grants = grantMapper.selectByUserId(u.getId());
+            if (grants != null) {
+                for (SysUserDsGrant g : grants) {
+                    if (Boolean.TRUE.equals(g.getCanQuery()) || Boolean.TRUE.equals(g.getCanSubmit())) {
+                        grantCount++;
+                    }
+                }
+            }
 
             items.add(new AdminUserItem(
                     u.getId(), u.getUsername(), u.getWecomUserid(), u.getName(), u.getDeptName(),
@@ -612,10 +635,35 @@ public class AdminController {
                     null,
                     grantCount));
         }
-        // 稳定排序：ADMIN 在前，便于管理台首屏看到关键账号
-        items.sort(Comparator.comparingInt((AdminUserItem i) -> i.roleCodes().contains(RolePerms.ROLE_ADMIN) ? 0 : 1)
+        // 排序必须与 SQL 的 ORDER BY 保持一致（有角色的在前、再按 id）。
+        //
+        // 这里原来只把 ADMIN 提到前面、其余按 userId 重排 —— 那会把 SQL 已经分好的
+        // 「有角色 / 无角色」顺序整个打乱：第 1 页查回来的是有角色的人，
+        // 重排后却按 id 穿插进无角色用户，看起来像 SQL 排序没生效。
+        // 保持幂等（对已排序结果再排一次不变），也顺手覆盖其它调用方。
+        items.sort(Comparator
+                .comparingInt((AdminUserItem i) -> i.roleCodes().isEmpty() ? 1 : 0)
                 .thenComparing(AdminUserItem::userId));
         return items;
+    }
+
+    /**
+     * 角色排序权重：管理员 &gt; 审核人 &gt; 普通用户 &gt; 未知角色。
+     *
+     * <p>用于列表里一人多角色时的展示顺序。数字越小越靠前；
+     * 未登记的角色统一排最后（保持稳定，不做字母序，否则自定义角色会插到中间）。
+     */
+    private static int roleRank(String roleCode) {
+        if (RolePerms.ROLE_ADMIN.equals(roleCode)) {
+            return 0;
+        }
+        if (RolePerms.ROLE_AUDITOR.equals(roleCode)) {
+            return 1;
+        }
+        if (RolePerms.ROLE_USER.equals(roleCode)) {
+            return 2;
+        }
+        return 9;
     }
 
     /**

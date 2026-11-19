@@ -99,6 +99,15 @@ svg.ic{width:16px;height:16px;flex:none;vertical-align:-3px}
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gi-perms{flex:none;display:flex;align-items:center;gap:2px}
 
+/* 用户与角色 · 多条件筛选栏
+   条件多于 3 个后一行容易被挤换行，这里允许换行并让输入框可伸缩。 */
+.user-filters{flex-wrap:wrap;row-gap:8px}
+.user-filters .input{flex:1 1 140px;min-width:110px;max-width:220px}
+.user-filters select{flex:none}
+.filter-summary{padding:6px 13px;font-size:12px;color:var(--text-2);background:var(--primary-bg);
+  border-bottom:1px solid var(--border)}
+.filter-summary b{color:var(--primary);font-family:var(--mono)}
+
 /* 数据源登记弹窗 · 账号凭证分组
    两组账号（只读 / 执行）靠这里的标签和说明区分职责，
    组内字段才敢统一叫「账号 / 密码」，否则四个同名框谁也分不清。 */

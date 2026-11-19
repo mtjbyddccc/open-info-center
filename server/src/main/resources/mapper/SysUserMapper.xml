@@ -75,6 +75,36 @@
                 AND EXISTS (SELECT 1 FROM `sys_user_role` ur
                             WHERE ur.`user_id` = `sys_user`.`id` AND ur.`role_id` = #{roleId})
             </if>
+            <!-- 只看有 / 无角色：管理台最常用的两类筛选（绝大多数人零角色） -->
+            <if test="hasRole != null">
+                <choose>
+                    <when test="hasRole">
+                        AND EXISTS (SELECT 1 FROM `sys_user_role` urr WHERE urr.`user_id` = `sys_user`.`id`)
+                    </when>
+                    <otherwise>
+                        AND NOT EXISTS (SELECT 1 FROM `sys_user_role` urr WHERE urr.`user_id` = `sys_user`.`id`)
+                    </otherwise>
+                </choose>
+            </if>
+            <!--
+                只看已授权 / 未授权数据源。
+                收回授权时服务端把 can_query / can_submit 都置 0 但保留行（供审计追溯），
+                所以这里必须按「有效授权」判定，只看行存在会把已收回的人算成"已授权"。
+            -->
+            <if test="hasGrant != null">
+                <choose>
+                    <when test="hasGrant">
+                        AND EXISTS (SELECT 1 FROM `sys_user_ds_grant` ug
+                                    WHERE ug.`user_id` = `sys_user`.`id`
+                                      AND (ug.`can_query` = 1 OR ug.`can_submit` = 1))
+                    </when>
+                    <otherwise>
+                        AND NOT EXISTS (SELECT 1 FROM `sys_user_ds_grant` ug
+                                        WHERE ug.`user_id` = `sys_user`.`id`
+                                          AND (ug.`can_query` = 1 OR ug.`can_submit` = 1))
+                    </otherwise>
+                </choose>
+            </if>
         </where>
     </sql>
 

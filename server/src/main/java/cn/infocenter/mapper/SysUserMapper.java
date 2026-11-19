@@ -27,6 +27,8 @@ public interface SysUserMapper {
      * @param deptName 部门名模糊
      * @param status   枚举名（ACTIVE/DISABLED/LEFT）
      * @param roleId   持有该角色（通过 EXISTS 子查询）
+     * @param hasRole  true = 仅看有角色的；false = 仅看无角色的；null = 不过滤
+     * @param hasGrant true = 仅看已授过数据源的；false = 仅看未授权；null = 不过滤
      * @param offset   偏移量
      * @param size     每页条数
      */
@@ -34,6 +36,8 @@ public interface SysUserMapper {
                              @Param("deptName") String deptName,
                              @Param("status") String status,
                              @Param("roleId") Long roleId,
+                             @Param("hasRole") Boolean hasRole,
+                             @Param("hasGrant") Boolean hasGrant,
                              @Param("offset") int offset,
                              @Param("size") int size);
 
@@ -41,7 +45,9 @@ public interface SysUserMapper {
     long countPage(@Param("keyword") String keyword,
                    @Param("deptName") String deptName,
                    @Param("status") String status,
-                   @Param("roleId") Long roleId);
+                   @Param("roleId") Long roleId,
+                   @Param("hasRole") Boolean hasRole,
+                   @Param("hasGrant") Boolean hasGrant);
 
     /** 按 ID 批量查询（避免 N+1 取姓名） */
     List<SysUser> selectByIds(@Param("ids") List<Long> ids);
