@@ -87,6 +87,13 @@ infocenter:
   # 客户端最低版本（低于该版本拒绝登录）
   min-client-version: ${INFOCENTER_MIN_CLIENT_VERSION:1.0.0}
 
+  # 最新安装包下载地址：随 40304 一起下发，「强制升级」弹窗的下载按钮直接用它。
+  # 留空时客户端只能提示「请联系管理员获取安装包」—— 开启强制升级前必须配好。
+  # 例：http://192.168.9.10/infocenter/InfoCenter-Setup-1.1.0.exe
+  client-download-url: ${INFOCENTER_CLIENT_DOWNLOAD_URL:}
+  # 新版本说明（可选，一句话，展示在升级弹窗里）
+  client-release-note: ${INFOCENTER_CLIENT_RELEASE_NOTE:}
+
   auth:
     # 密码登录防暴力破解：同账号连续失败 N 次后锁定 M 分钟
     max-login-attempts: 5

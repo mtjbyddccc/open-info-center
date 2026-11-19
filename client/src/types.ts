@@ -231,6 +231,23 @@ export interface UserProfile {
   minClientVersion?: string
 }
 
+/**
+ * 版本强控（`40304`）下发的结构化策略。
+ *
+ * <p>服务端 {@code infocenter.versionPolicyData(...)} 产出，登录接口与 JWT 过滤器两处一致。
+ * 只为一句 msg 的话，用户被拦下来既不知道该升到哪版，也没法自助下载。
+ */
+export interface ClientVersionPolicy {
+  /** 客户端当前上报的版本 */
+  currentVersion?: string
+  /** 最低可用版本 */
+  minVersion?: string
+  /** 最新安装包下载地址（可能未配置） */
+  downloadUrl?: string
+  /** 新版本说明 */
+  releaseNote?: string
+}
+
 /** 登录 / 续期响应 */
 export interface TokenResponse {
   accessToken: string

@@ -247,11 +247,55 @@ async function searchGrantUsers() {
   }
 }
 
-/** 某用户在某库上的整库（tableName='*'）授权状态 */
-function grantState(dsId: number): { canQuery: boolean; canSubmit: boolean } {
-  const hit = grantRows.value.find((g) => g.dsId === dsId && g.tableName === '*')
-  return { canQuery: !!hit?.canQuery, canSubmit: !!hit?.canSubmit }
+/**
+ * 有效的授权行（有任一权限）。
+ *
+ * <p>服务端「收回」是把两项都置 false 但不物理删行（供审计追溯），
+ * 这类行在界面上必须视为**未授权**，否则收回后数据源仍挂在列表里，看起来没生效。
+ */
+const activeGrantRows = computed(() => grantRows.value.filter((g) => g.canQuery || g.canSubmit))
+
+/** 单个数据源的授权视图 */
+interface DsGrantGroup {
+  ds: DatasourceItem
+  /** 整库（`*`）授权行；为 null 说明权限只来自表级授权 */
+  star: GrantItem | null
+  /** 表级授权行（`tableName !== '*'`） */
+  tables: GrantItem[]
 }
+
+/**
+ * 只看**当前用户有权限的**数据源。
+ *
+ * <p>原来是把平台纳管的全部数据源铺成一张开关矩阵，几十个库时管理员
+ * 要在一堆「未开」里找他真正关心的那几行。改成「只列已授权 + 单独添加」后，
+ * 这个页面就是「这个人现在能碰什么」的直接答案。
+ */
+const grantedGroups = computed<DsGrantGroup[]>(() => {
+  const byDs = new Map<number, GrantItem[]>()
+  for (const g of activeGrantRows.value) {
+    const arr = byDs.get(g.dsId)
+    if (arr) arr.push(g)
+    else byDs.set(g.dsId, [g])
+  }
+  const out: DsGrantGroup[] = []
+  for (const d of dsList.value) {
+    const rows = byDs.get(d.dsId)
+    if (!rows || !rows.length) continue
+    out.push({
+      ds: d,
+      star: rows.find((r) => r.tableName === '*') ?? null,
+      tables: rows.filter((r) => r.tableName !== '*'),
+    })
+  }
+  return out
+})
+
+/** 尚未授权的数据源 —— 「添加授权」弹窗的候选 */
+const ungrantedDs = computed(() => {
+  const have = new Set(activeGrantRows.value.map((g) => g.dsId))
+  return dsList.value.filter((d) => !have.has(d.dsId))
+})
 
 async function loadUserGrants() {
   if (!grantUserId.value) {
@@ -276,25 +320,133 @@ async function loadUserGrants() {
  *  - 开「可提单」→ 自动开「可查询」
  *  - 关「可查询」→ 自动关「可提单」
  */
-async function toggleGrant(ds: DatasourceItem, kind: 'q' | 't') {
+async function toggleGrant(g: DsGrantGroup, kind: 'q' | 't') {
   if (!grantUserId.value) return toast('请先选择用户', 'warn')
   if (!opReason.value.trim()) return toast('请填写变更原因（审计留痕）', 'warn')
-  const cur = grantState(ds.dsId)
+  const cur = { canQuery: !!g.star?.canQuery, canSubmit: !!g.star?.canSubmit }
   const next =
     kind === 'q'
       ? { canQuery: !cur.canQuery, canSubmit: cur.canSubmit }
       : { canQuery: cur.canQuery, canSubmit: !cur.canSubmit }
   try {
     await adminApi.updateGrants(
-      [{ userId: grantUserId.value, dsId: ds.dsId, tableName: '*', ...next }],
+      [{ userId: grantUserId.value, dsId: g.ds.dsId, tableName: '*', ...next }],
       opReason.value.trim(),
     )
     await loadUserGrants()
-    const after = grantState(ds.dsId)
-    if (kind === 'q' && !after.canQuery && !after.canSubmit) toast('已关闭可查询，联动关闭可提单')
-    else if (kind === 't' && after.canSubmit && after.canQuery && !cur.canQuery) toast('已开启可提单，联动开启可查询')
+    const after = activeGrantRows.value.find((r) => r.dsId === g.ds.dsId && r.tableName === '*')
+    if (kind === 'q' && !after?.canQuery && !after?.canSubmit && !g.tables.length) {
+      toast('已关闭全部权限，该数据源已从列表移除')
+    } else if (kind === 't' && after?.canSubmit && after?.canQuery && !cur.canQuery) {
+      toast('已开启可提单，联动开启可查询')
+    }
   } catch (e) {
     toast(e instanceof Error ? e.message : '授权更新失败', 'warn')
+  }
+}
+
+/* ---------------- 添加授权 ---------------- */
+const grantAddShow = ref(false)
+/** dsId → 拟授予的权限（只放「已勾选」的库） */
+const grantAddPicked = ref<Record<number, { canQuery: boolean; canSubmit: boolean }>>({})
+const grantAddSubmitting = ref(false)
+
+const grantAddCount = computed(() => Object.keys(grantAddPicked.value).length)
+
+function openGrantAdd() {
+  if (!grantUserId.value) return toast('请先选择用户', 'warn')
+  if (!ungrantedDs.value.length) return toast('该用户已拥有平台全部数据源的权限', 'warn')
+  grantAddPicked.value = {}
+  grantAddShow.value = true
+}
+
+/** 勾选 / 取消。默认给「可查询」，需要提单再点开 —— 提单必须显式打开，避免顺手放大权限 */
+function toggleAddPick(dsId: number) {
+  if (grantAddPicked.value[dsId]) {
+    delete grantAddPicked.value[dsId]
+  } else {
+    grantAddPicked.value[dsId] = { canQuery: true, canSubmit: false }
+  }
+}
+
+function setAddPick(dsId: number, kind: 'q' | 't') {
+  const cur = grantAddPicked.value[dsId]
+  if (!cur) return
+  if (kind === 'q') {
+    // 关查询联动关提单，与服务端口径一致（真正裁决仍在服务端）
+    const canQuery = !cur.canQuery
+    grantAddPicked.value[dsId] = { canQuery, canSubmit: canQuery ? cur.canSubmit : false }
+  } else {
+    const canSubmit = !cur.canSubmit
+    grantAddPicked.value[dsId] = { canQuery: canSubmit ? true : cur.canQuery, canSubmit }
+  }
+}
+
+async function submitGrantAdd() {
+  if (!grantUserId.value) return
+  if (!grantAddCount.value) return toast('请至少勾选一个数据源', 'warn')
+  if (!opReason.value.trim()) return toast('请填写变更原因（审计留痕）', 'warn')
+  grantAddSubmitting.value = true
+  try {
+    const items = Object.entries(grantAddPicked.value).map(([dsId, v]) => ({
+      userId: grantUserId.value as number,
+      dsId: Number(dsId),
+      tableName: '*',
+      canQuery: v.canQuery,
+      canSubmit: v.canSubmit,
+    }))
+    await adminApi.updateGrants(items, opReason.value.trim())
+    toast(`已添加 ${items.length} 个数据源授权`)
+    grantAddShow.value = false
+    await loadUserGrants()
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '授权失败', 'warn')
+  } finally {
+    grantAddSubmitting.value = false
+  }
+}
+
+/* ---------------- 收回授权 ---------------- */
+const revokeShow = ref(false)
+const revokeTarget = ref<DsGrantGroup | null>(null)
+const revokeSubmitting = ref(false)
+
+function openRevoke(g: DsGrantGroup) {
+  revokeTarget.value = g
+  revokeShow.value = true
+}
+
+/**
+ * 收回该数据源的全部权限（整库 + 表级）。
+ *
+ * <p><b>必须连表级一起收回</b>：只把整库行置 0 的话，表级行仍在生效，
+ * 用户照样能查那几张表 —— 界面显示「已收回」但实际还有权限，是最坏的那种错。
+ */
+async function submitRevoke() {
+  const g = revokeTarget.value
+  if (!g || !grantUserId.value) return
+  if (!opReason.value.trim()) return toast('请填写变更原因（审计留痕）', 'warn')
+  revokeSubmitting.value = true
+  try {
+    const rows = [...(g.star ? [g.star] : []), ...g.tables]
+    await adminApi.updateGrants(
+      rows.map((r) => ({
+        userId: grantUserId.value as number,
+        dsId: r.dsId,
+        tableName: r.tableName,
+        canQuery: false,
+        canSubmit: false,
+      })),
+      opReason.value.trim(),
+    )
+    toast(`已收回「${g.ds.dsName}」的权限`)
+    revokeShow.value = false
+    revokeTarget.value = null
+    await loadUserGrants()
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '收回失败', 'warn')
+  } finally {
+    revokeSubmitting.value = false
   }
 }
 
@@ -465,6 +617,7 @@ function resetDsForm() {
 function openDsCreate() {
   resetDsForm()
   dsFormId.value = null
+  testResult.value = null
   dsFormShow.value = true
 }
 
@@ -486,6 +639,7 @@ function openDsEdit(d: DatasourceItem) {
     isStmtWhitelistEnabled: d.isStmtWhitelistEnabled,
     remark: d.remark || '',
   }
+  testResult.value = null
   dsFormShow.value = true
 }
 
@@ -504,7 +658,7 @@ async function saveDsForm() {
     credentials.push({ credType: 'RW_EXEC', username: f.rwUser.trim(), password: f.rwPass })
   }
   if (dsFormId.value == null && !credentials.length) {
-    return toast('新增数据源必须配置 RO_READONLY 只读账号', 'warn')
+    return toast('新增数据源必须配置只读账号（工作台查询靠它）', 'warn')
   }
 
   dsFormSaving.value = true
@@ -545,6 +699,100 @@ async function saveDsForm() {
   }
 }
 
+/* ---- 测试连接 ---- */
+/** 最近一次测试结论；null = 还没测 */
+const testResult = ref<import('@/api/admin').DsTestConnectionResult | null>(null)
+const testing = ref(false)
+
+/**
+ * 用表单当前值实测一次目标库。
+ *
+ * <p>取<b>只读账号</b>（RO_READONLY）—— 它是必填项，且正是工作台查询会用的账号，
+ * 测通就等于「登记完能查」。没填账号/密码时直接提示，不发请求。
+ *
+ * <p>表单任一连接参数改动后结论立即失效（见下面 watch），
+ * 否则会出现「测通过 → 改了端口 → 仍然显示绿色连接成功」的假象。
+ */
+async function doTestConnection() {
+  const f = dsForm.value
+  if (!f.host.trim()) return toast('请先填写主机', 'warn')
+  if (!f.dbName.trim()) return toast('请先填写库名', 'warn')
+  if (!f.roUser.trim()) return toast('请先填写只读账号的账号', 'warn')
+  if (!f.roPass) return toast('请先填写只读账号的密码', 'warn')
+
+  testing.value = true
+  testResult.value = null
+  try {
+    testResult.value = await adminApi.testConnection({
+      dbType: f.dbType,
+      host: f.host.trim(),
+      port: Number(f.port),
+      dbName: f.dbName.trim(),
+      username: f.roUser.trim(),
+      password: f.roPass,
+    })
+  } catch (e) {
+    // 走到这里说明是接口层失败（无权限 / 网络），不是「连不上目标库」
+    testResult.value = {
+      ok: false,
+      durationMs: 0,
+      errorType: 'REQUEST_FAILED',
+      message: e instanceof Error ? e.message : '测试请求失败',
+      hint: '请求未到达服务端，请检查登录状态与服务连通性',
+    }
+  } finally {
+    testing.value = false
+  }
+}
+
+/** 连接参数一变，上一次的测试结论就不再可信，必须清掉 */
+watch(
+  () => [
+    dsForm.value.dbType,
+    dsForm.value.host,
+    dsForm.value.port,
+    dsForm.value.dbName,
+    dsForm.value.roUser,
+    dsForm.value.roPass,
+  ],
+  () => {
+    if (testResult.value) testResult.value = null
+  },
+)
+
+/**
+ * 切换数据库类型时同步默认端口。
+ *
+ * <p><b>只在端口还是「另一种类型的默认值」时才改</b>：
+ * 一律强制改成默认端口会把用户手填的 13306 之类的自定义端口冲掉，
+ * 那比不改更烦人。
+ */
+watch(
+  () => dsForm.value.dbType,
+  (next, prev) => {
+    if (!prev || prev === next) return
+    const prevDefault = prev === 'MYSQL' ? 3306 : 1433
+    const nextDefault = next === 'MYSQL' ? 3306 : 1433
+    if (Number(dsForm.value.port) === prevDefault) dsForm.value.port = nextDefault
+  },
+)
+
+/** 凭证类型 → 中文名（界面上不暴露 RO_READONLY 这类枚举名） */
+const CRED_LABEL: Record<string, string> = {
+  RO_READONLY: '只读账号',
+  RW_EXEC: '变更账号',
+  RW_ADMIN: '管理账号',
+}
+const credLabel = (t: string) => CRED_LABEL[t] || t
+
+/** 凭证状态 → 中文名（ACTIVE 这类枚举名对管理员没有意义） */
+const CRED_STATUS_LABEL: Record<string, string> = {
+  ACTIVE: '正常',
+  ROTATING: '轮换中',
+  DISABLED: '已停用',
+}
+const credStatus = (s: string) => CRED_STATUS_LABEL[s] || s
+
 /* ---- 凭证轮换 ---- */
 const rotateShow = ref(false)
 const rotateDsId = ref<number | null>(null)
@@ -573,11 +821,11 @@ async function openRotate(d: DatasourceItem) {
 
 async function doRotate() {
   if (rotateDsId.value == null) return
-  if (!rotatePass.value) return toast('请输入新口令', 'warn')
+  if (!rotatePass.value) return toast('请输入新密码', 'warn')
   rotateSaving.value = true
   try {
     await adminApi.rotateCredential(rotateDsId.value, rotateType.value, rotatePass.value)
-    toast(`${rotateType.value} 口令已轮换，旧口令立即失效`)
+    toast(`${credLabel(rotateType.value)}密码已轮换，旧密码立即失效`)
     rotatePass.value = ''
     credList.value = await adminApi.listCredentials(rotateDsId.value)
   } catch (e) {
@@ -814,7 +1062,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
           </div>
         </div>
 
-        <!-- ============ 3. 数据源授权（矩阵） ============ -->
+        <!-- ============ 3. 数据源授权（只列已授权 + 按需添加） ============ -->
         <div v-else-if="tab === 'grant'" class="list-scroll">
           <div class="filters">
             <span style="font-size: 12.5px; color: var(--text-2)">用户</span>
@@ -836,78 +1084,121 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               {{ grantUserSearching ? '搜索中…' : '搜索' }}
             </button>
 
-            <span style="font-size: 11.5px; color: var(--text-3)">
-              开「可提单」自动开「可查询」；关「可查询」联动关「可提单」（服务端强制）
-            </span>
+            <div class="divider" style="width: 1px; height: 18px; background: var(--border)"></div>
+
+            <button
+              class="btn btn-primary btn-sm"
+              :disabled="!grantUserId || grantLoading"
+              @click="openGrantAdd"
+            >
+              ＋ 添加数据源授权
+            </button>
+
             <span v-if="grantLoading" style="font-size: 12px; color: var(--text-2)">加载中…</span>
+            <span v-else class="grant-count">
+              已授权 <b>{{ grantedGroups.length }}</b> / {{ dsList.length }} 个数据源
+            </span>
           </div>
+
           <table class="table grant-table">
             <thead>
               <tr>
                 <th>数据源</th>
                 <th style="width: 105px">分级</th>
                 <th style="width: 130px">库</th>
-                <th style="width: 150px; text-align: center">可查询</th>
-                <th style="width: 150px; text-align: center">可提单</th>
+                <th style="width: 110px">范围</th>
+                <th style="width: 130px; text-align: center">可查询</th>
+                <th style="width: 130px; text-align: center">可提单</th>
+                <th style="width: 90px; text-align: center">操作</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="d in dsList" :key="d.dsId">
+              <tr v-for="g in grantedGroups" :key="g.ds.dsId">
                 <td>
-                  <b>{{ d.dsName }}</b>
-                  <div class="ds-code">{{ d.dsCode }}</div>
+                  <b>{{ g.ds.dsName }}</b>
+                  <div class="ds-code">{{ g.ds.dsCode }}</div>
                 </td>
                 <td>
-                  <span class="badge" :class="TIER_CLASS[d.tier || ''] || 'b-gray'">
-                    {{ d.tier }} {{ TIER_LABEL[d.tier || ''] || '' }}
+                  <span class="badge" :class="TIER_CLASS[g.ds.tier || ''] || 'b-gray'">
+                    {{ g.ds.tier }} {{ TIER_LABEL[g.ds.tier || ''] || '' }}
                   </span>
                 </td>
-                <td class="num">{{ d.dbName || '—' }}</td>
-                <td style="text-align: center">
+                <td class="num">{{ g.ds.dbName || '—' }}</td>
+                <td>
+                  <!-- 权限可能只来自表级授权：此时整库开关没意义，必须说清楚 -->
+                  <span v-if="g.star" class="badge b-blue">整库</span>
                   <span
-                    class="switch-wrap"
-                    :class="{ on: grantState(d.dsId).canQuery }"
-                    role="switch"
-                    :aria-checked="grantState(d.dsId).canQuery"
-                    tabindex="0"
-                    :title="grantState(d.dsId).canQuery ? '点击关闭查询权限（会同时关闭提单）' : '点击开启查询权限'"
-                    @click="toggleGrant(d, 'q')"
-                    @keydown.enter.prevent="toggleGrant(d, 'q')"
-                    @keydown.space.prevent="toggleGrant(d, 'q')"
+                    v-else
+                    class="badge b-purple"
+                    :title="`仅授权以下表：${g.tables.map((t) => t.tableName).join('、')}`"
                   >
-                    <span class="switch" :class="{ on: grantState(d.dsId).canQuery }"></span>
-                    <span class="sw-txt">{{ grantState(d.dsId).canQuery ? '已开' : '未开' }}</span>
+                    表级 {{ g.tables.length }} 张
                   </span>
                 </td>
                 <td style="text-align: center">
                   <span
+                    v-if="!g.star"
+                    class="dim"
+                    :title="`权限来自表级授权，本页不改；表清单见「授权管理台」`"
+                  >
+                    见表级
+                  </span>
+                  <span
+                    v-else
                     class="switch-wrap"
-                    :class="{ on: grantState(d.dsId).canSubmit }"
+                    :class="{ on: !!g.star.canQuery }"
                     role="switch"
-                    :aria-checked="grantState(d.dsId).canSubmit"
+                    :aria-checked="!!g.star.canQuery"
+                    tabindex="0"
+                    :title="g.star.canQuery ? '点击关闭查询权限（会同时关闭提单）' : '点击开启查询权限'"
+                    @click="toggleGrant(g, 'q')"
+                    @keydown.enter.prevent="toggleGrant(g, 'q')"
+                    @keydown.space.prevent="toggleGrant(g, 'q')"
+                  >
+                    <span class="switch" :class="{ on: !!g.star.canQuery }"></span>
+                    <span class="sw-txt">{{ g.star.canQuery ? '已开' : '未开' }}</span>
+                  </span>
+                </td>
+                <td style="text-align: center">
+                  <span v-if="!g.star" class="dim">见表级</span>
+                  <span
+                    v-else
+                    class="switch-wrap"
+                    :class="{ on: !!g.star.canSubmit }"
+                    role="switch"
+                    :aria-checked="!!g.star.canSubmit"
                     tabindex="0"
                     :title="
-                      grantState(d.dsId).canSubmit
+                      g.star.canSubmit
                         ? '点击关闭提单权限（查询权限保留）'
                         : '点击开启提单权限（会自动开启查询）'
                     "
-                    @click="toggleGrant(d, 't')"
-                    @keydown.enter.prevent="toggleGrant(d, 't')"
-                    @keydown.space.prevent="toggleGrant(d, 't')"
+                    @click="toggleGrant(g, 't')"
+                    @keydown.enter.prevent="toggleGrant(g, 't')"
+                    @keydown.space.prevent="toggleGrant(g, 't')"
                   >
-                    <span class="switch" :class="{ on: grantState(d.dsId).canSubmit }"></span>
-                    <span class="sw-txt">{{ grantState(d.dsId).canSubmit ? '已开' : '未开' }}</span>
+                    <span class="switch" :class="{ on: !!g.star.canSubmit }"></span>
+                    <span class="sw-txt">{{ g.star.canSubmit ? '已开' : '未开' }}</span>
                   </span>
                 </td>
+                <td style="text-align: center">
+                  <button class="btn btn-sm btn-revoke" @click="openRevoke(g)">收回</button>
+                </td>
               </tr>
-              <tr v-if="!dsList.length && !dsLoading">
-                <td colspan="5" class="loading-cell">平台尚未纳管任何数据源</td>
+              <tr v-if="!grantedGroups.length && !grantLoading">
+                <td colspan="7" class="loading-cell">
+                  <template v-if="!grantUserId">请先选择用户</template>
+                  <template v-else-if="!dsList.length">平台尚未纳管任何数据源</template>
+                  <template v-else>
+                    该用户暂无任何数据源权限 —— 点上方「＋ 添加数据源授权」开通
+                  </template>
+                </td>
               </tr>
             </tbody>
           </table>
           <div class="pager" style="border-top: 1px solid var(--border)">
-            未授权的数据源在客户端<b>不可见</b>：不下发清单与只读凭证。此处控制整库（<code>*</code>）授权，
-            表级细化见「授权管理台」。新用户默认无任何数据源权限，须管理员显式授权。
+            只显示<b>该用户已有权限</b>的数据源；未授权的库在客户端<b>完全不可见</b>（不下发清单与只读凭证）。
+            此处控制整库（<code>*</code>）授权，表级细化见「授权管理台」。
           </div>
         </div>
 
@@ -916,7 +1207,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
           <div class="filters">
             <button class="btn btn-primary btn-sm" @click="openDsCreate">＋ 登记数据源</button>
             <span style="font-size: 12px; color: var(--text-2)">
-              口令只在本页出现一次，AES-256-GCM 加密落库后不可再读取 —— 忘记只能轮换
+              密码只在本页出现一次，AES-256-GCM 加密落库后不可再读取 —— 忘记只能轮换
             </span>
           </div>
           <table class="table">
@@ -968,7 +1259,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
             </tbody>
           </table>
           <div class="pager" style="border-top: 1px solid var(--border)">
-            账号分离：RO_READONLY 用于工作台查询、RW_EXEC 仅服务端执行工单时使用；两者都不下发客户端（模型 B）。
+            账号分离：<b>只读账号</b>（RO_READONLY）只能查，工作台用它；<b>变更账号</b>（RW_EXEC）能改，只在服务端执行工单时用 —— 两个账号都不会下发到客户端。
           </div>
         </div>
 
@@ -1231,6 +1522,111 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
       </div>
     </template>
 
+    <!-- 添加数据源授权弹窗 -->
+    <AppModal :show="grantAddShow" wide title="添加数据源授权" @close="grantAddShow = false">
+      <div class="grant-add-head">
+        <span>
+          用户
+          <b>{{ grantUserOptions.find((u) => u.userId === grantUserId)?.name || grantUserId }}</b>
+          · 勾选要开通的数据源（默认「可查询」，需要改数据再点开「可提单」）
+        </span>
+        <span class="grant-add-cnt">已选 <b>{{ grantAddCount }}</b> / {{ ungrantedDs.length }}</span>
+      </div>
+
+      <div v-if="!ungrantedDs.length" class="loading-cell">该用户已拥有平台全部数据源的权限</div>
+      <div v-else class="grant-add-list">
+        <div
+          v-for="d in ungrantedDs"
+          :key="d.dsId"
+          class="grant-add-item"
+          :class="{ picked: !!grantAddPicked[d.dsId] }"
+          @click="toggleAddPick(d.dsId)"
+        >
+          <input type="checkbox" :checked="!!grantAddPicked[d.dsId]" @click.stop="toggleAddPick(d.dsId)" />
+          <div class="gi-main">
+            <b>{{ d.dsName }}</b>
+            <span class="ds-code">{{ d.dsCode }}</span>
+          </div>
+          <span class="badge" :class="TIER_CLASS[d.tier || ''] || 'b-gray'">
+            {{ d.tier }} {{ TIER_LABEL[d.tier || ''] || '' }}
+          </span>
+          <span class="gi-db num">{{ d.dbName || '—' }}</span>
+          <!-- 未勾选时开关不可点，避免「看着开了其实没提交」 -->
+          <div class="gi-perms" @click.stop>
+            <span
+              class="switch-wrap sm"
+              :class="{ on: !!grantAddPicked[d.dsId]?.canQuery, disabled: !grantAddPicked[d.dsId] }"
+              role="switch"
+              :aria-checked="!!grantAddPicked[d.dsId]?.canQuery"
+              :title="grantAddPicked[d.dsId] ? '可查询（关掉会同时关提单）' : '请先勾选该数据源'"
+              @click="setAddPick(d.dsId, 'q')"
+            >
+              <span class="switch" :class="{ on: !!grantAddPicked[d.dsId]?.canQuery }"></span>
+              <span class="sw-txt">查询</span>
+            </span>
+            <span
+              class="switch-wrap sm"
+              :class="{ on: !!grantAddPicked[d.dsId]?.canSubmit, disabled: !grantAddPicked[d.dsId] }"
+              role="switch"
+              :aria-checked="!!grantAddPicked[d.dsId]?.canSubmit"
+              :title="grantAddPicked[d.dsId] ? '可提单（开它会自动开查询）' : '请先勾选该数据源'"
+              @click="setAddPick(d.dsId, 't')"
+            >
+              <span class="switch" :class="{ on: !!grantAddPicked[d.dsId]?.canSubmit }"></span>
+              <span class="sw-txt">提单</span>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="field" style="margin-top: 12px; margin-bottom: 0">
+        <label>变更原因 <span class="req">*</span></label>
+        <input v-model="opReason" class="input" placeholder="写入审计日志，如：新同事入职开通测试库" />
+      </div>
+
+      <template #footer>
+        <button class="btn" @click="grantAddShow = false">取消</button>
+        <button
+          class="btn btn-primary"
+          :disabled="!grantAddCount || grantAddSubmitting"
+          @click="submitGrantAdd"
+        >
+          {{ grantAddSubmitting ? '提交中…' : `确认授权（${grantAddCount}）` }}
+        </button>
+      </template>
+    </AppModal>
+
+    <!-- 收回授权确认弹窗 -->
+    <AppModal :show="revokeShow" title="收回数据源权限" title-color="var(--red)" @close="revokeShow = false">
+      <div v-if="revokeTarget" style="display: flex; flex-direction: column; gap: 10px">
+        <div style="font-size: 13px">
+          确认收回
+          <b>{{ grantUserOptions.find((u) => u.userId === grantUserId)?.name || grantUserId }}</b>
+          对 <b>{{ revokeTarget.ds.dsName }}</b> 的全部权限？
+        </div>
+        <div class="risk-line risk-MID">
+          <b style="flex: none">影响</b>
+          <span>
+            整库授权{{ revokeTarget.star ? '（可查询/可提单）' : '（无）' }}
+            <template v-if="revokeTarget.tables.length">
+              + {{ revokeTarget.tables.length }} 条表级授权
+            </template>
+            一并收回；客户端立即看不到该库。授权行保留供审计追溯，可随时重新添加。
+          </span>
+        </div>
+        <div class="field" style="margin-bottom: 0">
+          <label>变更原因 <span class="req">*</span></label>
+          <input v-model="opReason" class="input" placeholder="写入审计日志，如：项目结束回收权限" />
+        </div>
+      </div>
+      <template #footer>
+        <button class="btn" @click="revokeShow = false">取消</button>
+        <button class="btn btn-danger" :disabled="revokeSubmitting" @click="submitRevoke">
+          {{ revokeSubmitting ? '收回中…' : '确认收回' }}
+        </button>
+      </template>
+    </AppModal>
+
     <!-- 角色编辑弹窗 -->
     <AppModal :show="roleEditShow" title="调整用户角色" @close="roleEditShow = false">
       <div v-if="roleEditUser" style="display: flex; flex-direction: column; gap: 10px">
@@ -1274,6 +1670,163 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
       :title="dsFormId == null ? '登记数据源' : `修改数据源 · ${dsForm.dsName}`"
       @close="dsFormShow = false"
     >
+      <!-- ① 连接与账号：必须排在最前。
+           原来凭证区在弹窗底部，正文滚高 766px 而可视区只有 663px，
+           管理员不滚动就以为「没有填密码的地方」——登录信息被埋在了折叠区外面。 -->
+      <div class="card-title" style="margin-top: 0">
+        连接信息
+        <span class="sub">填完可先点「测试连接」验证，再保存</span>
+      </div>
+      <div style="display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 10px 14px">
+        <div class="field">
+          <label>数据库类型 <span class="req">*</span></label>
+          <select v-model="dsForm.dbType" class="input">
+            <option value="SQLSERVER">SQL Server</option>
+            <option value="MYSQL">MySQL</option>
+          </select>
+        </div>
+        <div class="field" style="grid-column: span 2">
+          <label>主机 <span class="req">*</span></label>
+          <input v-model="dsForm.host" class="input" placeholder="192.168.0.117" />
+        </div>
+        <div class="field">
+          <label>端口 <span class="req">*</span></label>
+          <!-- placeholder 跟类型走：MySQL 下显示 1433 会让人以为必填 SQL Server 端口 -->
+          <input
+            v-model.number="dsForm.port"
+            class="input"
+            type="number"
+            :placeholder="dsForm.dbType === 'MYSQL' ? '3306' : '1433'"
+          />
+        </div>
+        <div class="field">
+          <label>库名 <span class="req">*</span></label>
+          <input
+            v-model="dsForm.dbName"
+            class="input"
+            :placeholder="dsForm.dbType === 'MYSQL' ? 'hooya_pim_goods_test1' : 'ctd_test'"
+          />
+        </div>
+        <div class="field">
+          <label>Schema（仅 SQL Server）</label>
+          <input
+            v-model="dsForm.schemaName"
+            class="input"
+            placeholder="dbo"
+            :disabled="dsForm.dbType !== 'SQLSERVER'"
+          />
+        </div>
+      </div>
+
+      <div class="card-title" style="margin-top: 12px">
+        账号凭证
+        <span class="sub">
+          {{ dsFormId == null ? '新增必须配置只读账号' : '留空 = 不改现有密码' }}
+        </span>
+      </div>
+
+      <!--
+        两组账号必须靠分组标题区分职责，组内字段才敢简写成「账号 / 密码」。
+        直接平铺成四个「账号 / 密码」的话，谁也分不清哪组是查询用、哪组是执行用。
+      -->
+      <div class="cred-group">
+        <div class="cred-group-h">
+          <span class="cred-tag tag-blue">只读账号</span>
+          <span class="cred-group-desc">
+            <b>必填</b>。工作台查表、看表结构、导出结果都用它 —— 库里给这个账号只读权限就行
+          </span>
+        </div>
+        <div class="cred-row">
+          <div class="field">
+            <label>账号 <span class="req">*</span></label>
+            <input
+              v-model="dsForm.roUser"
+              class="input"
+              placeholder="能查数据的库账号"
+              autocomplete="off"
+              aria-label="只读账号"
+            />
+          </div>
+          <div class="field">
+            <label>密码 <span class="req">*</span></label>
+            <input
+              v-model="dsForm.roPass"
+              class="input"
+              type="password"
+              placeholder="上面那个账号的密码"
+              autocomplete="new-password"
+              aria-label="只读账号密码"
+            />
+          </div>
+        </div>
+      </div>
+
+      <div class="cred-group">
+        <div class="cred-group-h">
+          <span class="cred-tag tag-purple">变更账号</span>
+          <span class="cred-group-desc">
+            可选。提工单<b>改数据</b>（改/删/增）时，由服务端用它去库里执行 ——
+            <b>只用来查询的数据源可以不填</b>；不填则该库的变更工单执行会失败
+          </span>
+        </div>
+        <div class="cred-row">
+          <div class="field">
+            <label>账号</label>
+            <input
+              v-model="dsForm.rwUser"
+              class="input"
+              placeholder="能改数据的库账号（可空）"
+              autocomplete="off"
+              aria-label="变更账号"
+            />
+          </div>
+          <div class="field">
+            <label>密码</label>
+            <input
+              v-model="dsForm.rwPass"
+              class="input"
+              type="password"
+              placeholder="上面那个账号的密码（可空）"
+              autocomplete="new-password"
+              aria-label="变更账号密码"
+            />
+          </div>
+        </div>
+      </div>
+
+      <!-- 测试连接：结论就地展示，不弹 toast（要看错误原文与分类建议） -->
+      <div class="ds-test-row">
+        <button class="btn btn-sm" :disabled="testing" @click="doTestConnection">
+          {{ testing ? '测试中…' : '⚡ 测试连接' }}
+        </button>
+        <span class="ds-test-tip">用上面的<b>只读账号</b>实测一次，不会保存任何内容</span>
+      </div>
+      <div
+        v-if="testResult"
+        class="ds-test-result"
+        :class="testResult.ok ? 'ok' : 'bad'"
+      >
+        <div class="tr-head">
+          <b>{{ testResult.ok ? '✓ 连接成功' : '✗ 连接失败' }}</b>
+          <span class="tr-meta">{{ testResult.durationMs }}ms</span>
+          <span v-if="testResult.ok && testResult.dbVersion" class="tr-meta">
+            · {{ testResult.dbVersion }}
+          </span>
+          <span v-if="testResult.ok && testResult.username" class="tr-meta">
+            · 账号 {{ testResult.username }}
+          </span>
+        </div>
+        <div v-if="!testResult.ok" class="tr-body">
+          <div v-if="testResult.hint" class="tr-hint">{{ testResult.hint }}</div>
+          <div v-if="testResult.errorMsg" class="tr-raw">{{ testResult.errorMsg }}</div>
+        </div>
+      </div>
+
+      <!-- ② 平台侧配置 -->
+      <div class="card-title" style="margin-top: 14px">
+        平台配置
+        <span class="sub">编码与名称用于授权矩阵与审计留痕</span>
+      </div>
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px">
         <div class="field">
           <label>业务编码 <span class="req">*</span></label>
@@ -1284,39 +1837,12 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
           <input v-model="dsForm.dsName" class="input" placeholder="如 CTD 测试库" />
         </div>
         <div class="field">
-          <label>数据库类型 <span class="req">*</span></label>
-          <select v-model="dsForm.dbType" class="input">
-            <option value="SQLSERVER">SQL Server</option>
-            <option value="MYSQL">MySQL</option>
-          </select>
-        </div>
-        <div class="field">
           <label>分级 <span class="req">*</span></label>
           <select v-model="dsForm.tier" class="input">
             <option value="L1">L1 · 核心生产库</option>
             <option value="L2">L2 · 一般业务库</option>
             <option value="L3">L3 · 开发测试库</option>
           </select>
-        </div>
-        <div class="field">
-          <label>主机 <span class="req">*</span></label>
-          <input v-model="dsForm.host" class="input" placeholder="192.168.0.117" />
-        </div>
-        <div class="field">
-          <label>端口 <span class="req">*</span></label>
-          <input v-model.number="dsForm.port" class="input" type="number" placeholder="1433" />
-        </div>
-        <div class="field">
-          <label>库名 <span class="req">*</span></label>
-          <input v-model="dsForm.dbName" class="input" placeholder="ctd_test" />
-        </div>
-        <div class="field">
-          <label>Schema（仅 SQL Server）</label>
-          <input v-model="dsForm.schemaName" class="input" placeholder="dbo" :disabled="dsForm.dbType !== 'SQLSERVER'" />
-        </div>
-        <div class="field">
-          <label>导出行数阈值</label>
-          <input v-model.number="dsForm.exportRowThreshold" class="input" type="number" />
         </div>
         <div class="field">
           <label>状态</label>
@@ -1326,8 +1852,8 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
           </select>
         </div>
         <div class="field">
-          <label>只读凭证来源 IP 白名单</label>
-          <input v-model="dsForm.roIpWhitelist" class="input" placeholder="192.168.0.0/16" />
+          <label>导出行数阈值</label>
+          <input v-model.number="dsForm.exportRowThreshold" class="input" type="number" />
         </div>
         <div class="field">
           <label>语句放行名单</label>
@@ -1336,7 +1862,11 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
             <option :value="false">关闭（全部每次都审批）</option>
           </select>
         </div>
-        <div class="field" style="grid-column: 1 / -1">
+        <div class="field">
+          <label>只读凭证来源 IP 白名单</label>
+          <input v-model="dsForm.roIpWhitelist" class="input" placeholder="192.168.0.0/16" />
+        </div>
+        <div class="field">
           <label>备注</label>
           <input v-model="dsForm.remark" class="input" placeholder="可选" />
         </div>
@@ -1346,36 +1876,11 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
         </div>
       </div>
 
-      <div class="card-title" style="margin-top: 14px">
-        账号凭证
-        <span class="sub">
-          {{ dsFormId == null ? '新增必须配置 RO_READONLY' : '留空 = 不改现有口令' }}
-        </span>
-      </div>
-      <div style="display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 10px">
-        <div class="field">
-          <label>RO_READONLY 账号</label>
-          <input v-model="dsForm.roUser" class="input" placeholder="只读账号名" autocomplete="off" />
-        </div>
-        <div class="field">
-          <label>RO_READONLY 口令</label>
-          <input v-model="dsForm.roPass" class="input" type="password" autocomplete="new-password" />
-        </div>
-        <div class="field">
-          <label>RW_EXEC 账号</label>
-          <input v-model="dsForm.rwUser" class="input" placeholder="执行账号名（可空）" autocomplete="off" />
-        </div>
-        <div class="field">
-          <label>RW_EXEC 口令</label>
-          <input v-model="dsForm.rwPass" class="input" type="password" autocomplete="new-password" />
-        </div>
-      </div>
-
       <div class="risk-line risk-MID" style="margin-top: 10px">
         <b style="flex: none">安全</b>
         <span>
-          口令只在本请求中出现一次，服务端 AES-256-GCM 加密后落库，之后<b>任何人（含管理员）都无法读回</b>。
-          忘记口令的唯一处理方式是「凭证 → 轮换」。
+          密码只在本请求中出现一次，服务端 AES-256-GCM 加密后落库，之后<b>任何人（含管理员）都无法读回</b>。
+          忘记密码的唯一处理方式是「凭证 → 轮换」。
         </span>
       </div>
 
@@ -1389,17 +1894,21 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
 
     <!-- 凭证轮换弹窗 -->
     <AppModal :show="rotateShow" :title="`凭证管理 · ${rotateDsName}`" @close="rotateShow = false">
-      <div class="card-title">已配置账号<span class="sub">只显示账号类型与轮换时间，不含口令</span></div>
+      <div class="card-title">已配置账号<span class="sub">只显示账号类型与轮换时间，不含密码</span></div>
       <table class="table" style="margin-bottom: 12px">
         <thead>
           <tr><th>类型</th><th>账号名</th><th>状态</th><th>上次轮换</th></tr>
         </thead>
         <tbody>
           <tr v-for="c in credList" :key="c.credId">
-            <td><span class="badge b-blue">{{ c.credType }}</span></td>
+            <td>
+              <span class="badge" :class="c.credType === 'RO_READONLY' ? 'b-blue' : 'b-purple'">
+                {{ credLabel(c.credType) }}
+              </span>
+            </td>
             <td class="num">{{ c.username }}</td>
             <td>
-              <span class="badge" :class="c.status === 'ACTIVE' ? 'b-green' : 'b-gray'">{{ c.status }}</span>
+              <span class="badge" :class="c.status === 'ACTIVE' ? 'b-green' : 'b-gray'">{{ credStatus(c.status) }}</span>
             </td>
             <td class="num nowrap">{{ c.lastRotatedAt || '—' }}</td>
           </tr>
@@ -1410,26 +1919,26 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
       </table>
 
       <div class="field">
-        <label>轮换类型</label>
+        <label>要改哪个账号的密码</label>
         <select v-model="rotateType" class="input">
-          <option value="RO_READONLY">RO_READONLY（工作台查询用）</option>
-          <option value="RW_EXEC">RW_EXEC（工单执行用）</option>
-          <option value="RW_ADMIN">RW_ADMIN（视图代理 / 收敛用）</option>
+          <option value="RO_READONLY">只读账号（只能查）</option>
+          <option value="RW_EXEC">变更账号（能改数据）</option>
+          <option value="RW_ADMIN">管理账号（暂未启用）</option>
         </select>
       </div>
       <div class="field">
-        <label>新口令 <span class="req">*</span></label>
+        <label>新密码 <span class="req">*</span></label>
         <input v-model="rotatePass" class="input" type="password" autocomplete="new-password" />
       </div>
       <div class="risk-line risk-HIGH">
         <b style="flex: none">注意</b>
-        <span>轮换后<b>旧口令立即失效</b>。若目标库账号口令没同步改，下一次查询/执行会失败。</span>
+        <span>轮换后<b>旧密码立即失效</b>。如果目标库里这个账号的密码没同步改成新的，下一次查询/执行就会失败。</span>
       </div>
 
       <template #footer>
         <button class="btn" @click="rotateShow = false">关闭</button>
         <button class="btn btn-primary" :disabled="rotateSaving" @click="doRotate">
-          {{ rotateSaving ? '轮换中…' : '执行轮换' }}
+          {{ rotateSaving ? '处理中…' : '确认轮换' }}
         </button>
       </template>
     </AppModal>

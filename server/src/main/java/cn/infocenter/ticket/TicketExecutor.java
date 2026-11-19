@@ -22,7 +22,7 @@ import java.util.List;
 import java.util.Properties;
 
 /**
- * 工单语句执行器 —— 用<b>服务端独占</b>的变更执行账号直连目标库执行 SQL。
+ * 工单语句执行器 —— 用<b>服务端独占</b>的变更账号直连目标库执行 SQL。
  *
  * <p><b>账号分离</b>：客户端拿到的是只读账号（{@code RO_READONLY}），
  * 变更执行用 {@code RW_EXEC}，该凭证<b>从不下发客户端</b>，只在本类内部解密使用。
@@ -87,23 +87,23 @@ public class TicketExecutor {
         }
         if (cred == null) {
             return failAll(sqls, "CRED_MISSING",
-                    "该数据源未配置变更执行账号（RW_EXEC），无法执行变更");
+                    "该数据源未配置变更账号（RW_EXEC），无法执行变更");
         }
         if (cred.getStatus() != null && cred.getStatus() != CredStatus.ACTIVE) {
             return failAll(sqls, "CRED_DISABLED",
-                    "该数据源的变更执行账号已停用，请管理员处理");
+                    "该数据源的变更账号已停用，请管理员处理");
         }
         String key = credentialProperties == null ? null : credentialProperties.getKey();
         if (key == null || key.isBlank()) {
             return failAll(sqls, "KEY_MISSING",
-                    "服务端未配置凭证主密钥（INFOCENTER_CREDENTIAL_KEY），无法解密执行账号");
+                    "服务端未配置凭证主密钥（INFOCENTER_CREDENTIAL_KEY），无法解密变更账号");
         }
         try {
             byte[] raw = AesGcm.decrypt(
                     AesGcm.decodeKey(key), cred.getSecretIv(), cred.getSecretCipher());
             password = new String(raw, StandardCharsets.UTF_8);
         } catch (Exception e) {
-            return failAll(sqls, "CRED_DECRYPT_FAILED", "执行账号凭证解密失败：" + brief(e));
+            return failAll(sqls, "CRED_DECRYPT_FAILED", "变更账号凭证解密失败：" + brief(e));
         }
 
         // ② 连接目标库

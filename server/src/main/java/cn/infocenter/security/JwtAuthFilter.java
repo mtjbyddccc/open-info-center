@@ -119,7 +119,8 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         if (ClientVersion.isLowerThan(version, infocenterProps.getMinClientVersion())) {
             writeError(response, ErrorCode.CLIENT_VERSION_TOO_LOW,
                     "客户端版本过低（当前 " + (version == null ? "未知" : version)
-                            + "，最低要求 " + infocenterProps.getMinClientVersion() + "），请升级后再登录");
+                            + "，最低要求 " + infocenterProps.getMinClientVersion() + "），请升级后再登录",
+                    infocenterProps.versionPolicyData(version));
             return;
         }
 
@@ -173,13 +174,27 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     }
 
     private void writeError(HttpServletResponse response, ErrorCode code, String msg) throws IOException {
+        writeError(response, code, msg, null);
+    }
+
+    /**
+     * 写错误响应，可携带结构化补充数据。
+     *
+     * <p>版本强控（{@code 40304}）需要把「最低版本 / 下载地址」一并告诉客户端，
+     * 否则客户端只能把一句提示文案丢给用户，用户既不知道升到哪版也无处下载。
+     */
+    private void writeError(HttpServletResponse response, ErrorCode code, String msg, Object data)
+            throws IOException {
         if (response.isCommitted()) {
             return;
         }
         response.setStatus(code.getHttpStatus().value());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-        response.getWriter().write(objectMapper.writeValueAsString(ApiResponse.fail(code, msg)));
+        ApiResponse<Object> body = data == null
+                ? ApiResponse.fail(code, msg)
+                : ApiResponse.fail(code, msg, data);
+        response.getWriter().write(objectMapper.writeValueAsString(body));
         response.getWriter().flush();
     }
 }

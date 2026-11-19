@@ -79,10 +79,15 @@
     </sql>
 
     <select id="selectPage" resultMap="sysUserMap">
-        SELECT <include refid="cols"/>, <include refid="statusExpr"/>
+        <!-- has_role 只用于排序，resultMap 未映射该列，不会出现在响应里 -->
+        SELECT <include refid="cols"/>, <include refid="statusExpr"/>,
+               (EXISTS (SELECT 1 FROM `sys_user_role` ur2 WHERE ur2.`user_id` = `sys_user`.`id`)) AS has_role
         FROM `sys_user`
         <include refid="pageWhere"/>
-        ORDER BY `id`
+        <!-- 有角色的排前面：sys_user 是 OA 同步的两千多人共享表，绝大多数人零角色，
+             按 id 直排时第一页几乎全是无角色账号，管理员每次都要翻页才能找到要授角色的人。
+             用 EXISTS 而非 JOIN：一人多角色时 JOIN 会产生重复行，把分页 total 撑大。 -->
+        ORDER BY has_role DESC, `id`
         LIMIT #{size} OFFSET #{offset}
     </select>
 

@@ -3,6 +3,7 @@ package cn.infocenter.admin;
 import cn.infocenter.admin.dto.AdminDtos.DatasourceItem;
 import cn.infocenter.admin.dto.AdminDtos.DsCredentialItem;
 import cn.infocenter.admin.dto.AdminRequests.DsCredentialUpsertItem;
+import cn.infocenter.admin.dto.AdminRequests.DsTestConnectionRequest;
 import cn.infocenter.admin.dto.AdminRequests.DsUpsertRequest;
 import cn.infocenter.admin.dto.AdminRequests.RotateCredentialRequest;
 import cn.infocenter.audit.AuditService;
@@ -72,15 +73,18 @@ public class AdminDatasourceController {
     private final DsCredentialMapper credMapper;
     private final CredentialProperties credentialProperties;
     private final AuditService auditService;
+    private final DatasourceConnectionTester connectionTester;
 
     public AdminDatasourceController(DsDatasourceMapper dsMapper,
                                      DsCredentialMapper credMapper,
                                      CredentialProperties credentialProperties,
-                                     AuditService auditService) {
+                                     AuditService auditService,
+                                     DatasourceConnectionTester connectionTester) {
         this.dsMapper = dsMapper;
         this.credMapper = credMapper;
         this.credentialProperties = credentialProperties;
         this.auditService = auditService;
+        this.connectionTester = connectionTester;
     }
 
     // ==================================================================
@@ -255,9 +259,47 @@ public class AdminDatasourceController {
     }
 
     // ==================================================================
-    // §3.4 轮换凭证
+    // §3.5 测试连接（登记弹窗用，不落库）
     // ==================================================================
 
+    /**
+     * 用表单里的临时参数试连一次目标库。
+     *
+     * <p><b>为什么必须先测再存</b>：登记时把 host/port/口令写错是常态，而凭证一旦落库
+     * 就无法读回，改错只能走轮换。保存前实测一次能挡掉绝大多数「登记完发现连不上」。
+     *
+     * <p><b>不写审计、不落库</b>：这只是一个探测动作，没有状态变更；
+     * 口令只在本次请求内使用（驱动握手），请求结束即丢弃。
+     *
+     * <p>失败返回 {@code ok=false} 而不是抛异常 —— 「连不上」是测试的<b>结论</b>，
+     * 不是接口错误，用 200 + 结构化结论才能让前端把分类提示渲染出来。
+     */
+    @PostMapping("/datasources/test-connection")
+    @RequiresPerm(ClientPerms.DS)
+    public ApiResponse<Map<String, Object>> testConnection(
+            @Valid @RequestBody DsTestConnectionRequest req) {
+        DatasourceConnectionTester.Result r = connectionTester.test(
+                req.dbType(), req.host(), req.port(), req.dbName(), req.username(), req.password());
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("ok", r.ok());
+        data.put("durationMs", r.durationMs());
+        if (r.ok()) {
+            data.put("dbVersion", r.dbVersion());
+            data.put("username", r.username());
+            data.put("message", "连接成功");
+        } else {
+            data.put("errorType", r.errorType());
+            data.put("errorMsg", r.errorMsg());
+            data.put("message", r.errorMsg());
+            data.putAll(DatasourceConnectionTester.hintOf(r.errorType()));
+        }
+        return ApiResponse.ok(data);
+    }
+
+    // ==================================================================
+    // §3.4 轮换凭证
+    // ==================================================================
     /**
      * 查看某数据源已配置的账号类型与轮换时间（<b>不含口令</b>）。
      *

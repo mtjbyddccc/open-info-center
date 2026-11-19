@@ -57,8 +57,12 @@ export interface RequestOptions {
 /** 可以靠续期恢复的错误码：令牌缺失 / 令牌无效 */
 const RETRYABLE_AUTH_CODES = new Set([40101, 40102])
 
+/** 客户端版本过低（服务端强制升级闸门） */
+const CODE_CLIENT_VERSION_TOO_LOW = 40304
+
 let refreshHandler: (() => Promise<void>) | null = null
 let sessionExpiredHandler: (() => void) | null = null
+let clientVersionTooLowHandler: ((err: ApiError) => void) | null = null
 let refreshing: Promise<void> | null = null
 
 /** 由 auth store 注册：用 refreshToken 换一对新令牌 */
@@ -69,6 +73,21 @@ export function setRefreshHandler(fn: (() => Promise<void>) | null): void {
 /** 由路由层注册：会话彻底失效时回登录页 */
 export function setSessionExpiredHandler(fn: (() => void) | null): void {
   sessionExpiredHandler = fn
+}
+
+/**
+ * 由 App 层注册：服务端判定客户端版本过低时弹出「强制升级」窗。
+ *
+ * <p><b>为什么放在 http 层统一拦</b>：40304 不只在登录时出现 —— 已登录用户在
+ * 令牌有效期内继续请求时，JWT 过滤器也会拿版本强控再拦一次。只处理登录接口的话，
+ * 用户会看到「点哪都报错」却收不到任何升级指引。
+ *
+ * <p><b>为什么这里不 "清会话"</b>：清令牌会让后续请求变成 401（令牌缺失），
+ * 进而触发「登录状态已失效，请重新登录」—— 但真实原因是版本过低，那条提示会把人带偏，
+ * 且用户重登也照样被拒。所以只弹窗，由遮罩拦住所有操作，升级后重启即恢复。
+ */
+export function setClientVersionTooLowHandler(fn: ((err: ApiError) => void) | null): void {
+  clientVersionTooLowHandler = fn
 }
 
 /** 供 UI 展示"中心服务在线" */
@@ -150,6 +169,14 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     return await send<T>(path, options)
   } catch (err) {
     if (!(err instanceof ApiError)) throw err
+
+    // 版本强控：弹「强制升级」窗。
+    // 不续期、不重试 —— 版本不够重试一万次也一样被拒；
+    // 也不清会话（清令牌会连带出「登录失效」的误导提示）。
+    if (err.code === CODE_CLIENT_VERSION_TOO_LOW) {
+      clientVersionTooLowHandler?.(err)
+      throw err
+    }
 
     const canRetry = options.auth !== false
       && options.retryOnAuthError !== false

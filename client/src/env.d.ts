@@ -21,7 +21,9 @@ interface ImportMeta {
 /** preload 暴露的具名 IPC 桥（见 electron/preload.js） */
 interface InfocenterBridge {
   appInfo: () => Promise<{ version: string; platform: string }>
-  openExternal: (url: string) => Promise<void>
+  openExternal: (url: string) => Promise<boolean>
+  /** 退出客户端（强制升级弹窗用） */
+  quit: () => Promise<boolean>
   isElectron: boolean
 }
 

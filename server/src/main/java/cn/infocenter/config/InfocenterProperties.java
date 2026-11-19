@@ -3,7 +3,9 @@ package cn.infocenter.config;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 平台级配置（{@code infocenter.*} 根级）。
@@ -18,6 +20,39 @@ public class InfocenterProperties {
      * 在后续请求中也会被拦下（版本强控）。
      */
     private String minClientVersion = "1.0.0";
+
+    /**
+     * 最新安装包下载地址（如内网 nginx / 文件服务器上的 {@code InfoCenter-Setup-x.y.z.exe}）。
+     *
+     * <p>随 {@code 40304} 一起下发，客户端「强制升级」弹窗的「下载最新安装包」按钮直接用它。
+     * 留空时客户端只能提示「请联系管理员获取安装包」—— 开启强制升级前必须配好，
+     * 否则用户被拦下来却无处可下。
+     */
+    private String clientDownloadUrl = "";
+
+    /** 新版本说明（可选，一句话即可，展示在升级弹窗里） */
+    private String clientReleaseNote = "";
+
+    /**
+     * 构造版本强控（{@code 40304}）随响应下发的结构化数据。
+     *
+     * <p>登录接口与 JWT 过滤器两处都会抛这个错误，抽出来保证两边字段完全一致 ——
+     * 客户端只需按一套字段解析。
+     *
+     * @param currentVersion 客户端上报的版本（可能为 {@code null}）
+     */
+    public Map<String, Object> versionPolicyData(String currentVersion) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("currentVersion", currentVersion == null ? "未知" : currentVersion);
+        data.put("minVersion", minClientVersion);
+        if (clientDownloadUrl != null && !clientDownloadUrl.isBlank()) {
+            data.put("downloadUrl", clientDownloadUrl.trim());
+        }
+        if (clientReleaseNote != null && !clientReleaseNote.isBlank()) {
+            data.put("releaseNote", clientReleaseNote.trim());
+        }
+        return data;
+    }
 
     /**
      * 允许跨域访问的来源列表（{@code infocenter.cors-allowed-origins}）。

@@ -119,6 +119,17 @@ ipcMain.handle('shell:openExternal', async (_e, url) => {
 })
 
 /**
+ * 退出客户端。
+ *
+ * 专供「强制升级」弹窗 —— 版本过低时用户唯一的选择就是升级或退出，
+ * 用 window.close() 在部分环境不可靠（渲染进程不一定能自己关窗）。
+ */
+ipcMain.handle('app:quit', () => {
+  setImmediate(() => app.quit())
+  return true
+})
+
+/**
  * TODO(直连查询)：sql:execute
  * 真实实现必须在主进程内先过 SqlGuard 再执行，且只用只读账号：
  *   1. node-sql-parser 解析 → 白名单 SELECT/SHOW/EXPLAIN/DESC/USE

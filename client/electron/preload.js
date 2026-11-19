@@ -13,6 +13,9 @@ contextBridge.exposeInMainWorld('infocenter', {
   /** 用系统浏览器打开外链 */
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
 
+  /** 退出客户端（强制升级弹窗用） */
+  quit: () => ipcRenderer.invoke('app:quit'),
+
   /** 是否运行在 Electron 内（渲染进程据此决定用真 IPC 还是浏览器 mock） */
   isElectron: true,
 })

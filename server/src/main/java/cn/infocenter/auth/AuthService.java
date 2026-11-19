@@ -294,9 +294,12 @@ public class AuthService {
     /** 版本强控 */
     private void checkClientVersion(String clientVersion) {
         if (ClientVersion.isLowerThan(clientVersion, infocenterProps.getMinClientVersion())) {
+            // 带上结构化策略：客户端据此弹「强制升级」窗并直接给出下载地址，
+            // 只靠一句 msg 的话用户被拦下来也不知道该升到哪个版本、去哪下
             throw new BizException(ErrorCode.CLIENT_VERSION_TOO_LOW,
                     "客户端版本过低（当前 " + (clientVersion == null ? "未知" : clientVersion)
-                            + "，最低要求 " + infocenterProps.getMinClientVersion() + "），请升级后再登录");
+                            + "，最低要求 " + infocenterProps.getMinClientVersion() + "），请升级后再登录")
+                    .withData(infocenterProps.versionPolicyData(clientVersion));
         }
     }
 }

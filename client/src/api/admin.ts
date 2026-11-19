@@ -122,6 +122,37 @@ export interface DsCredentialUpsert {
   password: string
 }
 
+/** 测试连接的临时入参（口令不落库，仅用于本次握手） */
+export interface DsTestConnectionRequest {
+  dbType: string
+  host: string
+  port: number
+  dbName: string
+  username: string
+  password: string
+}
+
+/**
+ * 测试连接结论。
+ *
+ * <p>`ok=false` 是业务结论（账号错 / 端口不通 / 库名不存在），不是接口失败。
+ */
+export interface DsTestConnectionResult {
+  ok: boolean
+  durationMs: number
+  /** 连上时的目标库版本 */
+  dbVersion?: string | null
+  /** 连上时实际使用的账号 */
+  username?: string | null
+  /** 失败分类：AUTH_FAILED / UNREACHABLE / DB_NOT_FOUND / DRIVER_MISSING / INVALID_PARAM / SQL_ERROR */
+  errorType?: string
+  /** 驱动原始错误（已截断） */
+  errorMsg?: string
+  /** 面向管理员的一句话建议 */
+  hint?: string
+  message: string
+}
+
 export interface DsUpsertRequest {
   dsCode: string
   dsName: string
@@ -276,6 +307,19 @@ export const adminApi = {
   /** 查看某数据源已配置的账号类型与轮换时间（**不含口令**） */
   listCredentials(dsId: number): Promise<DsCredentialItem[]> {
     return request<DsCredentialItem[]>(`/admin/datasources/${dsId}/credentials`)
+  },
+
+  /**
+   * 测试连接：用表单里的临时参数实际连一次目标库（**不落库、不写审计**）。
+   *
+   * <p>返回 `ok=false` 是正常的<b>业务结论</b>而非接口错误 ——
+   * 「密码错」「端口不通」都要照实告诉管理员，因此不抛异常。
+   */
+  testConnection(payload: DsTestConnectionRequest): Promise<DsTestConnectionResult> {
+    return request<DsTestConnectionResult>('/admin/datasources/test-connection', {
+      method: 'POST',
+      body: payload,
+    })
   },
 
   /* ---- §6 审批策略矩阵 ---- */

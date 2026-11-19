@@ -155,6 +155,25 @@ public final class AdminRequests {
     }
 
     /**
+     * 测试数据源连通性（登记弹窗的「测试连接」）。
+     *
+     * <p>测的是<b>表单里还没保存</b>的临时值 —— 管理员经常在保存后才发现端口写错，
+     * 那时候已经落了一条连不上的配置。这里允许传入明文的临时口令：它只在本次请求内
+     * 用于驱动握手，<b>不落库、不写审计、不进日志</b>。
+     *
+     * @param dbType   MYSQL / SQLSERVER
+     * @param password 临时口令（不落库；仅为本次握手使用）
+     */
+    public record DsTestConnectionRequest(
+            @NotBlank(message = "缺少数据库类型") String dbType,
+            @NotBlank(message = "缺少主机地址") String host,
+            @NotNull(message = "缺少端口") Integer port,
+            @NotBlank(message = "缺少库名") String dbName,
+            @NotBlank(message = "缺少账号名") String username,
+            @NotBlank(message = "缺少口令") String password) {
+    }
+
+    /**
      * 修改策略矩阵行（§6.2）。
      *
      * <p>{@code dsTier} / {@code stmtClass} 不可改，故不在请求体里。
