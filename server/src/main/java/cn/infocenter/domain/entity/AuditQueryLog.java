@@ -86,6 +86,14 @@ public class AuditQueryLog {
     /** 客户端 IP */
     private String ip;
 
+    /**
+     * 客户端批量补报批次号（幂等键：{@code uk_user_batch = user_id + client_batch_id}）。
+     *
+     * <p>断网恢复后客户端把本地积压的记录按批上报，重发同一批次不得重复入库。
+     * 单条上报（{@code POST /query/audit}）不带批次号，此列为 {@code null}。
+     */
+    private String clientBatchId;
+
     /** 归档/清理时间点 */
     private LocalDateTime expireAt;
 

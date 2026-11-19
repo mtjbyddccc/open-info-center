@@ -25,11 +25,21 @@ export class ApiError extends Error {
   readonly code: number
   readonly status: number
 
-  constructor(code: number, message: string, status: number) {
+  /**
+   * 业务错误可能携带的结构化数据（统一响应体的 `data` 字段）。
+   *
+   * <p>为什么需要：多数失败只要 msg 就够了，但有些失败**必须带凭据才能继续** ——
+   * 典型是成本熔断（`42203` 要回传 `confirmToken`）。不透传的话客户端只能
+   * 反复重发同一个必然失败的请求，交互直接卡死。
+   */
+  readonly data?: unknown
+
+  constructor(code: number, message: string, status: number, data?: unknown) {
     super(message)
     this.name = 'ApiError'
     this.code = code
     this.status = status
+    this.data = data
   }
 }
 
@@ -109,7 +119,8 @@ async function send<T>(path: string, options: RequestOptions): Promise<T> {
   if (!res.ok || (payload && payload.code !== 0)) {
     const code = payload?.code ?? -res.status
     const msg = payload?.msg || `请求失败（HTTP ${res.status}）`
-    throw new ApiError(code, msg, res.status)
+    // 透传 data：成本熔断等场景要把 confirmToken 交给调用方才能继续
+    throw new ApiError(code, msg, res.status, payload?.data ?? undefined)
   }
   return (payload?.data ?? undefined) as T
 }

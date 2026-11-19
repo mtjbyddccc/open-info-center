@@ -13,8 +13,18 @@ const username = ref('')
 /** 口令（只在内存，不写任何存储、不落日志） */
 const password = ref('')
 
-/** 自测账号，仅用于点一下快速填登录名；口令统一 123456 */
-const quickAccounts = ['admin', 'chenbaowei', 'george', 'kitty']
+/**
+ * 自测账号，仅用于点一下快速填登录名；口令统一 123456。
+ *
+ * 只用「信息管理中心」的人：
+ *   sam       俞辉波 → ADMIN（提交人 + 撤销放行）
+ *   raphael   汪枫   → AUDITOR（审核人）
+ *   fuxiaobo  符小波 → AUDITOR（审核人 / 数据 Owner）
+ *
+ * 其余部门的账号虽然存在于共享的 sys_user 表里，但没有分配角色，
+ * 登录后是零权限（所有接口 40301），不适合作为联调入口。
+ */
+const quickAccounts = ['sam', 'raphael', 'fuxiaobo']
 
 /** 账号密码登录（唯一登录入口） */
 async function doLogin() {

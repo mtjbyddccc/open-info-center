@@ -27,7 +27,7 @@ import adminApi, {
 
 const auth = useAuthStore()
 
-type TabKey = 'users' | 'role' | 'grant' | 'ds' | 'grants' | 'sensitive' | 'converge' | 'auditor' | 'cfg'
+type TabKey = 'users' | 'role' | 'grant' | 'ds' | 'grants' | 'policy' | 'sensitive' | 'converge' | 'auditor' | 'cfg'
 const tab = ref<TabKey>('users')
 
 const TABS: { key: TabKey; label: string; ready: boolean }[] = [
@@ -36,6 +36,7 @@ const TABS: { key: TabKey; label: string; ready: boolean }[] = [
   { key: 'grant', label: '数据源授权', ready: true },
   { key: 'ds', label: '数据源管理', ready: true },
   { key: 'grants', label: '授权管理台', ready: true },
+  { key: 'policy', label: '审批策略', ready: true },
   { key: 'sensitive', label: '敏感表管理', ready: false },
   { key: 'converge', label: '权限收敛看板', ready: false },
   { key: 'auditor', label: '审核人配置', ready: true },
@@ -353,6 +354,221 @@ function toggleAuditorKind(a: DsAuditorItem) {
 
 const activeAuditorCount = computed(() => audList.value.filter((a) => a.isActive).length)
 
+/* ================= 数据源登记 / 修改 / 凭证轮换 ================= */
+const dsFormShow = ref(false)
+/** 空 = 新增；非空 = 修改该 dsId */
+const dsFormId = ref<number | null>(null)
+const dsFormSaving = ref(false)
+const dsForm = ref({
+  dsCode: '',
+  dsName: '',
+  dbType: 'SQLSERVER',
+  host: '',
+  port: 1433,
+  dbName: '',
+  schemaName: 'dbo',
+  tier: 'L3',
+  status: 'ENABLED',
+  exportRowThreshold: 10000,
+  isStmtWhitelistEnabled: true,
+  roIpWhitelist: '',
+  connectTimeoutSec: 10,
+  maxConnections: 10,
+  remark: '',
+  /** L1↔L3 跨级时必填 */
+  tierChangeReason: '',
+  /** 新增时至少填 RO_READONLY；修改时留空 = 不动凭证 */
+  roUser: '',
+  roPass: '',
+  rwUser: '',
+  rwPass: '',
+})
+
+function resetDsForm() {
+  dsForm.value = {
+    dsCode: '', dsName: '', dbType: 'SQLSERVER', host: '', port: 1433,
+    dbName: '', schemaName: 'dbo', tier: 'L3', status: 'ENABLED',
+    exportRowThreshold: 10000, isStmtWhitelistEnabled: true, roIpWhitelist: '',
+    connectTimeoutSec: 10, maxConnections: 10, remark: '', tierChangeReason: '',
+    roUser: '', roPass: '', rwUser: '', rwPass: '',
+  }
+}
+
+function openDsCreate() {
+  resetDsForm()
+  dsFormId.value = null
+  dsFormShow.value = true
+}
+
+function openDsEdit(d: DatasourceItem) {
+  resetDsForm()
+  dsFormId.value = d.dsId
+  dsForm.value = {
+    ...dsForm.value,
+    dsCode: d.dsCode,
+    dsName: d.dsName,
+    dbType: d.dbType || 'SQLSERVER',
+    host: d.host || '',
+    port: d.port ?? 1433,
+    dbName: d.dbName || '',
+    schemaName: 'dbo',
+    tier: d.tier || 'L3',
+    status: d.status || 'ENABLED',
+    exportRowThreshold: d.exportRowThreshold ?? 10000,
+    isStmtWhitelistEnabled: d.isStmtWhitelistEnabled,
+    remark: d.remark || '',
+  }
+  dsFormShow.value = true
+}
+
+async function saveDsForm() {
+  const f = dsForm.value
+  if (!f.dsCode.trim() || !f.dsName.trim()) return toast('编码与名称必填', 'warn')
+  if (!f.host.trim() || !f.dbName.trim()) return toast('主机与库名必填', 'warn')
+  if (!opReason.value.trim()) return toast('请填写变更原因（审计留痕）', 'warn')
+
+  // 凭证：新增必须配只读账号；修改时为可选
+  const credentials: { credType: string; username: string; password: string }[] = []
+  if (f.roUser.trim() && f.roPass) {
+    credentials.push({ credType: 'RO_READONLY', username: f.roUser.trim(), password: f.roPass })
+  }
+  if (f.rwUser.trim() && f.rwPass) {
+    credentials.push({ credType: 'RW_EXEC', username: f.rwUser.trim(), password: f.rwPass })
+  }
+  if (dsFormId.value == null && !credentials.length) {
+    return toast('新增数据源必须配置 RO_READONLY 只读账号', 'warn')
+  }
+
+  dsFormSaving.value = true
+  try {
+    const payload = {
+      dsCode: f.dsCode.trim(),
+      dsName: f.dsName.trim(),
+      dbType: f.dbType,
+      host: f.host.trim(),
+      port: Number(f.port),
+      dbName: f.dbName.trim(),
+      schemaName: f.dbType === 'SQLSERVER' ? f.schemaName.trim() || null : null,
+      tier: f.tier,
+      status: f.status,
+      exportRowThreshold: Number(f.exportRowThreshold),
+      isStmtWhitelistEnabled: f.isStmtWhitelistEnabled,
+      roIpWhitelist: f.roIpWhitelist.trim() || null,
+      connectTimeoutSec: Number(f.connectTimeoutSec),
+      maxConnections: Number(f.maxConnections),
+      remark: f.remark.trim() || null,
+      credentials: credentials.length ? credentials : undefined,
+      tierChangeReason: f.tierChangeReason.trim() || null,
+      reason: opReason.value.trim(),
+    }
+    if (dsFormId.value == null) {
+      await adminApi.createDatasource(payload)
+      toast('数据源已登记')
+    } else {
+      await adminApi.updateDatasource(dsFormId.value, payload)
+      toast('数据源已更新')
+    }
+    dsFormShow.value = false
+    await loadDatasources()
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '保存失败', 'warn')
+  } finally {
+    dsFormSaving.value = false
+  }
+}
+
+/* ---- 凭证轮换 ---- */
+const rotateShow = ref(false)
+const rotateDsId = ref<number | null>(null)
+const rotateDsName = ref('')
+const rotateType = ref<'RO_READONLY' | 'RW_EXEC' | 'RW_ADMIN'>('RO_READONLY')
+const rotatePass = ref('')
+const rotateSaving = ref(false)
+const credList = ref<import('@/api/admin').DsCredentialItem[]>([])
+const credLoading = ref(false)
+
+async function openRotate(d: DatasourceItem) {
+  rotateDsId.value = d.dsId
+  rotateDsName.value = d.dsName
+  rotateType.value = 'RO_READONLY'
+  rotatePass.value = ''
+  rotateShow.value = true
+  credLoading.value = true
+  try {
+    credList.value = await adminApi.listCredentials(d.dsId)
+  } catch {
+    credList.value = []
+  } finally {
+    credLoading.value = false
+  }
+}
+
+async function doRotate() {
+  if (rotateDsId.value == null) return
+  if (!rotatePass.value) return toast('请输入新口令', 'warn')
+  rotateSaving.value = true
+  try {
+    await adminApi.rotateCredential(rotateDsId.value, rotateType.value, rotatePass.value)
+    toast(`${rotateType.value} 口令已轮换，旧口令立即失效`)
+    rotatePass.value = ''
+    credList.value = await adminApi.listCredentials(rotateDsId.value)
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '轮换失败', 'warn')
+  } finally {
+    rotateSaving.value = false
+  }
+}
+
+/* ================= 审批策略矩阵 ================= */
+const policyRows = ref<import('@/api/admin').PolicyMatrixItem[]>([])
+const policyLoading = ref(false)
+
+async function loadPolicy() {
+  policyLoading.value = true
+  try {
+    policyRows.value = await adminApi.listPolicyMatrix()
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '策略矩阵加载失败', 'warn')
+  } finally {
+    policyLoading.value = false
+  }
+}
+
+/** 就地调整某行（minApprovers / requireOwner / enabled），失败时回滚显示 */
+async function patchPolicy(
+  row: import('@/api/admin').PolicyMatrixItem,
+  patch: { minApprovers?: number; requireOwner?: boolean; enabled?: boolean },
+) {
+  if (!opReason.value.trim()) return toast('请填写变更原因（审计留痕）', 'warn')
+  const next = {
+    minApprovers: patch.minApprovers ?? row.minApprovers,
+    requireOwner: patch.requireOwner ?? row.requireOwner,
+    notifyAuditors: row.notifyAuditors,
+    enabled: patch.enabled ?? row.enabled,
+  }
+  try {
+    const updated = await adminApi.updatePolicyRow(row.id, { ...next, reason: opReason.value.trim() })
+    const i = policyRows.value.findIndex((r) => r.id === row.id)
+    if (i >= 0) policyRows.value[i] = updated
+    toast('策略已更新（仅影响新提交的工单）')
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '策略更新失败', 'warn')
+    await loadPolicy()
+  }
+}
+
+/** 语句类别中文名 */
+const STMT_CLASS_LABEL: Record<string, string> = {
+  READ_ONLY: '只读',
+  NORMAL: '一般变更',
+  HIGH_RISK: '高危',
+}
+
+/** 该行是否受 L1 硬约束（服务端同样校验，这里只是提前提示） */
+function isL1Write(r: import('@/api/admin').PolicyMatrixItem): boolean {
+  return r.dsTier === 'L1' && r.stmtClass !== 'READ_ONLY'
+}
+
 /* ================= 初始化 / 页签切换 ================= */
 async function loadAll() {
   await Promise.all([loadUsers(), loadRoles(), loadDatasources()])
@@ -372,6 +588,8 @@ watch(tab, (t) => {
   if (t === 'users') void loadUsers()
   else if (t === 'role') void loadRoles()
   else if (t === 'grants') void loadAllGrants()
+  else if (t === 'ds') void loadDatasources()
+  else if (t === 'policy') void loadPolicy()
   else if (t === 'auditor' && audDsId.value !== '') void loadAuditors()
 })
 
@@ -582,10 +800,13 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
           </div>
         </div>
 
-        <!-- ============ 4. 数据源管理（只读） ============ -->
+        <!-- ============ 4. 数据源管理（登记 / 修改 / 凭证轮换） ============ -->
         <div v-else-if="tab === 'ds'" class="list-scroll">
-          <div class="perm-tip" style="margin: 10px 12px">
-            平台纳管的业务库接入配置。<b>新增 / 编辑 / 凭证轮换在 Phase 2 提供</b>，当前为只读视图。
+          <div class="filters">
+            <button class="btn btn-primary btn-sm" @click="openDsCreate">＋ 登记数据源</button>
+            <span style="font-size: 12px; color: var(--text-2)">
+              口令只在本页出现一次，AES-256-GCM 加密落库后不可再读取 —— 忘记只能轮换
+            </span>
           </div>
           <table class="table">
             <thead>
@@ -599,6 +820,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
                 <th class="num">导出阈值</th>
                 <th>放行名单</th>
                 <th>状态</th>
+                <th style="width: 150px">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -624,14 +846,101 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
                     {{ d.status === 'ENABLED' ? '启用' : '停用' }}
                   </span>
                 </td>
+                <td class="nowrap">
+                  <button class="btn btn-sm" style="margin-right: 4px" @click="openDsEdit(d)">编辑</button>
+                  <button class="btn btn-sm" @click="openRotate(d)">凭证</button>
+                </td>
               </tr>
               <tr v-if="!dsList.length && !dsLoading">
-                <td colspan="9" class="loading-cell">平台尚未纳管任何数据源</td>
+                <td colspan="10" class="loading-cell">平台尚未纳管任何数据源</td>
               </tr>
             </tbody>
           </table>
           <div class="pager" style="border-top: 1px solid var(--border)">
-            账号分离：L1/L2 只读账号下发客户端、变更执行账号仅服务端持有；L3 下发读写账号（写操作直连执行，仅上报操作日志）。
+            账号分离：RO_READONLY 用于工作台查询、RW_EXEC 仅服务端执行工单时使用；两者都不下发客户端（模型 B）。
+          </div>
+        </div>
+
+        <!-- ============ 6. 审批策略矩阵 ============ -->
+        <div v-else-if="tab === 'policy'" class="list-scroll">
+          <div class="perm-tip" style="margin: 10px 12px">
+            「库分级 × 语句类别 → 需要几个人审批」。改动<b>只影响新提交</b>的工单，
+            已提工单的判定是提交时快照，不回溯重算。
+            <br />硬约束：免审批（0 人）仅允许 <b>L3 + 一般变更</b>；L1 的写操作必须 ≥ 2 人且含 Owner。
+          </div>
+          <table class="table">
+            <thead>
+              <tr>
+                <th>分级</th>
+                <th>语句类别</th>
+                <th style="width: 190px">最少审批人数</th>
+                <th style="width: 110px">须含 Owner</th>
+                <th style="width: 100px">企微通知</th>
+                <th style="width: 100px">启用</th>
+                <th>最近修改</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in policyRows" :key="r.id">
+                <td>
+                  <span class="badge" :class="TIER_CLASS[r.dsTier] || 'b-gray'">
+                    {{ r.dsTier }} {{ TIER_LABEL[r.dsTier] || '' }}
+                  </span>
+                </td>
+                <td>
+                  <span
+                    class="badge"
+                    :class="r.stmtClass === 'HIGH_RISK' ? 'b-red' : r.stmtClass === 'NORMAL' ? 'b-amber' : 'b-gray'"
+                  >
+                    {{ STMT_CLASS_LABEL[r.stmtClass] || r.stmtClass }}
+                  </span>
+                </td>
+                <td>
+                  <select
+                    :value="r.minApprovers"
+                    style="width: 100%"
+                    @change="patchPolicy(r, { minApprovers: Number(($event.target as HTMLSelectElement).value) })"
+                  >
+                    <option
+                      v-for="n in 11"
+                      :key="n - 1"
+                      :value="n - 1"
+                      :disabled="n - 1 === 0 && !(r.dsTier === 'L3' && r.stmtClass === 'NORMAL')"
+                    >
+                      {{ n - 1 === 0 ? '0 · 免审批' : `${n - 1} 人` }}
+                    </option>
+                  </select>
+                </td>
+                <td>
+                  <span class="badge" :class="r.requireOwner ? 'b-green' : 'b-gray'">
+                    {{ r.requireOwner ? '是' : '否' }}
+                  </span>
+                  <div v-if="isL1Write(r)" style="font-size: 11px; color: var(--text-3)">L1 强制</div>
+                </td>
+                <td>
+                  <span class="badge" :class="r.notifyAuditors ? 'b-blue' : 'b-gray'">
+                    {{ r.notifyAuditors ? '开' : '关' }}
+                  </span>
+                </td>
+                <td>
+                  <button class="btn btn-sm" @click="patchPolicy(r, { enabled: !r.enabled })">
+                    <span class="badge" :class="r.enabled ? 'b-green' : 'b-red'">
+                      {{ r.enabled ? '启用' : '停用' }}
+                    </span>
+                  </button>
+                </td>
+                <td class="nowrap">
+                  {{ r.updatedByName || '—' }}
+                  <div style="font-size: 11px; color: var(--text-3)">{{ r.updatedAt || '' }}</div>
+                </td>
+              </tr>
+              <tr v-if="!policyRows.length && !policyLoading">
+                <td colspan="7" class="loading-cell">策略矩阵为空（Flyway 种子应已有 9 行）</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="pager" style="border-top: 1px solid var(--border)">
+            停用的行在判定时跳过 —— 跳过后按「缺配置」fail-safe 处理（2 人 + 必须 Owner）。
           </div>
         </div>
 
@@ -844,6 +1153,173 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
       <template #footer>
         <button class="btn" @click="roleEditShow = false">取消</button>
         <button class="btn btn-primary" @click="saveRoles">保存</button>
+      </template>
+    </AppModal>
+
+    <!-- 数据源登记 / 修改弹窗 -->
+    <AppModal
+      :show="dsFormShow"
+      wide
+      :title="dsFormId == null ? '登记数据源' : `修改数据源 · ${dsForm.dsName}`"
+      @close="dsFormShow = false"
+    >
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px">
+        <div class="field">
+          <label>业务编码 <span class="req">*</span></label>
+          <input v-model="dsForm.dsCode" class="input" placeholder="如 ctd-test-db（全局唯一）" />
+        </div>
+        <div class="field">
+          <label>显示名 <span class="req">*</span></label>
+          <input v-model="dsForm.dsName" class="input" placeholder="如 CTD 测试库" />
+        </div>
+        <div class="field">
+          <label>数据库类型 <span class="req">*</span></label>
+          <select v-model="dsForm.dbType" class="input">
+            <option value="SQLSERVER">SQL Server</option>
+            <option value="MYSQL">MySQL</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>分级 <span class="req">*</span></label>
+          <select v-model="dsForm.tier" class="input">
+            <option value="L1">L1 · 核心生产库</option>
+            <option value="L2">L2 · 一般业务库</option>
+            <option value="L3">L3 · 开发测试库</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>主机 <span class="req">*</span></label>
+          <input v-model="dsForm.host" class="input" placeholder="192.168.0.117" />
+        </div>
+        <div class="field">
+          <label>端口 <span class="req">*</span></label>
+          <input v-model.number="dsForm.port" class="input" type="number" placeholder="1433" />
+        </div>
+        <div class="field">
+          <label>库名 <span class="req">*</span></label>
+          <input v-model="dsForm.dbName" class="input" placeholder="ctd_test" />
+        </div>
+        <div class="field">
+          <label>Schema（仅 SQL Server）</label>
+          <input v-model="dsForm.schemaName" class="input" placeholder="dbo" :disabled="dsForm.dbType !== 'SQLSERVER'" />
+        </div>
+        <div class="field">
+          <label>导出行数阈值</label>
+          <input v-model.number="dsForm.exportRowThreshold" class="input" type="number" />
+        </div>
+        <div class="field">
+          <label>状态</label>
+          <select v-model="dsForm.status" class="input">
+            <option value="ENABLED">启用</option>
+            <option value="DISABLED">停用（该库授权即时失效）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>只读凭证来源 IP 白名单</label>
+          <input v-model="dsForm.roIpWhitelist" class="input" placeholder="192.168.0.0/16" />
+        </div>
+        <div class="field">
+          <label>语句放行名单</label>
+          <select v-model="dsForm.isStmtWhitelistEnabled" class="input">
+            <option :value="true">启用（命中名单可免审）</option>
+            <option :value="false">关闭（全部每次都审批）</option>
+          </select>
+        </div>
+        <div class="field" style="grid-column: 1 / -1">
+          <label>备注</label>
+          <input v-model="dsForm.remark" class="input" placeholder="可选" />
+        </div>
+        <div v-if="dsFormId != null" class="field" style="grid-column: 1 / -1">
+          <label>分级变更原因（L1 ↔ L3 跨级时必填）</label>
+          <input v-model="dsForm.tierChangeReason" class="input" placeholder="跨核心生产与开发测试，属敏感操作" />
+        </div>
+      </div>
+
+      <div class="card-title" style="margin-top: 14px">
+        账号凭证
+        <span class="sub">
+          {{ dsFormId == null ? '新增必须配置 RO_READONLY' : '留空 = 不改现有口令' }}
+        </span>
+      </div>
+      <div style="display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 10px">
+        <div class="field">
+          <label>RO_READONLY 账号</label>
+          <input v-model="dsForm.roUser" class="input" placeholder="只读账号名" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label>RO_READONLY 口令</label>
+          <input v-model="dsForm.roPass" class="input" type="password" autocomplete="new-password" />
+        </div>
+        <div class="field">
+          <label>RW_EXEC 账号</label>
+          <input v-model="dsForm.rwUser" class="input" placeholder="执行账号名（可空）" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label>RW_EXEC 口令</label>
+          <input v-model="dsForm.rwPass" class="input" type="password" autocomplete="new-password" />
+        </div>
+      </div>
+
+      <div class="risk-line risk-MID" style="margin-top: 10px">
+        <b style="flex: none">安全</b>
+        <span>
+          口令只在本请求中出现一次，服务端 AES-256-GCM 加密后落库，之后<b>任何人（含管理员）都无法读回</b>。
+          忘记口令的唯一处理方式是「凭证 → 轮换」。
+        </span>
+      </div>
+
+      <template #footer>
+        <button class="btn" @click="dsFormShow = false">取消</button>
+        <button class="btn btn-primary" :disabled="dsFormSaving" @click="saveDsForm">
+          {{ dsFormSaving ? '保存中…' : '保存' }}
+        </button>
+      </template>
+    </AppModal>
+
+    <!-- 凭证轮换弹窗 -->
+    <AppModal :show="rotateShow" :title="`凭证管理 · ${rotateDsName}`" @close="rotateShow = false">
+      <div class="card-title">已配置账号<span class="sub">只显示账号类型与轮换时间，不含口令</span></div>
+      <table class="table" style="margin-bottom: 12px">
+        <thead>
+          <tr><th>类型</th><th>账号名</th><th>状态</th><th>上次轮换</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="c in credList" :key="c.credId">
+            <td><span class="badge b-blue">{{ c.credType }}</span></td>
+            <td class="num">{{ c.username }}</td>
+            <td>
+              <span class="badge" :class="c.status === 'ACTIVE' ? 'b-green' : 'b-gray'">{{ c.status }}</span>
+            </td>
+            <td class="num nowrap">{{ c.lastRotatedAt || '—' }}</td>
+          </tr>
+          <tr v-if="!credList.length && !credLoading">
+            <td colspan="4" class="loading-cell">该数据源还没有任何凭证</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="field">
+        <label>轮换类型</label>
+        <select v-model="rotateType" class="input">
+          <option value="RO_READONLY">RO_READONLY（工作台查询用）</option>
+          <option value="RW_EXEC">RW_EXEC（工单执行用）</option>
+          <option value="RW_ADMIN">RW_ADMIN（视图代理 / 收敛用）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>新口令 <span class="req">*</span></label>
+        <input v-model="rotatePass" class="input" type="password" autocomplete="new-password" />
+      </div>
+      <div class="risk-line risk-HIGH">
+        <b style="flex: none">注意</b>
+        <span>轮换后<b>旧口令立即失效</b>。若目标库账号口令没同步改，下一次查询/执行会失败。</span>
+      </div>
+
+      <template #footer>
+        <button class="btn" @click="rotateShow = false">关闭</button>
+        <button class="btn btn-primary" :disabled="rotateSaving" @click="doRotate">
+          {{ rotateSaving ? '轮换中…' : '执行轮换' }}
+        </button>
       </template>
     </AppModal>
   </section>

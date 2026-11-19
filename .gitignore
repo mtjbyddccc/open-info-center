@@ -61,6 +61,14 @@ _smoke.js
 *-shot.png
 *-smoke.png
 
+# 根目录下的临时排查脚本与数据备份（含人名/密文，绝不入库）
+# 规律：`_xxx.java` / `_xxx.mjs` / `_xxx.sql` 都是用完即删的一次性产物
+/_*.java
+/_*.mjs
+/_*.js
+/_*.sql
+/_*.log
+
 # ============ 原型截图产物（不入库） ============
 prototype/_shots/
 

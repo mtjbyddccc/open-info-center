@@ -26,4 +26,17 @@ public interface PolicyApprovalMatrixMapper {
 
     /** 全部矩阵行（管理台视图用，按 tier、class 排序） */
     List<PolicyApprovalMatrix> selectAll();
+
+    /** 按主键查询（管理台逐行修改前的读取） */
+    PolicyApprovalMatrix selectById(@Param("id") Long id);
+
+    /**
+     * 逐行修改矩阵（契约 `05-admin.md` §6.2）。
+     *
+     * <p>{@code ds_tier} / {@code stmt_class} <b>不可改</b>：唯一键 {@code uk_tier_class}
+     * 的组合变更等于删行重建，不提供该能力。
+     *
+     * @return 受影响行数
+     */
+    int update(@Param("m") PolicyApprovalMatrix m);
 }

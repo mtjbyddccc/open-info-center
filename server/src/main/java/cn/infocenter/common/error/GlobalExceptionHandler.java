@@ -37,9 +37,14 @@ public class GlobalExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
     @ExceptionHandler(BizException.class)
-    public ResponseEntity<ApiResponse<Void>> handleBiz(BizException ex, HttpServletRequest req) {
+    public ResponseEntity<ApiResponse<Object>> handleBiz(BizException ex, HttpServletRequest req) {
         ErrorCode ec = ex.getErrorCode();
         log.warn("业务异常 [{}] {} {} -> {}", ec.getCode(), req.getMethod(), req.getRequestURI(), ex.getMessage());
+        // 带 data 的业务异常（如成本熔断的 confirmToken）必须把 data 透传出去，
+        // 否则客户端拿不到继续所需的凭据，只能重复收到同一个失败。
+        if (ex.getData() != null) {
+            return ResponseEntity.status(ec.getHttpStatus()).body(ApiResponse.fail(ec, ex.getMessage(), ex.getData()));
+        }
         return ResponseEntity.status(ec.getHttpStatus()).body(ApiResponse.fail(ec, ex.getMessage()));
     }
 

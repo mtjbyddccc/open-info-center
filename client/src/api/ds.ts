@@ -51,6 +51,41 @@ export const dsApi = {
   listForCurrentUser(): Promise<DsView[]> {
     return request<DsView[]>('/datasources')
   },
+
+  /**
+   * 库表结构浏览：该数据源下的全部表。
+   *
+   * 服务端用**只读账号**查 `information_schema` / `INFORMATION_SCHEMA`，
+   * 客户端只拿到表名与列数，拿不到任何连接信息。
+   * 先过第一道闸门：没授权的人连表名都看不见。
+   */
+  listTables(dsId: number): Promise<DsTableItem[]> {
+    return request<DsTableItem[]>(`/datasources/${dsId}/tables`)
+  },
+
+  /**
+   * 单表字段清单（展开表时按需拉取，避免一次拉全库上万字段）。
+   */
+  listColumns(dsId: number, tableName: string): Promise<DsColumnItem[]> {
+    return request<DsColumnItem[]>(
+      `/datasources/${dsId}/tables/${encodeURIComponent(tableName)}/columns`,
+    )
+  },
+}
+
+/** 表清单项 */
+export interface DsTableItem {
+  schema?: string | null
+  table: string
+  columnCount: number
+}
+
+/** 字段清单项 */
+export interface DsColumnItem {
+  column: string
+  dataType: string
+  nullable: boolean
+  position: number
 }
 
 export default dsApi

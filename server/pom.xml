@@ -54,6 +54,19 @@
       <scope>runtime</scope>
     </dependency>
 
+    <!--
+      目标库 SQL Server（ms-report-db 等）的 JDBC 驱动。
+      缺了它 `DriverManager.getConnection` 会抛 "No suitable driver"，
+      工单执行 / 查询代执行在 SQL Server 库上就完全不可用。
+      scope=runtime：编译期不需要直接引用驱动类，只在运行时由 DriverManager 加载。
+    -->
+    <dependency>
+      <groupId>com.microsoft.sqlserver</groupId>
+      <artifactId>mssql-jdbc</artifactId>
+      <version>12.8.1.jre11</version>
+      <scope>runtime</scope>
+    </dependency>
+
     <!-- 迁移：直接复用 doc/db_design/sql/001~006 -->
     <dependency>
       <groupId>org.flywaydb</groupId>

@@ -126,4 +126,40 @@ public final class AdminDtos {
             String auditorKind,
             boolean isActive) {
     }
+
+    /**
+     * 数据源凭证视图（§3.1 明细）—— <b>不含任何口令字段</b>。
+     *
+     * <p>只回答「配了几类账号、叫什么名字、什么时候轮换过」，
+     * 口令本身入库后不可读，连管理员也拿不回来。
+     *
+     * @param credType      RO_READONLY / RW_EXEC / RW_ADMIN
+     * @param status        ACTIVE / ROTATING / DISABLED
+     * @param lastRotatedAt 上次轮换时间
+     */
+    public record DsCredentialItem(
+            Long credId,
+            String credType,
+            String username,
+            String status,
+            String lastRotatedAt) {
+    }
+
+    /**
+     * 策略矩阵行（§6.1）。
+     *
+     * @param minApprovers 0=免审批 / 1=单人 / ≥2=会签
+     * @param requireOwner 审批人里是否必须含 1 名数据 Owner
+     */
+    public record PolicyMatrixItem(
+            Long id,
+            String dsTier,
+            String stmtClass,
+            int minApprovers,
+            boolean requireOwner,
+            boolean notifyAuditors,
+            boolean enabled,
+            String updatedByName,
+            String updatedAt) {
+    }
 }

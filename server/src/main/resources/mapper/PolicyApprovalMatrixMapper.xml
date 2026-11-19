@@ -23,4 +23,25 @@
         ORDER BY `id`
     </select>
 
+    <select id="selectById" resultType="cn.infocenter.domain.entity.PolicyApprovalMatrix">
+        SELECT <include refid="cols"/>
+        FROM `policy_approval_matrix`
+        WHERE `id` = #{id}
+    </select>
+
+    <!--
+      逐行修改：ds_tier / stmt_class 不在 SET 里（组合即唯一键，不允许变更）。
+      notify_auditors / enabled 用 COALESCE 实现「不传则保持原值」。
+    -->
+    <update id="update">
+        UPDATE `policy_approval_matrix`
+        SET `min_approvers`   = #{m.minApprovers},
+            `require_owner`   = #{m.requireOwner},
+            `notify_auditors` = COALESCE(#{m.notifyAuditors}, `notify_auditors`),
+            `enabled`         = COALESCE(#{m.enabled}, `enabled`),
+            `updated_by`      = #{m.updatedBy},
+            `updated_at`      = NOW(3)
+        WHERE `id` = #{m.id}
+    </update>
+
 </mapper>

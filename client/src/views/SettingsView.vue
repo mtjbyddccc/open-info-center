@@ -1,33 +1,35 @@
 <script setup lang="ts">
 /**
  * SettingsView · 设置
- * 会话信息 / 凭证状态 / 在线设备 / 检查更新 / 退出登录
+ * 会话信息 / 我的授权 / 检查更新 / 退出登录
+ *
+ * 全部字段来自真实登录态与 `/me/grants`，没有硬编码的假设备列表
+ * （Phase 1 没有会话表，做不出可信的「在线设备」，所以不做而不是放假数据）。
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
-import api from '@/mock/api'
+import { meApi, groupGrants } from '@/api/me'
 
 const auth = useAuthStore()
 const router = useRouter()
 
+/** 生效授权数据源数 */
 const grantCount = ref(0)
-const hitCount = ref(0)
-const devices = ref([
-  { name: '本机 · Windows 11', ip: '192.168.3.21', at: '10-22 09:12', self: true },
-  { name: '办公笔记本 · Win10', ip: '192.168.3.45', at: '10-21 16:40', self: false },
-])
+/** 表级单独授权行数 */
+const tableRowCount = ref(0)
+const grantsLoading = ref(true)
 
 onMounted(async () => {
-  const key = auth.currentUser?.key
-  if (!key) return
   try {
-    const gs = await api.grant.listMine(key)
-    grantCount.value = gs.filter((g) => g.status === 'APPROVED').length
-    hitCount.value = gs.reduce((s, g) => s + g.used, 0)
+    const groups = groupGrants(await meApi.myGrants())
+    grantCount.value = groups.filter((g) => g.effective).length
+    tableRowCount.value = groups.reduce((s, g) => s + g.tableRows.length, 0)
   } catch {
-    /* 授权域尚未接入服务端，失败不影响会话展示 */
+    /* 授权读取失败不影响会话信息展示 */
+  } finally {
+    grantsLoading.value = false
   }
 })
 
@@ -43,11 +45,6 @@ const expiresTxt = computed(() =>
 
 /** 功能权限点（驱动菜单可见性） */
 const permsTxt = computed(() => (auth.perms.length ? auth.perms.join(' / ') : '无（零权限）'))
-
-function revokeDevice(i: number) {
-  devices.value.splice(i, 1)
-  toast('该设备会话已吊销')
-}
 
 async function logout() {
   await auth.logout()
@@ -95,43 +92,29 @@ async function logout() {
           </div>
 
           <div class="card">
-            <div class="card-title">我的授权<span class="sub">可写集合与命中统计</span></div>
+            <div class="card-title">我的授权<span class="sub">库表授权由管理员配置</span></div>
             <div class="card-body info-list">
-              <div class="row"><span class="k">生效授权</span><span class="v">{{ grantCount }} 条</span></div>
-              <div class="row"><span class="k">免审命中</span><span class="v">{{ hitCount }} 次</span></div>
               <div class="row">
-                <span class="k">行范围强制</span>
-                <span class="v">视图代理（MySQL）· PG RLS —— 数据库层强制，客户端绕不过</span>
+                <span class="k">生效数据源</span>
+                <span class="v">{{ grantsLoading ? '加载中…' : `${grantCount} 个` }}</span>
+              </div>
+              <div class="row">
+                <span class="k">表级授权行</span>
+                <span class="v">{{ grantsLoading ? '加载中…' : `${tableRowCount} 条` }}</span>
+              </div>
+              <div class="row">
+                <span class="k">详细清单</span>
+                <span class="v">
+                  <button class="btn btn-sm" @click="router.push({ name: 'my-grants' })">查看我的权限</button>
+                </span>
               </div>
             </div>
           </div>
 
           <div class="card">
             <div class="card-body">
-              <button class="btn btn-danger" @click="logout">退出登录（吊销会话并销毁内存凭证）</button>
+              <button class="btn btn-danger" @click="logout">退出登录（销毁内存凭证）</button>
             </div>
-          </div>
-        </div>
-
-        <div class="r">
-          <div class="card">
-            <div class="card-title">在线设备<span class="sub">凭证随会话下发，可远程吊销</span></div>
-            <table class="table">
-              <thead>
-                <tr><th>设备</th><th>IP</th><th>登录时间</th><th></th></tr>
-              </thead>
-              <tbody>
-                <tr v-for="(d, i) in devices" :key="d.ip">
-                  <td>{{ d.name }}</td>
-                  <td class="num">{{ d.ip }}</td>
-                  <td class="num">{{ d.at }}</td>
-                  <td>
-                    <span v-if="d.self" class="badge b-green">当前会话</span>
-                    <button v-else class="btn btn-sm" @click="revokeDevice(i)">下线</button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
           </div>
         </div>
       </div>

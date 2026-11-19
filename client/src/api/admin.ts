@@ -103,6 +103,67 @@ export interface AuditorUpsertItem {
   isActive?: boolean
 }
 
+/** 数据源凭证明细（**不含口令**，口令入库后不可读） */
+export interface DsCredentialItem {
+  credId: number
+  /** RO_READONLY / RW_EXEC / RW_ADMIN */
+  credType: string
+  username: string
+  /** ACTIVE / ROTATING / DISABLED */
+  status: string
+  lastRotatedAt?: string | null
+}
+
+/** 登记 / 修改数据源时的凭证入参（口令只在此处出现一次） */
+export interface DsCredentialUpsert {
+  /** RO_READONLY / RW_EXEC / RW_ADMIN */
+  credType: string
+  username: string
+  password: string
+}
+
+export interface DsUpsertRequest {
+  dsCode: string
+  dsName: string
+  /** MYSQL / SQLSERVER */
+  dbType: string
+  host: string
+  port: number
+  dbName: string
+  schemaName?: string | null
+  /** L1 / L2 / L3 */
+  tier: string
+  exportRowThreshold?: number
+  isStmtWhitelistEnabled?: boolean
+  roIpWhitelist?: string | null
+  connectTimeoutSec?: number
+  maxConnections?: number
+  remark?: string | null
+  /** ENABLED / DISABLED；修改时可空 = 不改 */
+  status?: string | null
+  /** 修改时可空 = 不动凭证；非空按 credType 整体替换口令 */
+  credentials?: DsCredentialUpsert[]
+  /** L1↔L3 跨级变更必填 */
+  tierChangeReason?: string | null
+  reason: string
+}
+
+/** 策略矩阵行（库分级 × 语句类别 → 审批人数） */
+export interface PolicyMatrixItem {
+  id: number
+  /** L1 / L2 / L3 */
+  dsTier: string
+  /** READ_ONLY / NORMAL / HIGH_RISK */
+  stmtClass: string
+  /** 0=免审批 / 1=单人 / ≥2=会签 */
+  minApprovers: number
+  requireOwner: boolean
+  notifyAuditors: boolean
+  enabled: boolean
+  updatedByName?: string | null
+  updatedAt?: string | null
+}
+
 /* ---------------- 工具 ---------------- */
 
 function qs(params: Record<string, unknown>): string {
@@ -176,6 +237,71 @@ export const adminApi = {
    */
   listDatasources(): Promise<DatasourceItem[]> {
     return request<DatasourceItem[]>('/admin/datasources')
+  },
+
+  /* ---- §3 数据源管理（登记 / 修改 / 轮换） ---- */
+
+  /**
+   * 登记数据源。
+   *
+   * 口令在本请求里只出现一次，服务端 AES-256-GCM 加密落库后**不可再读取**，
+   * 所以没有「查看口令」接口 —— 忘了只能轮换。
+   */
+  createDatasource(payload: DsUpsertRequest): Promise<DatasourceItem> {
+    return request<DatasourceItem>('/admin/datasources', { method: 'POST', body: payload })
+  },
+
+  /**
+   * 修改数据源。
+   *
+   * 三类变更各自留痕：`tier` → TIER_CHANGE（L1↔L3 须给理由）、
+   * `isStmtWhitelistEnabled` → WHITELIST_TOGGLE、`status` → STATUS_CHANGE。
+   */
+  updateDatasource(dsId: number, payload: DsUpsertRequest): Promise<DatasourceItem> {
+    return request<DatasourceItem>(`/admin/datasources/${dsId}`, { method: 'PUT', body: payload })
+  },
+
+  /** 轮换指定类型凭证的口令（旧口令即刻失效） */
+  rotateCredential(
+    dsId: number,
+    credType: 'RO_READONLY' | 'RW_EXEC' | 'RW_ADMIN',
+    newPassword: string,
+  ): Promise<{ credType: string; status: string; lastRotatedAt: string }> {
+    return request<{ credType: string; status: string; lastRotatedAt: string }>(
+      `/admin/datasources/${dsId}/credentials/rotate`,
+      { method: 'POST', body: { credType, newPassword } },
+    )
+  },
+
+  /** 查看某数据源已配置的账号类型与轮换时间（**不含口令**） */
+  listCredentials(dsId: number): Promise<DsCredentialItem[]> {
+    return request<DsCredentialItem[]>(`/admin/datasources/${dsId}/credentials`)
+  },
+
+  /* ---- §6 审批策略矩阵 ---- */
+
+  /** 查看全部 9 行（L1/L2/L3 × READ_ONLY/NORMAL/HIGH_RISK） */
+  listPolicyMatrix(): Promise<PolicyMatrixItem[]> {
+    return request<PolicyMatrixItem[]>('/admin/policy-matrix')
+  },
+
+  /**
+   * 逐行修改矩阵。
+   *
+   * `dsTier / stmtClass` 不可改（组合即唯一键）。服务端硬约束：
+   * `minApprovers=0` 仅允许 L3+NORMAL；L1 非只读行必须 ≥2 且 requireOwner。
+   */
+  updatePolicyRow(
+    id: number,
+    payload: {
+      minApprovers: number
+      requireOwner: boolean
+      notifyAuditors?: boolean
+      enabled?: boolean
+      reason: string
+    },
+  ): Promise<PolicyMatrixItem> {
+    return request<PolicyMatrixItem>(`/admin/policy-matrix/${id}`, { method: 'PUT', body: payload })
   },
 
   /** 授权清单（分页） */

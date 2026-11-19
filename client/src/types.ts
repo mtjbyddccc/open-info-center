@@ -247,7 +247,7 @@ export interface DictItem {
   c: string
 }
 
-/** mock API 统一响应 */
+/** 服务端统一响应包装（与 `ApiResponse` 一致：code=0 为成功） */
 export interface ApiResult<T> {
   code: number
   msg: string

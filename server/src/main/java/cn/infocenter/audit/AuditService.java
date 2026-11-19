@@ -116,6 +116,45 @@ public class AuditService {
     }
 
     // ------------------------------------------------------------------
+    // 配置变更（DATASOURCE / POLICY / AUDITOR 等）
+    // ------------------------------------------------------------------
+
+    /**
+     * 写一条<b>带前后值</b>的配置变更日志。
+     *
+     * <p>与 {@link #record} 的区别：这里能落 {@code from_value / to_value / extra} 三列。
+     * 分级变更（{@code TIER_CHANGE}）靠 from/to 回答「从哪一级改到哪一级」，
+     * 策略矩阵翻动靠 {@code extra} 记「哪些字段从什么改成了什么」——
+     * 只写一句 detail 的话，事后追查无法还原具体差异。
+     *
+     * @param dsId  涉及的数据源，可空（策略矩阵行没有具体库）
+     * @param extra 扩展明细，建议 JSON 字符串
+     */
+    public void recordConfig(AuditCategory category, String action, AuditBizType bizType,
+                             Long bizId, String bizNo, Long dsId, String dsName,
+                             String fromValue, String toValue, String detail, String extra,
+                             LoginUser operator) {
+        AuditChangeLog entry = base(category, action, AuditSource.SERVER);
+        entry.setBizType(bizType);
+        entry.setBizId(bizId);
+        entry.setBizNo(bizNo);
+        entry.setDsId(dsId);
+        entry.setDsName(dsName);
+        entry.setFromValue(fromValue);
+        entry.setToValue(toValue);
+        entry.setDetail(detail);
+        entry.setExtra(extra);
+        if (operator != null) {
+            entry.setUserId(operator.userId());
+            entry.setUserName(operator.name());
+            entry.setDeptName(operator.deptName());
+            entry.setOperatorRole(operatorRoleOf(operator));
+            entry.setClientVersion(operator.clientVersion());
+        }
+        write(entry);
+    }
+
+    // ------------------------------------------------------------------
     // 工单流转（category = TICKET，兼工单时间线数据源）
     // ------------------------------------------------------------------
 

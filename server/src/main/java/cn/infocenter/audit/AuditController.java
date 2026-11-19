@@ -1,19 +1,30 @@
 package cn.infocenter.audit;
 
 import cn.infocenter.audit.dto.AuditQueryParam;
+import cn.infocenter.audit.dto.AuditReportRequests.BatchQueryLogReport;
+import cn.infocenter.audit.dto.AuditReportRequests.BatchReportResult;
 import cn.infocenter.common.api.ApiResponse;
 import cn.infocenter.common.api.PageResult;
 import cn.infocenter.common.error.BizException;
 import cn.infocenter.common.error.ErrorCode;
+import cn.infocenter.common.web.ClientIp;
 import cn.infocenter.domain.entity.AuditChangeLog;
 import cn.infocenter.domain.entity.AuditExportLog;
 import cn.infocenter.domain.entity.AuditQueryLog;
 import cn.infocenter.mapper.AuditChangeLogMapper;
 import cn.infocenter.mapper.AuditExportLogMapper;
 import cn.infocenter.mapper.AuditQueryLogMapper;
+import cn.infocenter.query.QueryExportService;
+import cn.infocenter.query.dto.QueryRequests.AuditExportLogReport;
 import cn.infocenter.security.ClientPerms;
+import cn.infocenter.security.CurrentUserHolder;
+import cn.infocenter.security.LoginUser;
 import cn.infocenter.security.RequiresPerm;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -51,13 +62,19 @@ public class AuditController {
     private final AuditQueryLogMapper queryLogMapper;
     private final AuditChangeLogMapper changeLogMapper;
     private final AuditExportLogMapper exportLogMapper;
+    private final AuditBatchService batchService;
+    private final QueryExportService queryExportService;
 
     public AuditController(AuditQueryLogMapper queryLogMapper,
                            AuditChangeLogMapper changeLogMapper,
-                           AuditExportLogMapper exportLogMapper) {
+                           AuditExportLogMapper exportLogMapper,
+                           AuditBatchService batchService,
+                           QueryExportService queryExportService) {
         this.queryLogMapper = queryLogMapper;
         this.changeLogMapper = changeLogMapper;
         this.exportLogMapper = exportLogMapper;
+        this.batchService = batchService;
+        this.queryExportService = queryExportService;
     }
 
     /**
@@ -240,6 +257,43 @@ public class AuditController {
             records.add(m);
         }
         return ApiResponse.ok(PageResult.of(records, total, qPage(page), qSize(size)));
+    }
+
+    // ------------------------------------------------------------------
+    // §3 客户端导出事件上报
+    // ------------------------------------------------------------------
+
+    /**
+     * 导出事件上报（§3）。
+     *
+     * <p>与 {@code POST /api/v1/exports} <b>是同一个接口</b>（契约原文如此），
+     * 这里提供审计域下的等价入口，便于客户端按「审计上报」语义组织代码。
+     * 全部校验逻辑复用 {@link QueryExportService#reportExport}，不另立真相。
+     */
+    @PostMapping("/exports")
+    @RequiresPerm(ClientPerms.EXPORT)
+    public ApiResponse<Void> reportExport(@Valid @RequestBody AuditExportLogReport req,
+                                          HttpServletRequest request) {
+        LoginUser me = CurrentUserHolder.require();
+        queryExportService.reportExport(me, req, ClientIp.of(request));
+        return ApiResponse.ok();
+    }
+
+    // ------------------------------------------------------------------
+    // §4 查询日志批量补报
+    // ------------------------------------------------------------------
+
+    /**
+     * 批量补报（§4）。断网恢复后的唯一批量入口。
+     *
+     * <p>幂等键 {@code clientBatchId + userId}；批内任一条指向未授权数据源 → 整批拒收（40302）。
+     */
+    @PostMapping("/query-logs/batch")
+    @RequiresPerm(ClientPerms.WB)
+    public ApiResponse<BatchReportResult> batchReport(@Valid @RequestBody BatchQueryLogReport req,
+                                                      HttpServletRequest request) {
+        LoginUser me = CurrentUserHolder.require();
+        return ApiResponse.ok(batchService.report(me, req, ClientIp.of(request)));
     }
 
     // ------------------------------------------------------------------

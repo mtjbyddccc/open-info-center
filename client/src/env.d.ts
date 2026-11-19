@@ -10,8 +10,6 @@ declare module '*.vue' {
 interface ImportMetaEnv {
   /** 服务端 API 前缀（含 /api/v1），如 http://127.0.0.1:8099/api/v1 */
   readonly VITE_API_BASE_URL: string
-  /** 是否走本地 mock 数据（阶段 2 接真实服务端后置 false） */
-  readonly VITE_USE_MOCK: string
   /** 上报给服务端的客户端协议版本（默认 1.0.0，低于服务端最低版本会被拒登） */
   readonly VITE_CLIENT_VERSION: string
 }

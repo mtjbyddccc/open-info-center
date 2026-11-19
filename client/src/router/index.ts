@@ -19,19 +19,6 @@ const routes: RouteRecordRaw[] = [
       { path: 'tickets/new', name: 'ticket-new', component: () => import('@/views/tickets/TicketNewView.vue'), meta: { title: '新建工单' } },
       { path: 'tickets/:no', name: 'ticket-detail', component: () => import('@/views/tickets/TicketDetailView.vue'), meta: { title: '工单详情' } },
       { path: 'grants', name: 'my-grants', component: () => import('@/views/grants/MyGrantsView.vue'), meta: { title: '我的权限' } },
-      { path: 'grants/apply', name: 'grant-apply', component: () => import('@/views/grants/GrantApplyView.vue'), meta: { title: '申请授权' } },
-      {
-        path: 'grants/approvals',
-        name: 'grant-approvals',
-        component: () => import('@/views/grants/GrantApprovalsView.vue'),
-        meta: { title: '授权审批', roles: ['AUDITOR', 'ADMIN'] },
-      },
-      {
-        path: 'grants/requests/:id',
-        name: 'grant-detail',
-        component: () => import('@/views/grants/GrantDetailView.vue'),
-        meta: { title: '授权申请详情', roles: ['AUDITOR', 'ADMIN'] },
-      },
       {
         path: 'audit',
         name: 'audit',

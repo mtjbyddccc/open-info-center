@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.infocenter.mapper.AuditQueryBatchMapper">
+
+    <!--
+      append-only：只 INSERT 与 SELECT。
+      唯一键 uk_user_batch (user_id, client_batch_id) 是幂等的真实保证 ——
+      应用层的「先查后插」只能挡住绝大多数重复，并发下仍需靠这条约束。
+    -->
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `audit_query_batch`
+          (`client_batch_id`, `user_id`, `user_name`, `log_count`, `source`, `ip`, `client_version`)
+        VALUES
+          (#{clientBatchId}, #{userId}, #{userName}, #{logCount},
+           COALESCE(#{source}, 'CLIENT'), #{ip}, #{clientVersion})
+    </insert>
+
+    <select id="countByUserAndBatch" resultType="int">
+        SELECT COUNT(*) FROM `audit_query_batch`
+        WHERE `user_id` = #{userId} AND `client_batch_id` = #{clientBatchId}
+    </select>
+
+</mapper>

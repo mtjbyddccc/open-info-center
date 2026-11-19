@@ -147,6 +147,62 @@ export const auditApi = {
   exportLogs(params: ExportLogParams = {}): Promise<PageResult<ExportLogItem>> {
     return request<PageResult<ExportLogItem>>(`/audit/export-logs${qs(params)}`)
   },
+
+  /**
+   * 查询日志批量补报（断网恢复后的唯一批量入口）。
+   *
+   * **幂等**：`clientBatchId` 是去重键，重试必须用**同一个**值，否则同一批会重复入库。
+   * **整批拒收**：批内只要有 1 条指向未授权数据源，整批 40302，不做「好的入库坏的丢弃」。
+   */
+  batchReportQueryLogs(
+    clientBatchId: string,
+    logs: AuditQueryLogReport[],
+  ): Promise<{ accepted: number; duplicated: number }> {
+    return request<{ accepted: number; duplicated: number }>('/audit/query-logs/batch', {
+      method: 'POST',
+      body: { clientBatchId, logs },
+    })
+  },
+
+  /**
+   * 导出事件上报（与 `queryApi.reportExport` 是同一个后端接口的等价入口）。
+   *
+   * 导出是合规关键事件，**不排队**：失败须立即重试并向用户提示「导出审计未确认」。
+   */
+  reportExport(payload: AuditExportLogReport): Promise<void> {
+    return request<void>('/audit/exports', { method: 'POST', body: payload })
+  },
+}
+
+/** 单条查询日志上报体（批量补报的元素） */
+export interface AuditQueryLogReport {
+  /** 查询发生时间（客户端本地时钟，不能用上报时间代替） */
+  eventTime: string
+  dsId: number
+  tableName?: string | null
+  sqlText: string
+  durationMs?: number | null
+  rowCount?: number | null
+  scanRows?: number | null
+  isSlow?: boolean
+  isTimeout?: boolean
+  errorMsg?: string | null
+  clientVersion?: string | null
+}
+
+/** 导出事件上报体 */
+export interface AuditExportLogReport {
+  eventTime: string
+  dsId: number
+  tableName: string
+  rowCount: number
+  columns?: string[]
+  /** 导出文件指纹（64 位 hex） */
+  fileSha256: string
+  fileSize?: number | null
+  isApproved?: boolean
+  approveTicketNo?: string | null
+  denyReason?: string | null
 }
 
 /** 变更日志分类的中文名（与 AuditCategory 枚举一致） */

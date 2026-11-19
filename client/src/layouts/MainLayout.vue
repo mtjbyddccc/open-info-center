@@ -14,7 +14,6 @@ const navs = computed(() => {
     { name: 'workbench', label: 'SQL 工作台', show: true, badge: 0 },
     { name: 'tickets', label: '变更工单', show: true, badge: counter.pendingTickets },
     { name: 'my-grants', label: '我的权限', show: true, badge: 0 },
-    { name: 'grant-approvals', label: '授权审批', show: auth.isAuditor, badge: counter.pendingGrants },
     { name: 'audit', label: '审计日志', show: auth.isAuditor, badge: 0 },
     { name: 'admin', label: '系统管理', show: auth.isAdmin, badge: 0 },
     { name: 'settings', label: '设置', show: true, badge: 0 },
@@ -25,7 +24,6 @@ const navs = computed(() => {
 const activeName = computed(() => {
   const p = router.currentRoute.value.path
   if (p.startsWith('/tickets')) return 'tickets'
-  if (p.startsWith('/grants/approvals') || p.startsWith('/grants/requests')) return 'grant-approvals'
   if (p.startsWith('/grants')) return 'my-grants'
   return router.currentRoute.value.name as string
 })
@@ -90,9 +88,6 @@ watch(() => auth.role, () => counter.refresh())
             <template v-else-if="n.name === 'my-grants'">
               <circle cx="7.5" cy="15.5" r="4.5" /><path d="m10.7 12.3 8.8-8.8" /><path d="m17 6 3 3" /><path d="m14 9 3 3" />
             </template>
-            <template v-else-if="n.name === 'grant-approvals'">
-              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="m16 11 2 2 4-4" />
-            </template>
             <template v-else-if="n.name === 'audit'">
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><polyline points="9 12 11 14 15 10" />
             </template>
@@ -105,7 +100,7 @@ watch(() => auth.role, () => counter.refresh())
             </template>
           </svg>
           {{ n.label }}
-          <span v-if="n.badge > 0" class="badge" :class="n.name === 'tickets' ? 'b-red' : 'b-amber'">{{ n.badge }}</span>
+          <span v-if="n.badge > 0" class="badge b-red">{{ n.badge }}</span>
         </div>
       </div>
       <div class="side-foot">

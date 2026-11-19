@@ -9,7 +9,7 @@
     <sql id="cols">
         id, event_time, user_id, user_name, dept_name, ds_id, ds_name, db_type,
         table_name, sql_text, duration_ms, row_count, scan_rows, is_slow, is_timeout,
-        error_msg, source, client_version, ip, expire_at, created_at
+        error_msg, source, client_version, ip, client_batch_id, expire_at, created_at
     </sql>
 
     <sql id="filter">
@@ -57,12 +57,13 @@
         INSERT INTO `audit_query_log`
           (`event_time`, `user_id`, `user_name`, `dept_name`, `ds_id`, `ds_name`, `db_type`,
            `table_name`, `sql_text`, `duration_ms`, `row_count`, `scan_rows`, `is_slow`, `is_timeout`,
-           `error_msg`, `source`, `client_version`, `ip`, `expire_at`)
+           `error_msg`, `source`, `client_version`, `ip`, `client_batch_id`, `expire_at`)
         VALUES
           (#{eventTime}, #{userId}, #{userName}, #{deptName}, #{dsId}, #{dsName}, #{dbType},
            #{tableName}, #{sqlText}, #{durationMs}, #{rowCount}, #{scanRows},
            COALESCE(#{isSlow}, 0), COALESCE(#{isTimeout}, 0),
-           #{errorMsg}, COALESCE(#{source}, 'CLIENT'), #{clientVersion}, #{ip}, #{expireAt})
+           #{errorMsg}, COALESCE(#{source}, 'CLIENT'), #{clientVersion}, #{ip},
+           #{clientBatchId}, #{expireAt})
     </insert>
 
     <select id="listByConditions" resultType="cn.infocenter.domain.entity.AuditQueryLog">

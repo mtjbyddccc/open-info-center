@@ -1,17 +1,22 @@
 package cn.infocenter.datasource;
 
 import cn.infocenter.common.api.ApiResponse;
+import cn.infocenter.common.error.BizException;
+import cn.infocenter.common.error.ErrorCode;
 import cn.infocenter.domain.entity.DsDatasource;
 import cn.infocenter.domain.entity.SysUserDsGrant;
+import cn.infocenter.domain.enums.DbType;
 import cn.infocenter.domain.enums.DsStatus;
 import cn.infocenter.datasource.dto.DataSourceView;
 import cn.infocenter.mapper.DsDatasourceMapper;
 import cn.infocenter.mapper.SysUserDsGrantMapper;
+import cn.infocenter.query.QueryExecutor;
 import cn.infocenter.security.ClientPerms;
 import cn.infocenter.security.CurrentUserHolder;
 import cn.infocenter.security.LoginUser;
 import cn.infocenter.security.RequiresPerm;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -35,11 +40,14 @@ public class DatasourceController {
 
     private final DsDatasourceMapper dsDatasourceMapper;
     private final SysUserDsGrantMapper sysUserDsGrantMapper;
+    private final QueryExecutor queryExecutor;
 
     public DatasourceController(DsDatasourceMapper dsDatasourceMapper,
-                                SysUserDsGrantMapper sysUserDsGrantMapper) {
+                                SysUserDsGrantMapper sysUserDsGrantMapper,
+                                QueryExecutor queryExecutor) {
         this.dsDatasourceMapper = dsDatasourceMapper;
         this.sysUserDsGrantMapper = sysUserDsGrantMapper;
+        this.queryExecutor = queryExecutor;
     }
 
     /**
@@ -113,6 +121,113 @@ public class DatasourceController {
                     ds.getRemark()));
         }
         return ApiResponse.ok(result);
+    }
+
+    /**
+     * 库表结构浏览：数据源下的全部表（含列数）。
+     *
+     * <p>用服务端只读账号查 {@code information_schema}，不连接客户端 ——
+     * 客户端拿到的只有表名清单，没有任何连接信息。
+     *
+     * <p>先过第一道闸门：没有该库授权的人连表名都不该看见。
+     */
+    @GetMapping("/{dsId}/tables")
+    @RequiresPerm(ClientPerms.WB)
+    public ApiResponse<List<Map<String, Object>>> listTables(@PathVariable Long dsId) {
+        LoginUser user = CurrentUserHolder.require();
+        DsDatasource ds = requireGrantedDs(user.userId(), dsId);
+
+        String sql;
+        if (ds.getDbType() == DbType.SQLSERVER) {
+            String schema = ds.getSchemaName() == null || ds.getSchemaName().isBlank()
+                    ? null : ds.getSchemaName();
+            sql = "SELECT TABLE_SCHEMA, TABLE_NAME, COUNT(*) AS COL_CNT FROM INFORMATION_SCHEMA.COLUMNS"
+                    + (schema == null ? "" : " WHERE TABLE_SCHEMA = '" + esc(schema) + "'")
+                    + " GROUP BY TABLE_SCHEMA, TABLE_NAME ORDER BY TABLE_SCHEMA, TABLE_NAME";
+        } else {
+            sql = "SELECT TABLE_SCHEMA, TABLE_NAME, COUNT(*) AS COL_CNT FROM information_schema.COLUMNS"
+                    + " WHERE TABLE_SCHEMA = DATABASE()"
+                    + " GROUP BY TABLE_SCHEMA, TABLE_NAME ORDER BY TABLE_NAME";
+        }
+
+        QueryExecutor.Outcome out = queryExecutor.metadata(ds, sql, 15);
+        if (!out.success()) {
+            throw new BizException(ErrorCode.RULE_VIOLATION,
+                    "读取表清单失败：" + (out.errorMsg() == null ? out.errorCode() : out.errorMsg()));
+        }
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (List<Object> row : out.rows()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("schema", row.get(0));
+            m.put("table", row.get(1));
+            m.put("columnCount", row.get(2));
+            items.add(m);
+        }
+        return ApiResponse.ok(items);
+    }
+
+    /**
+     * 单表字段清单（工作台展开表时按需拉取，避免一次拉全库上万字段）。
+     */
+    @GetMapping("/{dsId}/tables/{tableName}/columns")
+    @RequiresPerm(ClientPerms.WB)
+    public ApiResponse<List<Map<String, Object>>> listColumns(@PathVariable Long dsId,
+                                                             @PathVariable String tableName) {
+        LoginUser user = CurrentUserHolder.require();
+        DsDatasource ds = requireGrantedDs(user.userId(), dsId);
+
+        String sql;
+        if (ds.getDbType() == DbType.SQLSERVER) {
+            String schema = ds.getSchemaName() == null || ds.getSchemaName().isBlank()
+                    ? null : ds.getSchemaName();
+            sql = "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, ORDINAL_POSITION FROM INFORMATION_SCHEMA.COLUMNS"
+                    + " WHERE TABLE_NAME = '" + esc(tableName) + "'"
+                    + (schema == null ? "" : " AND TABLE_SCHEMA = '" + esc(schema) + "'")
+                    + " ORDER BY ORDINAL_POSITION";
+        } else {
+            sql = "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, ORDINAL_POSITION FROM information_schema.COLUMNS"
+                    + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '" + esc(tableName) + "'"
+                    + " ORDER BY ORDINAL_POSITION";
+        }
+
+        QueryExecutor.Outcome out = queryExecutor.metadata(ds, sql, 15);
+        if (!out.success()) {
+            throw new BizException(ErrorCode.RULE_VIOLATION,
+                    "读取字段清单失败：" + (out.errorMsg() == null ? out.errorCode() : out.errorMsg()));
+        }
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (List<Object> row : out.rows()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("column", row.get(0));
+            m.put("dataType", row.get(1));
+            m.put("nullable", "YES".equalsIgnoreCase(String.valueOf(row.get(2))));
+            m.put("position", row.get(3));
+            items.add(m);
+        }
+        return ApiResponse.ok(items);
+    }
+
+    /** 第一道闸门：库必须存在、启用、且当前用户有授权 */
+    private DsDatasource requireGrantedDs(Long userId, Long dsId) {
+        DsDatasource ds = dsDatasourceMapper.selectById(dsId);
+        if (ds == null || ds.getDeletedAt() != null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "数据源不存在：" + dsId);
+        }
+        if (ds.getStatus() != DsStatus.ENABLED) {
+            throw new BizException(ErrorCode.DATASOURCE_DENIED, "数据源已停用");
+        }
+        List<SysUserDsGrant> grants = sysUserDsGrantMapper.selectByUserAndDs(userId, dsId);
+        boolean allowed = grants != null && grants.stream().anyMatch(g ->
+                Boolean.TRUE.equals(g.getCanQuery()) || Boolean.TRUE.equals(g.getCanSubmit()));
+        if (!allowed) {
+            throw new BizException(ErrorCode.DATASOURCE_DENIED, "你对这个数据源没有访问权限");
+        }
+        return ds;
+    }
+
+    /** 元数据 SQL 里的字符串字面量转义（表名来自路径参数，必须转义单引号） */
+    private static String esc(String s) {
+        return s == null ? "" : s.replace("'", "''");
     }
 
     /** 单个数据源的授权聚合 */

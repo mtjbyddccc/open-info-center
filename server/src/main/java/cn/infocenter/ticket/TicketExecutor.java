@@ -241,9 +241,12 @@ public class TicketExecutor {
                     + "&connectTimeout=" + (CONNECT_TIMEOUT_SEC * 1000)
                     + "&socketTimeout=" + (CONNECT_TIMEOUT_SEC * 4 * 1000);
         } else if (type == DbType.SQLSERVER) {
+            // SQL Server: mssql-jdbc 10+ 默认 encrypt=true，而内网库几乎都是自签证书，
+            // 不显式 trustServerCertificate=true 会直接 PKIX path building failed。
             url = "jdbc:sqlserver://" + ds.getHost() + ":" + ds.getPort()
                     + ";databaseName=" + ds.getDbName()
-                    + ";loginTimeout=" + CONNECT_TIMEOUT_SEC;
+                    + ";loginTimeout=" + CONNECT_TIMEOUT_SEC
+                    + ";encrypt=true;trustServerCertificate=true";
         } else {
             throw new IllegalStateException("不支持的数据库类型：" + type);
         }

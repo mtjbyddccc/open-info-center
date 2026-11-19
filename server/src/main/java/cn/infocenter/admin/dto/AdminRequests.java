@@ -1,8 +1,11 @@
 package cn.infocenter.admin.dto;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 
 import java.util.List;
 
@@ -94,6 +97,74 @@ public final class AdminRequests {
      */
     public record UpdateAuditorsRequest(
             @NotEmpty(message = "items 不能为空") List<AuditorUpsertItem> items,
+            @NotBlank(message = "缺少调整原因") String reason) {
+    }
+
+    /**
+     * 单个账号凭证（§3.2 内嵌）。
+     *
+     * <p>{@code password} 只出现在本请求体里，服务端 AES-256-GCM 加密落库后<b>不可再读取</b>。
+     *
+     * @param credType RO_READONLY / RW_EXEC / RW_ADMIN
+     */
+    public record DsCredentialUpsertItem(
+            @NotBlank(message = "缺少 credType") String credType,
+            @NotBlank(message = "缺少账号名") String username,
+            @NotBlank(message = "缺少口令") String password) {
+    }
+
+    /**
+     * 登记 / 修改数据源（§3.2、§3.3）。
+     *
+     * <p>{@code credentials} 在修改时可空（不动凭证）；非空时按 {@code credType} 整体替换口令。
+     *
+     * @param tier              L1 / L2 / L3
+     * @param status            ENABLED / DISABLED（修改时可空 = 不动）
+     * @param tierChangeReason  L1↔L3 跨级变更必填（FR-DS-4 敏感操作）
+     */
+    public record DsUpsertRequest(
+            @NotBlank(message = "缺少数据源编码") @Size(max = 32, message = "数据源编码不能超过 32 字符") String dsCode,
+            @NotBlank(message = "缺少数据源名称") @Size(max = 128, message = "名称不能超过 128 字符") String dsName,
+            @NotBlank(message = "缺少数据库类型") String dbType,
+            @NotBlank(message = "缺少主机地址") String host,
+            @NotNull(message = "缺少端口") Integer port,
+            @NotBlank(message = "缺少库名") String dbName,
+            String schemaName,
+            @NotBlank(message = "缺少分级") String tier,
+            Integer exportRowThreshold,
+            Boolean isStmtWhitelistEnabled,
+            String roIpWhitelist,
+            Integer connectTimeoutSec,
+            Integer maxConnections,
+            String remark,
+            String status,
+            List<DsCredentialUpsertItem> credentials,
+            /** L1↔L3 跨级变更原因 */
+            String tierChangeReason,
+            @NotBlank(message = "缺少变更原因") String reason) {
+    }
+
+    /**
+     * 轮换凭证（§3.4）。
+     *
+     * <p>只换口令，不动账号名（账号名变更属于改配置，走 §3.3）。
+     */
+    public record RotateCredentialRequest(
+            @NotBlank(message = "缺少 credType") String credType,
+            @NotBlank(message = "缺少新口令") String newPassword) {
+    }
+
+    /**
+     * 修改策略矩阵行（§6.2）。
+     *
+     * <p>{@code dsTier} / {@code stmtClass} 不可改，故不在请求体里。
+     */
+    public record UpdatePolicyRequest(
+            @NotNull(message = "缺少 minApprovers") @Min(value = 0, message = "minApprovers 不能小于 0")
+            @Max(value = 10, message = "minApprovers 不能大于 10") Integer minApprovers,
+            @NotNull(message = "缺少 requireOwner") Boolean requireOwner,
+            Boolean notifyAuditors,
+            Boolean enabled,
             @NotBlank(message = "缺少调整原因") String reason) {
     }
 }

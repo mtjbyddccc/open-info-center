@@ -269,6 +269,55 @@ public class TicketService {
     // ==================================================================
 
     /**
+     * 审批人校验（变更工单与导出工单共用）。
+     *
+     * <p>四条规则缺一不可，且全部<b>服务端</b>执行 —— 客户端禁用按钮只是体验层：
+     * <ol>
+     *   <li><b>自审禁止</b>：勾选人不得含提交人本人（不做静默剔除，直接 42202）；</li>
+     *   <li><b>候选池约束</b>：只能勾 {@code ds_auditor} 活跃行里的人；</li>
+     *   <li><b>人数下限</b>：勾选数 ≥ 矩阵算出的 {@code minApprovers}；</li>
+     *   <li><b>Owner 强制</b>：{@code requireOwner=1} 时至少含 1 名 {@code OWNER}。</li>
+     * </ol>
+     *
+     * @return 勾选人 → 审核角色 的映射（写入 {@code ticket_approver.auditor_kind} 快照用）
+     */
+    private Map<Long, AuditorKind> validateApprovers(LoginUser user, Long dsId, List<Long> picked,
+                                                    int minApprovers, boolean requireOwner) {
+        Map<Long, AuditorKind> kindOf = new HashMap<>();
+        if (minApprovers <= 0) {
+            // 免审批：不写审批人行，勾选内容直接忽略
+            return kindOf;
+        }
+        if (picked.contains(user.userId())) {
+            throw new BizException(ErrorCode.RULE_VIOLATION, "不能把自己选为审核人（自审禁止）");
+        }
+        List<DsAuditor> active = dsAuditorMapper.selectActiveByDsId(dsId);
+        Set<Long> inPool = new HashSet<>();
+        for (DsAuditor da : active) {
+            if (da.getUserId() != null && Boolean.TRUE.equals(da.getIsActive())) {
+                inPool.add(da.getUserId());
+                kindOf.put(da.getUserId(),
+                        da.getAuditorKind() == null ? AuditorKind.AUDITOR : da.getAuditorKind());
+            }
+        }
+        for (Long uid : picked) {
+            if (!inPool.contains(uid)) {
+                throw new BizException(ErrorCode.RULE_VIOLATION,
+                        "用户 " + uid + " 不在该数据源的审核人候选池中，请联系管理员");
+            }
+        }
+        if (picked.size() < minApprovers) {
+            throw new BizException(ErrorCode.RULE_VIOLATION,
+                    "该工单需要至少 " + minApprovers + " 名审核人，当前勾选 " + picked.size() + " 人");
+        }
+        if (requireOwner && picked.stream().noneMatch(uid -> kindOf.get(uid) == AuditorKind.OWNER)) {
+            throw new BizException(ErrorCode.RULE_VIOLATION,
+                    "该工单必须包含 1 名数据 Owner 审核，当前勾选的人里没有 Owner");
+        }
+        return kindOf;
+    }
+
+    /**
      * 提交工单：服务端完整重跑判定链路，不信任客户端预检结果。
      *
      * <p>动作顺序严格对齐契约 §3「服务端动作顺序」1~7。
@@ -299,35 +348,8 @@ public class TicketService {
 
         // ③ 审批人数校验（免审批时跳过）
         List<Long> picked = req.auditorUserIds() == null ? List.of() : req.auditorUserIds();
-        Map<Long, AuditorKind> kindOf = new HashMap<>();
-        if (a.minApprovers() > 0) {
-            if (picked.contains(user.userId())) {
-                throw new BizException(ErrorCode.RULE_VIOLATION, "不能把自己选为审核人（自审禁止）");
-            }
-            List<DsAuditor> active = dsAuditorMapper.selectActiveByDsId(req.dsId());
-            Set<Long> inPool = new HashSet<>();
-            for (DsAuditor da : active) {
-                if (da.getUserId() != null && Boolean.TRUE.equals(da.getIsActive())) {
-                    inPool.add(da.getUserId());
-                    kindOf.put(da.getUserId(),
-                            da.getAuditorKind() == null ? AuditorKind.AUDITOR : da.getAuditorKind());
-                }
-            }
-            for (Long uid : picked) {
-                if (!inPool.contains(uid)) {
-                    throw new BizException(ErrorCode.RULE_VIOLATION,
-                            "用户 " + uid + " 不在该数据源的审核人候选池中，请联系管理员");
-                }
-            }
-            if (picked.size() < a.minApprovers()) {
-                throw new BizException(ErrorCode.RULE_VIOLATION,
-                        "该工单需要至少 " + a.minApprovers() + " 名审核人，当前勾选 " + picked.size() + " 人");
-            }
-            if (a.requireOwner() && picked.stream().noneMatch(uid -> kindOf.get(uid) == AuditorKind.OWNER)) {
-                throw new BizException(ErrorCode.RULE_VIOLATION,
-                        "该工单必须包含 1 名数据 Owner 审核，当前勾选的人里没有 Owner");
-            }
-        }
+        Map<Long, AuditorKind> kindOf = validateApprovers(
+                user, req.dsId(), picked, a.minApprovers(), a.requireOwner());
 
         boolean autoApprove = a.minApprovers() == 0;
 
@@ -395,6 +417,137 @@ public class TicketService {
                         ? "免审批提交（" + (a.whitelistHit() ? "命中语句放行名单）" : "审批人数为 0）")
                         : "提交审核，勾选 " + picked.size() + " 名审核人");
         return toView(fresh);
+    }
+
+    /**
+     * 提交导出审批工单（{@code bizType=EXPORT}，S4 §3.3）。
+     *
+     * <p><b>与变更工单的区别只有三处</b>：
+     * <ol>
+     *   <li>没有 SQL —— 不写 {@code ticket_sql}、不做判定内核、{@code stmtClass} 固定 {@code READ_ONLY}；</li>
+     *   <li>{@code export_payload} 记「导什么」（表 / 行数 / 列 / 过滤条件）；</li>
+     *   <li>执行由客户端完成（导出文件），服务端只负责审批 + 事后留痕。</li>
+     * </ol>
+     * <b>审批链路完全复用</b>：同一个 {@code ticket_approver} 表、同一套会签规则、同一个审计类别。
+     *
+     * <p><b>审批人数口径</b>：用 {@code tier × NORMAL} 矩阵行 —— 导出对目标库零写入，
+     * 风险来自「数据外流」而非「改坏数据」，因此等级按普通处理；L1 仍会因
+     * {@code requireOwner=1} 强制 Owner 参与，这是导出场景最需要的把关人。
+     */
+    @Transactional
+    public TicketView submitExport(LoginUser user, Long dsId, String tableName, int rowCount,
+                                   List<String> columns, String filter, String reason,
+                                   List<Long> auditorUserIds, String ip, String clientVersion) {
+        DsDatasource ds = requireEnabledDs(dsId);
+        // 导出前置：必须能查这张表（不能查凭什么导）
+        requireSubmitGrant(user.userId(), dsId, null);
+        requireQueryGrantOrThrow(user.userId(), dsId, tableName);
+
+        PolicyApprovalMatrix row = matrixMapper.selectByTierAndClass(ds.getTier(), StmtClass.NORMAL);
+        int minApprovers = row == null ? 1 : (row.getMinApprovers() == null ? 1 : row.getMinApprovers());
+        boolean requireOwner = row != null && Boolean.TRUE.equals(row.getRequireOwner());
+
+        List<Long> picked = auditorUserIds == null ? List.of() : auditorUserIds;
+        Map<Long, AuditorKind> kindOf = validateApprovers(user, dsId, picked, minApprovers, requireOwner);
+        boolean autoApprove = minApprovers == 0;
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("tableName", tableName);
+        payload.put("rowCount", rowCount);
+        payload.put("columns", columns == null ? List.of() : columns);
+        payload.put("filter", filter);
+
+        Ticket t = Ticket.builder()
+                .ticketNo(nextTicketNo())
+                .bizType(TicketBizType.EXPORT)
+                .dsId(ds.getId())
+                .dsNameSnapshot(ds.getDsName())
+                .dbTypeSnapshot(ds.getDbType())
+                .title("导出申请：" + ds.getDsName() + "." + tableName + "（" + rowCount + " 行）")
+                .reason(reason.trim())
+                .status(TicketStatus.DRAFT)
+                // 导出无 SQL 判定：等级固定只读，审批人数来自矩阵而非语句分析
+                .stmtClass(StmtClass.READ_ONLY)
+                .minApprovers(minApprovers)
+                .requireOwner(requireOwner)
+                .estAffectedRows(null)
+                .estScanRows((long) rowCount)
+                .isFullTable(false)
+                .dangerSnapshot(toJson(Map.of(
+                        "bizType", "EXPORT",
+                        "rowCount", rowCount,
+                        "columns", columns == null ? List.of() : columns,
+                        "minApprovers", minApprovers,
+                        "requireOwner", requireOwner)))
+                .exportPayload(toJson(payload))
+                .approverCount(autoApprove ? 0 : picked.size())
+                .approvedCount(0)
+                .rejectedCount(0)
+                .createdBy(user.userId())
+                .build();
+        ticketMapper.insert(t);
+
+        if (!autoApprove) {
+            Map<Long, SysUser> userMap = loadUsers(picked);
+            int seq = 0;
+            for (Long uid : picked) {
+                seq++;
+                SysUser u = userMap.get(uid);
+                approverMapper.insert(TicketApprover.builder()
+                        .ticketId(t.getId())
+                        .userId(uid)
+                        .userNameSnapshot(u == null ? null : u.getName())
+                        .deptNameSnapshot(u == null ? null : u.getDeptName())
+                        .auditorKind(kindOf.getOrDefault(uid, AuditorKind.AUDITOR))
+                        .seqNo(seq)
+                        .status(ApproverStatus.PENDING)
+                        .build());
+            }
+        }
+
+        if (autoApprove) {
+            ticketMapper.markApprovedFromDraft(t.getId());
+        } else {
+            ticketMapper.markSubmitted(t.getId());
+        }
+
+        Ticket fresh = ticketMapper.selectById(t.getId());
+        auditService.recordTicket(fresh, AuditAction.SUBMIT,
+                TicketStatus.DRAFT, fresh.getStatus(),
+                user.userId(), user.name(), user.deptName(), operatorRoleOf(user),
+                autoApprove
+                        ? "导出申请免审批（" + tableName + " " + rowCount + " 行）"
+                        : "导出申请提交审核，勾选 " + picked.size() + " 名审核人（" + tableName + " " + rowCount + " 行）");
+        return toView(fresh);
+    }
+
+    /**
+     * 查询授权校验（导出场景用：能导的前提是能查）。
+     *
+     * <p>与 {@link #requireSubmitGrant} 分开是因为语义不同 ——
+     * 导出不需要「提交变更」的权限，但必须有「看这批数据」的权限。
+     */
+    private void requireQueryGrantOrThrow(Long userId, Long dsId, String tableName) {
+        List<SysUserDsGrant> grants = grantMapper.selectByUserAndDs(userId, dsId);
+        SysUserDsGrant specific = null;
+        SysUserDsGrant wildcard = null;
+        for (SysUserDsGrant g : grants) {
+            if (g.getTableName() == null) {
+                continue;
+            }
+            if ("*".equals(g.getTableName())) {
+                wildcard = g;
+            } else if (tableName != null && tableName.equalsIgnoreCase(g.getTableName())) {
+                specific = g;
+            }
+        }
+        SysUserDsGrant effective = specific != null ? specific : wildcard;
+        boolean allowed = effective != null
+                && (Boolean.TRUE.equals(effective.getCanQuery()) || Boolean.TRUE.equals(effective.getCanSubmit()));
+        if (!allowed) {
+            throw new BizException(ErrorCode.DATASOURCE_DENIED,
+                    "你对表 " + tableName + " 没有查询授权，无法申请导出");
+        }
     }
 
     /** 逐条写 {@code ticket_sql}（判定快照 + 归一化模板 + hash） */
@@ -635,6 +788,12 @@ public class TicketService {
         Ticket t = requireTicket(ticketNo);
         if (!user.userId().equals(t.getCreatedBy())) {
             throw new BizException(ErrorCode.PERM_DENIED, "只有提交人本人可以触发执行");
+        }
+        // 导出工单没有 SQL：执行动作是「客户端生成文件」，服务端不代为执行。
+        // 若放行会走到「无语句可执行」的失败分支，留下一条误导性的 FAILED 记录。
+        if (t.getBizType() == TicketBizType.EXPORT) {
+            throw new BizException(ErrorCode.STATE_CONFLICT,
+                    "这是导出审批工单，审批通过后请在本机执行导出，再用「记录导出事件」上报结果");
         }
         if (t.getStatus() != TicketStatus.APPROVED) {
             throw new BizException(ErrorCode.STATE_CONFLICT,
