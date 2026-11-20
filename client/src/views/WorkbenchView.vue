@@ -13,15 +13,18 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRouter } from 'vue-router'
 import SqlEditor from '@/components/SqlEditor.vue'
 import AppModal from '@/components/AppModal.vue'
-import LevelBadge from '@/components/LevelBadge.vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
 import DsSelect from '@/components/DsSelect.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import dsHttp, { TIER_LABEL, type DsColumnItem, type DsTableItem } from '@/api/ds'
 import queryApi, { sha256Hex, type CostConfirmPayload, type QueryHistoryItem } from '@/api/query'
-import ticketApi from '@/api/ticket'
-import { assess, matchGrant, LEVEL } from '@/core/assess'
+import ticketApi, {
+  RULE_LABEL,
+  STMT_CLASS,
+  type Assessment as SrvAssessment,
+} from '@/api/ticket'
+import { assess } from '@/core/assess'
 import { classify, highlightSQL } from '@/core/sql'
 import { copyText } from '@/core/clipboard'
 import { DEMOS } from '@/core/demos'
@@ -291,9 +294,29 @@ function onTabMouseDown(e: MouseEvent, id: number) {
 }
 
 /* ---------------- 语句识别（本地预判） ---------------- */
-const stmts = computed(() => classify(sqlText.value))
+/**
+ * 编辑器里选中的文本（无选区为空串）。
+ *
+ * <p>有了它，「执行什么」「识别成什么语句」「什么危险等级」三者才是一致的：
+ * 敲了一整篇脚本、只选中一句按 F5 时，应该只跑那一句、也只按那一句判定等级 ——
+ * 否则选中一句只读 SELECT 也会被全文里的 UPDATE 拦下来，非常莫名其妙。
+ */
+const selText = ref('')
+
+/** 实际要执行/判定的 SQL：有选中就用选中，否则用全文 */
+const runText = computed(() => (selText.value.trim() ? selText.value : sqlText.value))
+
+/** 当前是否有选中片段（模板据此提示「只执行选中部分」） */
+const hasSelection = computed(() => !!selText.value.trim())
+
+/** 编辑器选区变化（含光标移动清空选区） */
+function onSelectionChange(t: string) {
+  selText.value = t
+}
+
+const stmts = computed(() => classify(runText.value))
 const writeCount = computed(() => stmts.value.filter((s) => !s.readonly).length)
-const assessment = computed<Assessment>(() => assess(sqlText.value))
+const assessment = computed<Assessment>(() => assess(runText.value))
 
 function loadDemo(key: string) {
   sqlText.value = DEMOS[key] ?? ''
@@ -398,9 +421,29 @@ function onWinResize() {
   if (editorHeight.value != null) editorHeight.value = clampEditorHeight(editorHeight.value)
 }
 
+/**
+ * F5 兜底：焦点不在编辑器时也要执行查询，而不是刷新整个客户端。
+ *
+ * <p>编辑器内的 F5 由 CodeMirror keymap 接管（返回 true 即 preventDefault）。
+ * 但焦点落在结果区、按钮、或页面空白处时，F5 仍是浏览器/Electron 的默认「刷新」——
+ * 一按整页重载、查询结果全丢，这在客户端里代价太大。
+ *
+ * <p>例外：焦点在输入框 / 文本域里交给原生处理（那些地方 F5 没有刷新语义，
+ * 但也不该被我们拦下来触发查询，避免「填变更原因时误执行 SQL」）。
+ */
+function onWindowKeydown(e: KeyboardEvent) {
+  if (e.key !== 'F5' || e.ctrlKey || e.metaKey || e.altKey) return
+  const el = e.target as HTMLElement | null
+  const tag = el?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || el?.isContentEditable) return
+  e.preventDefault()
+  void runSQL()
+}
+
 onBeforeUnmount(() => {
   onSplitterUp()
   window.removeEventListener('resize', onWinResize)
+  window.removeEventListener('keydown', onWindowKeydown)
 })
 
 /* ---------------- 结果区 ---------------- */
@@ -496,8 +539,16 @@ let pendingSql = ''
 
 async function runSQL() {
   if (running.value) return
-  const text = sqlText.value.trim()
-  if (!text) return toast('请输入 SQL', 'warn')
+  // 有选中就只执行选中部分（数据库客户端通行语义：选中一句 F5 只跑那一句）
+  const text = runText.value.trim()
+  if (!text) {
+    return toast(selText.value ? '选中的内容为空' : '请输入 SQL', 'warn')
+  }
+
+  // 有选区时交代一句，避免用户以为整篇都跑了
+  if (selText.value.trim()) {
+    pushMsg(`[选中执行] 本次只执行选中的 ${stmts.value.length} 条语句，其余内容不动`)
+  }
 
   const dsId = dsIdByCode.value[curDs.value]
   if (dsId == null) return toast('数据源未加载完成，请稍后重试', 'warn')
@@ -637,19 +688,61 @@ async function refreshHistory() {
 
 /* ---------------- 拦截弹窗 ---------------- */
 const blockShow = ref(false)
-const blockHits = computed(() => {
-  const first = assessment.value.stmts.find((s) => !s.readonly)
-  if (!first || !auth.currentUser) return null
-  return matchGrant(first, auth.currentUser.name, curDs.value, [])
-})
 
-function openBlock() {
+/**
+ * 服务端判定结论（`POST /tickets/assess`）。
+ *
+ * <p><b>弹窗里的一切等级/审批/规则都必须来自这里</b>，不能用客户端 `core/assess.ts`：
+ * 那份是「演示级近似」（正则形态识别 + 硬编码 TBL_META 算命），
+ * 和提单时服务端真正执行的判定会打架 —— 弹窗说「L1 需 2 人」、提单只要求 1 人，
+ * 用户会直接不信整个系统。
+ */
+const srvAssess = ref<SrvAssessment | null>(null)
+const srvAssessLoading = ref(false)
+const srvAssessError = ref('')
+
+/** 打开拦截弹窗时向服务端要真实判定 */
+async function openBlock() {
   blockShow.value = true
+  srvAssess.value = null
+  srvAssessError.value = ''
+
+  const dsId = dsIdByCode.value[curDs.value]
+  const sql = runText.value.trim()
+  if (dsId == null || !sql) {
+    srvAssessError.value = '数据源或 SQL 为空，无法预检'
+    return
+  }
+
+  srvAssessLoading.value = true
+  try {
+    srvAssess.value = await ticketApi.assess(dsId, sql)
+  } catch (e) {
+    srvAssessError.value = e instanceof Error ? e.message : '服务端预检失败'
+  } finally {
+    srvAssessLoading.value = false
+  }
 }
+
+/** 服务端等级 → 徽章 */
+function srvClass(kind: string | undefined | null) {
+  return STMT_CLASS[kind || ''] || { t: kind || '—', c: 'gray' }
+}
+
+/** 该库在服务端判下来的审批要求（一句话） */
+const srvApprovalText = computed(() => {
+  const a = srvAssess.value
+  if (!a) return ''
+  if (a.whitelistHit) return '已命中语句放行名单，提交后免人工审批'
+  if (a.minApprovers === 0) return '免人工审批，提交后由服务端直接执行'
+  const owner = a.requireOwner ? ' 且必须含 1 名数据 Owner' : ''
+  return `需要 ${a.minApprovers} 名审核人${owner}，全部通过后由你点击执行`
+})
 
 function blockToTicket() {
   blockShow.value = false
-  router.push({ name: 'ticket-new', query: { sql: sqlText.value, ds: curDs.value } })
+  // 带上「实际要执行的那段」—— 有选区就是选区，否则是全文
+  router.push({ name: 'ticket-new', query: { sql: runText.value, ds: curDs.value } })
 }
 
 function blockToGrant() {
@@ -863,6 +956,7 @@ onMounted(async () => {
   await loadDatasources()
   await refreshHistory()
   window.addEventListener('resize', onWinResize)
+  window.addEventListener('keydown', onWindowKeydown)
 })
 
 /**
@@ -1050,7 +1144,11 @@ async function reloadDatasources() {
         <button class="btn btn-sm" @click="toast('查询已中断（演示）', 'warn')">■ 停止</button>
         <button class="btn btn-sm" :disabled="!dsList.length" @click="doExport">导出</button>
         <div class="spacer"></div>
-        <div class="run-tip">执行 <span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> · 超时 30s · 最多加载 1000 行</div>
+        <div class="run-tip">
+          执行 <span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> / <span class="kbd">F5</span>
+          <span v-if="hasSelection" style="color: #9fc0ff">（仅执行选中）</span>
+          · 超时 30s · 最多加载 1000 行
+        </div>
       </div>
 
       <!-- 编辑器 -->
@@ -1084,6 +1182,7 @@ async function reloadDatasources() {
           :columns="hintColumns"
           @run="runSQL"
           @tables-detected="onTablesDetected"
+          @selection-change="onSelectionChange"
         />
 
         <div class="stmt-bar">
@@ -1093,10 +1192,16 @@ async function reloadDatasources() {
             <span :class="s.readonly ? 'ok' : 'bad'">{{ s.readonly ? '只读' : '变更' }}</span>
             {{ s.type }}
           </span>
-          <span v-if="writeCount" class="lit">
-            综合等级 <LevelBadge :level="assessment.level" />
+          <!--
+            这里不再显示「综合等级 L1/L2/L3」：
+            那个是客户端 core/assess.ts 的演示级估算（正则 + 硬编码表行数算命），
+            与提单时服务端真正判定的等级会打架（弹窗说 L1 需 2 人、提单只要求 1 人）。
+            等级与审批人数只在真正预检时由服务端给出 —— 宁可不显示，也不显示错的。
+          -->
+          <span v-if="hasSelection" class="lit sel-flag" title="F5 / Ctrl+Enter 只执行选中的这部分">
+            已选中 · 仅执行选中 {{ stmts.length }} 条
           </span>
-          <span style="margin-left: auto" class="ok">本地 SqlGuard · 仅为体验层</span>
+          <span style="margin-left: auto" class="ok">仅语句类型识别 · 等级与审批人数以服务端预检为准</span>
           <div class="demo-btns">
             <button @click="loadDemo('select')">示例：查询</button>
             <button @click="loadDemo('update')">示例：变更</button>
@@ -1221,67 +1326,103 @@ async function reloadDatasources() {
       </div>
     </div>
 
-    <!-- ============ 变更拦截弹窗 ============ -->
+    <!-- ============ 变更拦截弹窗（判定全部来自服务端 /tickets/assess） ============ -->
     <AppModal :show="blockShow" wide title="⚠ 已拦截：包含变更语句" title-color="var(--red)" @close="blockShow = false">
       <div>
-        检测到 <b>{{ stmts.length }}</b> 条语句，其中 <b style="color: var(--red)">{{ writeCount }}</b> 条为<b>变更操作</b>。
-        当前数据源 <b>{{ curDs }}</b>（{{ curTier }} {{ curDsMeta?.tierName }}），变更语句不允许在客户端直接执行，
-        请提交工单，审核全部通过后由你点击执行。
+        当前数据源 <b>{{ curDs }}</b>
+        <DsTierBadge :tier="curTier" short style="margin-left: 4px" />
+        （{{ curDsMeta?.tierName }}）为 <b>{{ curTier }}</b> 级，
+        变更语句不允许在客户端直连执行 —— 请提交工单，审核通过后由你点击执行。
       </div>
       <div style="font-size: 12px; color: var(--text-3)">
-        提示：L3 开发测试库（如 dev-order-db）的写操作可直连执行，仅记录操作日志 —— 可在左上角切换数据源体验。
+        提示：<b>L3 开发测试库</b>的普通变更可走免审批直通，但<b>仍会建单留痕</b>；
+        高危语句（无 WHERE / 恒真谓词 / DDL）在 L3 同样需要审批。
       </div>
 
-      <div class="block-list">
-        <div v-for="(s, i) in stmts" :key="i" class="li">
-          <span class="badge" :class="s.readonly ? 'b-green' : 'b-red'">{{ s.readonly ? '只读' : '变更' }}</span>
-          <span style="font-weight: 600">{{ s.type }}</span>
-          <code>{{ s.sql.replace(/\s+/g, ' ') }}</code>
-        </div>
+      <!-- 服务端预检中 -->
+      <div v-if="srvAssessLoading" class="loading-cell">
+        <span class="spinner"></span>正在请求服务端预检…
+      </div>
+      <div v-else-if="srvAssessError" class="loading-cell" style="color: var(--red)">
+        服务端预检失败：{{ srvAssessError }}
       </div>
 
-      <!-- 可写集合分析 -->
-      <div class="blast" :class="assessment.level">
-        <div class="bh">可写集合（平台执行时能保证触及的行集合上界）</div>
-        <div class="bm">
-          <LevelBadge :level="assessment.level" />
-          <span class="num">{{ assessment.blast }}</span>
-          <span class="spacer"></span>
-          <span v-if="assessment.est != null" class="sub">
-            EXPLAIN 预估 <b>{{ assessment.est.toLocaleString() }}</b> 行
-          </span>
+      <template v-else-if="srvAssess">
+        <!-- 逐条语句（服务端解析结果） -->
+        <div class="block-list">
+          <div v-for="s in srvAssess.stmts" :key="s.seqNo" class="li">
+            <span class="badge" :class="'b-' + srvClass(s.stmtClass).c">{{ srvClass(s.stmtClass).t }}</span>
+            <span style="font-weight: 600">{{ s.statementType }}</span>
+            <code>{{ s.sqlText.replace(/\s+/g, ' ') }}</code>
+          </div>
         </div>
-        <div class="bw">
-          判定依据：<b>{{ assessment.scope?.label || '—' }}</b>
-        </div>
-      </div>
 
-      <!-- 判定明细 -->
-      <div v-for="(h, i) in assessment.hits" :key="i" class="risk-line" :class="h.sev === 'err' ? 'risk-HIGH' : h.sev === 'warn' ? 'risk-MID' : 'risk-LOW'">
-        <b style="flex: none">{{ h.code }}</b><span>{{ h.text }}</span>
-      </div>
+        <!-- 整单结论 -->
+        <div class="blast" :class="srvAssess.stmtClass === 'HIGH_RISK' ? 'L1' : 'L2'">
+          <div class="bh">服务端判定结论</div>
+          <div class="bm">
+            <span class="badge" :class="'b-' + srvClass(srvAssess.stmtClass).c">
+              {{ srvClass(srvAssess.stmtClass).t }}
+            </span>
+            <span class="num">
+              {{ srvAssess.stmtCount }} 条语句 · {{ srvAssess.writeCount }} 条变更
+              <template v-if="srvAssess.isFullTable"> · 全表变更</template>
+            </span>
+          </div>
+          <div class="bw">
+            审批要求：<b>{{ srvApprovalText }}</b>
+          </div>
+          <div v-if="!srvAssess.isFullTable && srvAssess.stmts[0]?.targetTable" class="bw">
+            影响对象：<b>{{ srvAssess.stmts[0].targetTable }}</b>
+            <template v-if="srvAssess.stmts[0].hasWhere">
+              （带 WHERE 条件<template v-if="srvAssess.stmts[0].isTautology">，但谓词恒真</template>）
+            </template>
+            <template v-else>（无 WHERE 条件）</template>
+          </div>
+          <div class="bw" style="color: var(--text-3)">
+            预估影响行数：{{ srvAssess.estAffectedRows != null
+              ? srvAssess.estAffectedRows.toLocaleString() + ' 行'
+              : '服务端本期不做 EXPLAIN 预估（依赖目标库连通性），以实际执行为准' }}
+          </div>
+        </div>
 
-      <!-- 命中授权 -->
-      <div class="hit-strip" :class="blockHits ? 'hit' : 'miss'">
-        <span class="ic">{{ blockHits ? '✓' : '○' }}</span>
-        <div v-if="blockHits">
-          <b>命中授权 {{ blockHits.id }}</b>（{{ blockHits.scopeDesc }}）→
-          {{ blockHits.autoApprove ? '可免人工审批，服务端直接排队执行' : '需审核人确认' }}
+        <!-- 命中的危险规则 -->
+        <template v-if="srvAssess.dangerRuleCodes.length">
+          <div
+            v-for="code in srvAssess.dangerRuleCodes"
+            :key="code"
+            class="risk-line"
+            :class="code === 'R7' ? 'risk-HIGH' : code === 'R1' || code === 'R2' || code === 'R5' ? 'risk-HIGH' : 'risk-MID'"
+          >
+            <b style="flex: none">{{ code }}</b><span>{{ RULE_LABEL[code] || code }}</span>
+          </div>
+        </template>
+        <div v-else class="risk-line risk-LOW">
+          <b style="flex: none">—</b><span>未命中任何危险规则</span>
         </div>
-        <div v-else>
-          该语句<b>未命中任何生效授权</b>，提交后需人工审批。
-          <span v-if="assessment.level === 'L1'">且因等级为 L1，须走<b>二级审批</b>。</span>
+
+        <!-- 放行名单 -->
+        <div class="hit-strip" :class="srvAssess.whitelistHit ? 'hit' : 'miss'">
+          <span class="ic">{{ srvAssess.whitelistHit ? '✓' : '○' }}</span>
+          <div v-if="srvAssess.whitelistHit">
+            <b>已命中语句放行名单</b> → 提交后免人工审批（仍建单并留审计）
+          </div>
+          <div v-else>
+            该语句<b>未命中放行名单</b>，{{ srvApprovalText }}
+          </div>
         </div>
-      </div>
+      </template>
 
       <div class="guard-tip">
-        双层防御：本地解析仅为体验层拦截；即使被绕过，只读账号在数据库层也将直接拒绝写入（解析失败按变更处理）。
+        双层防御：客户端拦截仅为体验层；即使被绕过，服务端只读账号在数据库层也将直接拒绝写入（解析失败按变更处理）。
       </div>
 
       <template #footer>
         <button class="btn" @click="blockShow = false">返回修改</button>
         <button class="btn" @click="blockToGrant">申请此范围权限</button>
-        <button class="btn btn-primary" @click="blockToTicket">转为工单，提交审核 →</button>
+        <button class="btn btn-primary" :disabled="srvAssessLoading" @click="blockToTicket">
+          转为工单，提交审核 →
+        </button>
       </template>
     </AppModal>
 

@@ -76,6 +76,13 @@ const emit = defineEmits<{
   (e: 'run'): void
   /** 当前 SQL 里值得补全的表名（父组件据此按需拉列） */
   (e: 'tables-detected', names: string[]): void
+  /**
+   * 选中的文本变了（无选区时为空串）。
+   *
+   * <p>父组件据此决定「执行全文还是只执行选中部分」，并把语句识别 / 等级判定
+   * 也切到这段上 —— 否则会出现「选中执行的是只读语句，却按全文的变更语句拦截」。
+   */
+  (e: 'selection-change', text: string): void
 }>()
 
 const host = ref<HTMLDivElement | null>(null)
@@ -364,6 +371,32 @@ function scheduleDetect() {
   detectTimer = window.setTimeout(emitDetected, 320)
 }
 
+/* ---------------- 选区同步 ---------------- */
+
+/**
+ * 取当前选中文本（多选区时取主选区）。
+ *
+ * <p>选中即「要执行的那一段」—— 这是数据库客户端的通行语义：
+ * 敲了一整篇脚本、只选中其中一句按 F5，就应该只跑那一句。
+ */
+function selectedText(): string {
+  const ed = view.value
+  if (!ed) return ''
+  const r = ed.state.selection.main
+  if (r.empty) return ''
+  return ed.state.sliceDoc(r.from, r.to)
+}
+
+let lastSel = ''
+
+/** 只在选中内容真的变了时上报，避免光标每动一下就触发父组件重算 */
+function emitSelection() {
+  const t = selectedText()
+  if (t === lastSel) return
+  lastSel = t
+  emit('selection-change', t)
+}
+
 /* ---------------- 编辑器生命周期 ---------------- */
 
 function makeState(doc: string): EditorState {
@@ -410,6 +443,16 @@ function makeState(doc: string): EditorState {
             return true
           },
         },
+        // F5 快速执行（用户习惯）。
+        // 返回 true 时 CodeMirror 会 preventDefault，浏览器/Electron 不会把它当成刷新 ——
+        // 这也是必须写在 keymap 里、而不能只靠 window 监听的原因。
+        {
+          key: 'F5',
+          run: () => {
+            emit('run')
+            return true
+          },
+        },
         ...defaultKeymap,
         ...searchKeymap,
         ...historyKeymap,
@@ -417,6 +460,8 @@ function makeState(doc: string): EditorState {
       ]),
       EditorView.contentAttributes.of({ spellcheck: 'false', autocapitalize: 'off' }),
       EditorView.updateListener.of((upd) => {
+        // 选区变化（含光标移动、拖选、Ctrl+A）都要上报，父组件据此切换执行目标
+        if (upd.selectionSet || upd.docChanged) emitSelection()
         if (!upd.docChanged) return
         const v = upd.state.doc.toString()
         // 只在「用户输入」时回写；外部整篇替换由 watch 负责，避免回环
@@ -431,6 +476,7 @@ onMounted(() => {
   if (!host.value) return
   view.value = new EditorView({ state: makeState(props.modelValue), parent: host.value })
   emitDetected()
+  emitSelection()
 })
 
 onBeforeUnmount(() => {
@@ -448,6 +494,9 @@ watch(
     // 用 setState 而不是 dispatch 正文替换：切标签页时撤销栈不能跨标签页串味
     ed.setState(makeState(v))
     ed.requestMeasure()
+    // 新文档的选区是空的，必须重置缓存后再上报，否则父组件会停在「上一页的选中内容」
+    lastSel = ''
+    emitSelection()
     emitDetected()
   },
 )
@@ -544,7 +593,7 @@ function redetect() {
   emitDetected()
 }
 
-defineExpose({ insertText, replaceAll, resetScroll, focus, redetect })
+defineExpose({ insertText, replaceAll, resetScroll, focus, redetect, getSelectedText: selectedText })
 </script>
 
 <template>
