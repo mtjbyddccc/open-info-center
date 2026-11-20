@@ -1,8 +1,8 @@
 # 05 · 管理台接口契约
 
-> **版本** V1.1 ｜ **日期** 2026-11-13
-> **覆盖**：管理台 **15 个接口**。全部为 ADMIN 专属，逐接口 `@RequiresPerm` 二次校验（客户端菜单显隐仅为体验层）。
-> **实现状态（2026-11-13，`AdminController`）**：✅ 已实现 10 个——§2.0 建档、§2.1 用户列表、§2.2 调角色、§2.3 启停、§2.4 角色清单、§3.1 数据源清单（只读）、§4.1 授权清单、§4.2 批量授权、§5.1/§5.2 候选池查改；⏳ 未实现 5 个——§3.2 登记数据源、§3.3 修改数据源、§3.4 凭证轮换、§6.1/§6.2 策略矩阵查改。
+> **版本** V1.2 ｜ **日期** 2026-11-20
+> **覆盖**：管理台 **18 个接口**。全部为 ADMIN 专属，逐接口 `@RequiresPerm` 二次校验（客户端菜单显隐仅为体验层）。
+> **实现状态（2026-11-20，`AdminController`）**：✅ 已实现 18 个——§2.0 建档、§2.1 用户列表、§2.2 调角色、§2.3 启停、§2.4 角色清单、§2.5 角色增删改、§3.1 数据源清单、§3.2/§3.3 登记/修改数据源、§3.4 凭证轮换与查询、§4.1 授权清单、§4.2 批量授权、§5.1/§5.2 候选池查改、§6.1/§6.2 策略矩阵查改。
 > **与契约的实现差异**：① §5.2 审核人调整响应为 `{changed: n}` 而非全量 `DsAuditorItem[]`；② 移除候选池成员为**置停用**（`is_active=0`）而非删行；③ 状态变更审计按枚举缺口声明落 `PERMISSION/ROLE_UPDATE`；④ §3.1 管理视图暂无 `credentials` 聚合与 `auditorCount` 字段。
 > **核心原则**：**权限跟随人，不跟随部门**（D13）——本域所有授权 / 角色接口的主体都是 `userId`，没有任何按部门的参数。
 > **审计要求**：本域**每个写动作**都要写 `audit_change_log`，`category` / `action` 取值严格按 [05 域 §2 枚举字典](../../doc/db_design/05-审计域.md)，不自造值。
@@ -148,10 +148,50 @@
 | `roleName` | string | |
 | `roleType` | string | `SYSTEM` / `CUSTOM` |
 | `isLocked` | boolean | 系统角色不可删除、核心权限不可编辑 |
-| `perms` | string[] | 权限点短码（来自 `RolePerms` 代码枚举——Phase 1 无权限点字典表，此字段为**只读展示**） |
+| `perms` | string[] | 权限点短码（来自 `sys_role_permission`；权限点**词典**仍在 `ClientPerms` 代码里） |
 | `description` | string\|null | |
 
-> Phase 1 角色与权限点是**代码里硬绑定的**（D15 砍掉 `sys_permission`/`sys_role_permission`），所以**没有**「修改角色权限点」接口。前端管理页的权限矩阵为只读展示；二阶段加回字典表后补 `PUT /admin/roles/{roleId}/perms`。
+> **2026-11-20 变更**：`sys_role_permission` 已落地（V11），「角色 → 权限点」绑定落库，
+> 因此新增 §2.5 的新增 / 修改 / 删除角色接口，自定义角色可用。
+> 权限点**词典**（11 个短码）仍写在代码里（`ClientPerms`），新增权限点仍需改代码。
+> 权限点变更对已登录用户在**下次续期（≤30 分钟）或重新登录**后生效（`perms` 在令牌 claim 中缓存）。
+
+### 2.5 角色维护（自定义角色）
+
+#### POST `/api/v1/admin/roles`
+
+权限点：`role`。新建自定义角色（`role_type=CUSTOM`、`is_locked=0`），同一事务内写权限点。
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|:-:|---|
+| `roleCode` | string | ✔ | 大写字母 / 数字 / 下划线，以字母开头，2~32 位；**唯一**，建好后不可改 |
+| `roleName` | string | ✔ | 显示名，≤64 |
+| `description` | string | — | ≤255 |
+| `perms` | string[] | ✔ | 权限点短码，至少 1 个；取值必须在 `ClientPerms.ALL` 内 |
+| `reason` | string | ✔ | 写审计 |
+
+**响应 `data`**：`RoleItem`。**错误**：422 42201（编码格式 / 已存在 / 未知权限点 / 权限点为空）。
+
+#### PUT `/api/v1/admin/roles/{roleId}`
+
+权限点：`role`。修改自定义角色的显示名 / 说明 / 权限点（权限点**全量替换**）。
+
+**请求体**：`roleName`(✔) / `description` / `perms`(✔) / `reason`(✔)。
+
+**错误**：403 40303（系统角色不可修改）；422 42201（未知权限点 / 权限点为空）；404 40901。
+
+#### DELETE `/api/v1/admin/roles/{roleId}?reason=...`
+
+权限点：`role`。删除自定义角色（同事务内先清权限点再删角色）。
+
+**响应 `data`**：`{ deleted: boolean }`。
+
+**错误**：403 40303（系统角色不可删除）；409 40902（**仍被 N 人持有**，须先在「用户与角色」把这些人改成其它角色）。
+
+> 系统角色（`USER`/`AUDITOR`/`ADMIN`）的权限点固定不可改 —— 改坏会让管理员自己也进不去管理台；
+> 且 `ADMIN` 在代码层恒有全部权限点（`RolePermService` 兜底），即使权限点行被误删也不会失权。
 
 ---
 
@@ -393,7 +433,8 @@
 | `GET /admin/users` | FR-1.5（禁启用入口）、FR-6.1（用户列表） |
 | `POST /admin/users/{userId}/roles` | FR-6.1（用户与角色管理；D13 权限跟随人） |
 | `POST /admin/users/{userId}/status` | FR-1.5（禁用/启用）、40103 即时生效 |
-| `GET /admin/roles` | FR-6.1（角色与权限点，Phase 1 只读展示） |
+| `GET /admin/roles` | FR-6.1（角色与权限点） |
+| `POST /admin/roles` / `PUT /admin/roles/{roleId}` / `DELETE /admin/roles/{roleId}` | FR-6.1（自定义角色：新建 / 改权限点 / 删除；系统角色固定） |
 | `GET /admin/datasources` | FR-2.1~2.5（管理视图） |
 | `POST /admin/datasources` | FR-2.1（登记）、FR-2.2（三类账号分离）、FR-2.3（加密落库） |
 | `PUT /admin/datasources/{dsId}` | FR-2.5（启停）、FR-DS-4（分级变更留痕 + L1→L3 二次确认） |

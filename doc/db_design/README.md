@@ -96,9 +96,10 @@ SQL 请求过来 ──► ① 授权闸门：这个人能不能碰这张表？
 |---|---|---|---|---|---|
 | **用户与权限** | | | | | |
 | 1 | `sys_user` | 用户 | U | 企微同步的用户主体（部门为纯属性） | FR-1.2/1.5 |
-| 2 | `sys_role` | 角色 | U | 角色定义（功能权限按 role_code 枚举） | FR-6.1 |
+| 2 | `sys_role` | 角色 | U | 角色定义（功能权限点按 `perm_code` 枚举） | FR-6.1 |
 | 3 | `sys_user_role` | 用户角色 | U | 用户↔角色多对多（**权限跟随人**） | FR-6.1/1.3 |
 | 4 | `sys_user_ds_grant` | 用户授权 | U | **人 × 库 × 表** 授权（`table_name='*'` 表示整库） | FR-6.1 / §7.8.2 |
+| 5 | `sys_role_permission` | 角色权限点 | U | 角色 → 功能权限点绑定（**V11 新增，支持自定义角色**） | FR-6.1 |
 | **数据源** | | | | | |
 | 5 | `ds_datasource` | 数据源 | D | 数据源登记与分级 | FR-2.1/2.5 |
 | 6 | `ds_credential` | 数据源凭证 | D | 三类账号密文 | FR-2.2/2.3/2.8 |
@@ -126,6 +127,7 @@ SQL 请求过来 ──► ① 授权闸门：这个人能不能碰这张表？
 | 004 | `sql/004_ticket_domain.sql` | `ticket` `ticket_sql` `ticket_approver` | 3 |
 | 005 | `sql/005_audit_domain.sql` | `audit_query_log` `audit_change_log` `audit_export_log` | 3 |
 | 006 | `sql/006_seed_data.sql` | 角色 3 · 用户 5 · 用户角色 7 · 数据源 4 · 审核人 6 · 授权 7 · 策略矩阵 9 | — |
+| V11 | `db/migration/V11__role_permission.sql`（Flyway） | `sys_role_permission` + 内置角色权限点种子（自定义角色依赖） | 1 |
 
 **执行方式**
 
@@ -155,8 +157,8 @@ mysql -u root -p infocenter < doc/db_design/sql/002_datasource_domain.sql
 | `sys_session` 客户端会话 | 不做会话表，令牌由服务端自签（JWT） | 加表；`audit_*` 里的 `session_id` 列届时补回 |
 | `sensitive_column` 敏感列 | 不做列级脱敏 | 加表 + `sensitive_table` 一并加回 |
 | `sensitive_table` 敏感表 | 不做表级打标与导出策略 | 加表；判定链路的「取更严者」环节届时接上 |
-| `sys_permission` 权限点字典 | 功能权限按 `role_code` 在**代码里枚举**（01 域 §2） | 加表；`sys_role_permission` 一并加回 |
-| `sys_role_permission` 角色权限点 | 同上 | 同上 |
+| `sys_permission` 权限点字典 | 功能权限点短码写在**代码里枚举**（`ClientPerms`，11 个，01 域 §2） | 加表；届时权限点可在线新增（现在新增权限点需改代码） |
+| ~~`sys_role_permission` 角色权限点~~ | **已加回**（V11）：角色→权限点绑定落库，管理台可新建自定义角色并勾选权限点 | — |
 | `rule_stmt_rule` 危险规则 | 规则集**内置于代码常量**（03 域 §3，含 `match_type` 契约） | 加表；内核接口不变，规则从常量搬到表即可 |
 | `rule_exception` 规则例外 | 不做白名单豁免 | 加表 |
 | `sys_config` 系统参数 | 参数**内置为代码常量**（06 域 §1.6）；必须按库配的放 `ds_datasource` | 加表；常量和表值合并读取即可 |

@@ -18,6 +18,7 @@ import cn.infocenter.mapper.SysUserRoleMapper;
 import cn.infocenter.security.ClientVersion;
 import cn.infocenter.security.JwtService;
 import cn.infocenter.security.LoginUser;
+import cn.infocenter.security.RolePermService;
 import cn.infocenter.security.RolePerms;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -57,6 +58,8 @@ public class AuthService {
     private final JwtProperties jwtProps;
     private final LoginAttemptService loginAttemptService;
     private final PasswordVerifier passwordVerifier;
+    /** 角色 → 权限点解析（以 sys_role_permission 为准，支持自定义角色） */
+    private final RolePermService rolePermService;
 
     public AuthService(SysUserMapper sysUserMapper,
                        SysUserRoleMapper sysUserRoleMapper,
@@ -66,7 +69,8 @@ public class AuthService {
                        InfocenterProperties infocenterProps,
                        JwtProperties jwtProps,
                        LoginAttemptService loginAttemptService,
-                       PasswordVerifier passwordVerifier) {
+                       PasswordVerifier passwordVerifier,
+                       RolePermService rolePermService) {
         this.sysUserMapper = sysUserMapper;
         this.sysUserRoleMapper = sysUserRoleMapper;
         this.jwtService = jwtService;
@@ -76,6 +80,7 @@ public class AuthService {
         this.jwtProps = jwtProps;
         this.loginAttemptService = loginAttemptService;
         this.passwordVerifier = passwordVerifier;
+        this.rolePermService = rolePermService;
     }
 
     // ------------------------------------------------------------------
@@ -208,7 +213,7 @@ public class AuthService {
         if (user == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "用户不存在");
         }
-        return buildProfile(user, roleCodesOf(userId));
+        return buildProfile(user, rolesOf(userId));
     }
 
     // ------------------------------------------------------------------
@@ -216,8 +221,8 @@ public class AuthService {
     // ------------------------------------------------------------------
 
     private TokenResponse issueTokens(SysUser user, String clientVersion) {
-        List<String> roleCodes = roleCodesOf(user.getId());
-        LoginUser loginUser = loginUserOf(user, clientVersion, roleCodes);
+        List<SysRole> roles = rolesOf(user.getId());
+        LoginUser loginUser = loginUserOf(user, clientVersion, roles);
         String accessToken = jwtService.issueAccessToken(loginUser);
         String refreshToken = jwtService.issueRefreshToken(user.getId());
         return new TokenResponse(
@@ -225,15 +230,17 @@ public class AuthService {
                 refreshToken,
                 "Bearer",
                 jwtProps.getAccessTokenTtlSeconds(),
-                buildProfile(user, roleCodes));
+                buildProfile(user, roles));
     }
 
     private LoginUser loginUserOf(SysUser user, String clientVersion) {
-        return loginUserOf(user, clientVersion, roleCodesOf(user.getId()));
+        return loginUserOf(user, clientVersion, rolesOf(user.getId()));
     }
 
-    private LoginUser loginUserOf(SysUser user, String clientVersion, List<String> roleCodes) {
-        Set<String> perms = RolePerms.permsOf(roleCodes);
+    private LoginUser loginUserOf(SysUser user, String clientVersion, List<SysRole> roles) {
+        List<String> roleCodes = roleCodesOf(roles);
+        // 权限点以库（sys_role_permission）为准，自定义角色才能生效
+        Set<String> perms = rolePermService.permsOf(roleCodes);
         return new LoginUser(
                 user.getId(),
                 user.getUsername(),
@@ -244,10 +251,15 @@ public class AuthService {
                 clientVersion);
     }
 
-    private UserProfile buildProfile(SysUser user, List<String> roleCodes) {
+    private UserProfile buildProfile(SysUser user, List<SysRole> roles) {
+        List<String> roleCodes = roleCodesOf(roles);
         List<String> roleTxtList = new ArrayList<>();
-        for (String code : roleCodes) {
-            roleTxtList.add(RolePerms.roleName(code));
+        for (SysRole role : roles) {
+            // 优先用库里的显示名（自定义角色必须如此），内置角色名作为兜底
+            String name = role.getRoleName();
+            roleTxtList.add(name == null || name.isBlank()
+                    ? RolePerms.roleName(role.getRoleCode())
+                    : name);
         }
         return new UserProfile(
                 user.getWecomUserid(),
@@ -256,17 +268,23 @@ public class AuthService {
                 String.join("、", roleTxtList),
                 highestRole(roleCodes),
                 roleCodes,
-                List.copyOf(RolePerms.permsOf(roleCodes)),
+                List.copyOf(rolePermService.permsOf(roleCodes)),
                 infocenterProps.getMinClientVersion());
+    }
+
+    /** 用户持有的角色（含显示名，供档案与审计使用） */
+    private List<SysRole> rolesOf(Long userId) {
+        List<SysRole> roles = sysUserRoleMapper.selectRolesByUserId(userId);
+        return roles == null ? List.of() : roles;
+    }
+
+    private static List<String> roleCodesOf(List<SysRole> roles) {
+        return roles.stream().map(SysRole::getRoleCode).toList();
     }
 
     /** 用户持有的角色 code 列表 */
     public List<String> roleCodesOf(Long userId) {
-        List<SysRole> roles = sysUserRoleMapper.selectRolesByUserId(userId);
-        if (roles == null) {
-            return List.of();
-        }
-        return roles.stream().map(SysRole::getRoleCode).toList();
+        return roleCodesOf(rolesOf(userId));
     }
 
     /** 最高角色（ADMIN &gt; AUDITOR &gt; USER），供客户端单值判断 */

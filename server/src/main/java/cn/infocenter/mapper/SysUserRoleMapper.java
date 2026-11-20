@@ -39,4 +39,12 @@ public interface SysUserRoleMapper {
      * @return 受影响行数
      */
     int deleteByUserAndRole(@Param("userId") Long userId, @Param("roleId") Long roleId);
+
+    /**
+     * 统计持有该角色的人数。
+     *
+     * <p>删除角色前必须先看这个数：还有人在用的角色不能删 ——
+     * 否则那些人的权限会静默消失，而且审计里查不到「谁因此丢了什么」。
+     */
+    long countByRoleId(@Param("roleId") Long roleId);
 }

@@ -13,7 +13,7 @@
  */
 import { computed, onMounted, ref } from 'vue'
 import { meApi, groupGrants, type MyGrantGroup } from '@/api/me'
-import { TIER_LABEL } from '@/api/ds'
+import DsTierBadge from '@/components/DsTierBadge.vue'
 
 const loading = ref(true)
 const error = ref('')
@@ -103,7 +103,7 @@ function statusBadge(g: MyGrantGroup): { cls: string; text: string } {
               <td class="nowrap">{{ g.dsName ?? '—' }}</td>
               <td class="nowrap"><code>{{ g.dsCode ?? '—' }}</code></td>
               <td class="nowrap">{{ DB_TYPE_LABEL[g.dbType ?? ''] ?? g.dbType ?? '—' }}</td>
-              <td><span class="badge b-gray">{{ TIER_LABEL[g.tier ?? ''] ?? g.tier ?? '—' }}</span></td>
+              <td><DsTierBadge :tier="g.tier" short /></td>
               <td>
                 <span class="badge" :class="g.canQuery ? 'b-green' : 'b-gray'">
                   {{ g.canQuery ? '可查' : '不可查' }}

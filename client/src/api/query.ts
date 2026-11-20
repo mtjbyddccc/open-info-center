@@ -30,6 +30,8 @@ export interface QueryHistoryItem {
   /** 查询发生时间（不是入库时间） */
   eventTime: string
   dsName: string
+  /** 数据源分级 L1/L2/L3 */
+  dsTier?: string | null
   /** 已截断至 200 字符 */
   sqlText: string
   durationMs: number | null

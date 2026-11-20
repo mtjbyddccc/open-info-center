@@ -36,6 +36,15 @@ export interface RoleItem {
   perms: string[]
 }
 
+/** 新建 / 修改角色的请求体 */
+export interface RoleUpsertPayload {
+  roleCode?: string
+  roleName: string
+  description?: string
+  perms: string[]
+  reason: string
+}
+
 export interface GrantItem {
   grantId: number
   userId: number
@@ -44,6 +53,8 @@ export interface GrantItem {
   dsId: number
   dsName?: string | null
   dsCode?: string | null
+  /** 数据源分级 L1/L2/L3 */
+  dsTier?: string | null
   /** `*` = 整库 */
   tableName: string
   canQuery: boolean
@@ -260,6 +271,29 @@ export const adminApi = {
   /** 角色清单（含各角色权限点） */
   listRoles(): Promise<RoleItem[]> {
     return request<RoleItem[]>('/admin/roles')
+  },
+
+  /**
+   * 新建自定义角色。
+   *
+   * <p>权限点取值必须在 {@link PERM_ORDER} 之内（服务端会再校验一次）；
+   * 角色编码是大写字母/数字/下划线，且建好后不可改。
+   */
+  createRole(payload: RoleUpsertPayload): Promise<RoleItem> {
+    return request<RoleItem>('/admin/roles', { method: 'POST', body: payload })
+  },
+
+  /** 修改自定义角色（权限点全量替换；系统角色会被服务端拒绝） */
+  updateRole(roleId: number, payload: Omit<RoleUpsertPayload, 'roleCode'>): Promise<RoleItem> {
+    return request<RoleItem>(`/admin/roles/${roleId}`, { method: 'PUT', body: payload })
+  },
+
+  /** 删除自定义角色（仍被用户持有、或系统角色时会被拒绝） */
+  deleteRole(roleId: number, reason: string): Promise<{ deleted: boolean }> {
+    return request<{ deleted: boolean }>(
+      `/admin/roles/${roleId}${qs({ reason: reason || undefined })}`,
+      { method: 'DELETE' },
+    )
   },
 
   /* ---- §4 数据源授权 ---- */

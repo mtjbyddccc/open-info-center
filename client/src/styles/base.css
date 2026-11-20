@@ -53,8 +53,18 @@ svg.ic{width:16px;height:16px;flex:none;vertical-align:-3px}
 .field{margin-bottom:12px}
 .field label{display:block;margin-bottom:5px;color:var(--text-2);font-size:12px}
 .field label .req{color:var(--red)}
-.input,.select,.textarea{width:100%;padding:6px 10px;border:1px solid var(--border-2);border-radius:var(--radius);background:#fff}
+.input,.select,.textarea{width:100%;padding:6px 10px;border:1px solid var(--border-2);border-radius:var(--radius);background-color:#fff}
 .input:focus,.select:focus,.textarea:focus{border-color:var(--primary);box-shadow:0 0 0 2px rgba(43,95,217,.12)}
+/* 原生 select：各系统默认箭头差异大且显旧，统一换成细线 chevron。
+   注意 background 简写会重置 background-image，所以各容器只能写 background-color。 */
+select{appearance:none;-webkit-appearance:none;-moz-appearance:none;cursor:pointer;
+  background-image:url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 4.5 6 8.5 10 4.5' fill='none' stroke='%238a9099' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 8px center;background-size:10px;
+  transition:border-color .12s,box-shadow .12s}
+select:hover{border-color:#9db4e8}
+select:focus{border-color:var(--primary);box-shadow:0 0 0 2px rgba(43,95,217,.12)}
+select:disabled{background-color:#fafbfc;color:var(--text-3);cursor:not-allowed}
+select,.select{padding-right:26px}
 .textarea{resize:vertical;line-height:1.6}
 
 /* ---------- 表格 / 标签页 ---------- */
@@ -196,7 +206,9 @@ svg.ic{width:16px;height:16px;flex:none;vertical-align:-3px}
 .switch-wrap{display:inline-flex;align-items:center;gap:7px;cursor:pointer;user-select:none;
   padding:3px 8px 3px 4px;border-radius:14px;transition:background .15s}
 .switch-wrap:hover{background:var(--gray-bg)}
-.switch-wrap .sw-txt{font-size:12px;color:var(--text-2);min-width:30px}
+/* nowrap 必须加：文字一换行（如「不需要」被压成两行）整行高度就从 28px 变 42px，
+   同一张表里行高忽高忽低，看着像没对齐。 */
+.switch-wrap .sw-txt{font-size:12px;color:var(--text-2);min-width:30px;white-space:nowrap}
 .switch-wrap.on .sw-txt{color:var(--green);font-weight:600}
 .switch-wrap.disabled{cursor:not-allowed;opacity:.6}
 .switch-wrap.disabled:hover{background:transparent}

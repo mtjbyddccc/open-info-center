@@ -11,6 +11,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppModal from '@/components/AppModal.vue'
+import DsTierBadge from '@/components/DsTierBadge.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import ticketApi, {
@@ -190,7 +191,7 @@ async function doRevoke() {
             <h3>{{ t.title }}</h3>
             <div class="meta">
               <span><span class="badge" :class="'b-' + statusOf(t.status).c">{{ statusOf(t.status).t }}</span></span>
-              <span>数据源：<b>{{ t.dsName }}</b></span>
+              <span>数据源：<b>{{ t.dsName }}</b> <DsTierBadge :tier="t.dsTier" short style="margin-left: 4px" /></span>
               <span>提交人：<b>{{ t.submitter.name || '—' }}</b></span>
               <span>创建：{{ t.createdAt }}</span>
               <span>

@@ -59,6 +59,8 @@ export interface QueryLogItem {
   deptName?: string | null
   dsId?: number | null
   dsName?: string | null
+  /** 数据源分级 L1/L2/L3（按 dsId 实时关联，非事件时快照） */
+  dsTier?: string | null
   dbType?: string | null
   tableName?: string | null
   sqlText: string
@@ -89,6 +91,8 @@ export interface ChangeLogItem {
   operatorRole?: string | null
   dsId?: number | null
   dsName?: string | null
+  /** 数据源分级 L1/L2/L3（按 dsId 实时关联） */
+  dsTier?: string | null
   fromValue?: string | null
   toValue?: string | null
   detail?: string | null
@@ -107,6 +111,8 @@ export interface ExportLogItem {
   deptName?: string | null
   dsId?: number | null
   dsName?: string | null
+  /** 数据源分级 L1/L2/L3（按 dsId 实时关联） */
+  dsTier?: string | null
   dbType?: string | null
   tableName?: string | null
   rowCount?: number | null

@@ -72,6 +72,8 @@ export interface TicketListItem {
   bizType: string
   title: string
   dsName: string
+  /** 数据源分级 L1/L2/L3 */
+  dsTier?: string | null
   submitterName: string
   status: string
   stmtClass: string
@@ -126,6 +128,8 @@ export interface TicketView {
   bizType: string
   dsId: number
   dsName: string
+  /** 数据源分级 L1/L2/L3 */
+  dsTier?: string | null
   dbType: string | null
   title: string
   reason: string

@@ -14,6 +14,8 @@ import { useRouter } from 'vue-router'
 import SqlEditor from '@/components/SqlEditor.vue'
 import AppModal from '@/components/AppModal.vue'
 import LevelBadge from '@/components/LevelBadge.vue'
+import DsTierBadge from '@/components/DsTierBadge.vue'
+import DsSelect from '@/components/DsSelect.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import dsHttp, { TIER_LABEL, type DsColumnItem, type DsTableItem } from '@/api/ds'
@@ -21,6 +23,7 @@ import queryApi, { sha256Hex, type CostConfirmPayload, type QueryHistoryItem } f
 import ticketApi from '@/api/ticket'
 import { assess, matchGrant, LEVEL } from '@/core/assess'
 import { classify, highlightSQL } from '@/core/sql'
+import { copyText } from '@/core/clipboard'
 import { DEMOS } from '@/core/demos'
 import { useColumnHints } from '@/composables/useColumnHints'
 import type { Assessment } from '@/types'
@@ -37,7 +40,10 @@ const router = useRouter()
 
 /** 对象树 / 下拉框用的数据源显示结构（由 `GET /datasources` 映射而来） */
 interface DsNode {
+  /** 唯一键 = dsCode（查询/导出接口都按它映射 dsId） */
   name: string
+  /** 显示名（中文名，下拉框优先显示它） */
+  dsName: string
   db: string
   type: string
   tier: string
@@ -93,6 +99,16 @@ async function loadTables(dsId: number) {
 }
 
 const curDsMeta = computed(() => dsList.value.find((d) => d.name === curDs.value))
+
+/** 顶部下拉的选项：L1/L2/L3 彩色标签 + 数据源名 + 类型/库名（不再拖长串中文说明） */
+const dsOptions = computed(() =>
+  dsList.value.map((d) => ({
+    value: d.name,
+    label: d.dsName || d.name,
+    tier: d.tier,
+    sub: `${d.type} · ${d.db}`,
+  })),
+)
 const curTier = computed(() => curDsMeta.value?.tier || 'L1')
 const isDirectWriteDs = computed(() => curTier.value === 'L3')
 
@@ -416,6 +432,54 @@ function cellText(v: string | number | null | undefined): string {
 
 function isNullCell(v: string | number | null | undefined): boolean {
   return v === null || v === undefined
+}
+
+/* ---------------- 单元格单击复制 ---------------- */
+/** 刚刚复制过的单元格（`行:列`），用于闪一下底色给反馈；不记录值本身 */
+const copiedCell = ref('')
+let copiedTimer: number | undefined
+
+onBeforeUnmount(() => {
+  if (copiedTimer) window.clearTimeout(copiedTimer)
+})
+
+/**
+ * 单元格单击 → 复制该值。
+ *
+ * <p><b>正在拖选文本时不抢</b>：用户可能是想手动选中一段自己复制，
+ * 此时 `getSelection()` 非空，直接返回，保持原生选区行为。
+ *
+ * <p><b>NULL 复制空串而不是字符串 "NULL"</b>：粘到 SQL / Excel 里
+ * 字面的 NULL 是错的，空串才是这个值本身。提示里会写明「NULL 空值」，
+ * 避免用户以为复制失败。
+ */
+async function onCellClick(v: string | number | null | undefined, i: number, j: number) {
+  if ((window.getSelection()?.toString() ?? '').trim()) return
+
+  const isNull = isNullCell(v)
+  const text = isNull ? '' : String(v)
+  const ok = await copyText(text)
+
+  if (!ok) {
+    toast('复制失败：浏览器未授权访问剪贴板', 'warn')
+    return
+  }
+
+  // 闪一下单元格，让「点了确实生效」看得见（复制成功但没有粘贴之前是看不出来的）
+  copiedCell.value = `${i}:${j}`
+  if (copiedTimer) window.clearTimeout(copiedTimer)
+  copiedTimer = window.setTimeout(() => (copiedCell.value = ''), 900)
+
+  // 空串与 NULL 都要在文案里说清楚：否则提示会变成「已复制：」这种半句话，
+  // 用户分不清是复制成功还是没取到值。
+  const preview = isNull
+    ? 'NULL 空值'
+    : text === ''
+      ? '（空字符串）'
+      : text.length > 40
+        ? `${text.slice(0, 40)}…`
+        : text
+  toast(`已复制：${preview}`)
 }
 
 function pushMsg(m: string) {
@@ -827,6 +891,7 @@ async function loadDatasources(keepUi = false) {
       ids[v.dsCode] = v.id
       return {
         name: v.dsCode,
+        dsName: v.dsName,
         db: v.dbName,
         // 类型只用于界面展示，但显示错的库类型会让人误判 SQL 方言，必须如实反映
         type: v.dbType === 'SQLSERVER' ? 'SQL Server' : v.dbType === 'MYSQL' ? 'MySQL' : v.dbType,
@@ -966,12 +1031,14 @@ async function reloadDatasources() {
     <div ref="mainRef" class="wb-main">
       <div class="wb-topbar">
         <span style="color: var(--text-3); font-size: 12px">数据源</span>
-        <select v-model="curDs" :disabled="!dsList.length">
-          <option v-for="d in dsList" :key="d.name" :value="d.name">
-            {{ d.name }} · {{ d.type }}（{{ d.tierName }}）
-          </option>
-          <option v-if="!dsList.length" value="">（无已授权数据源）</option>
-        </select>
+        <DsSelect
+          v-model="curDs"
+          :options="dsOptions"
+          :disabled="!dsList.length"
+          placeholder="请选择数据源"
+          empty-text="（无已授权数据源）"
+          style="width: 250px; flex: none"
+        />
         <span style="color: var(--text-3); font-size: 12px">库</span>
         <select :disabled="!dsList.length">
           <option>{{ curDsMeta?.db || '—' }}</option>
@@ -1087,8 +1154,10 @@ async function reloadDatasources() {
                     :class="{
                       num: typeof v === 'number',
                       'is-null': isNullCell(v),
+                      copied: copiedCell === `${i}:${j}`,
                     }"
-                    :title="isNullCell(v) ? 'NULL' : String(v)"
+                    :title="isNullCell(v) ? 'NULL · 单击复制' : `${String(v)} · 单击复制`"
+                    @click="onCellClick(v, i, j)"
                   >
                     <!-- 内层块才是截断主体：td 的 max-width 在 auto 表格布局下不生效 -->
                     <span class="cell">{{ cellText(v) }}</span>
@@ -1127,7 +1196,10 @@ async function reloadDatasources() {
               <tbody>
                 <tr v-for="(h, i) in history" :key="i">
                   <td class="num nowrap">{{ h.eventTime }}</td>
-                  <td class="nowrap">{{ h.dsName || '—' }}</td>
+                  <td class="nowrap">
+                    {{ h.dsName || '—' }}
+                    <DsTierBadge :tier="h.dsTier" short style="margin-left: 6px" />
+                  </td>
                   <td class="wrap" style="font: 11.5px var(--mono)">{{ h.sqlText }}</td>
                   <td class="num nowrap">{{ h.durationMs != null ? h.durationMs + ' ms' : '—' }}</td>
                   <td class="num nowrap">{{ h.rowCount ?? '—' }}</td>

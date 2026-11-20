@@ -53,6 +53,8 @@ public final class QueryDtos {
     public record QueryHistoryItem(
             String eventTime,
             String dsName,
+            /** 数据源分级 L1/L2/L3（按 ds_id 实时关联，非事件时快照） */
+            String dsTier,
             String sqlText,
             Integer durationMs,
             Integer rowCount,

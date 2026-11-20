@@ -123,6 +123,8 @@ public final class TicketDtos {
             String bizType,
             String title,
             String dsName,
+            /** 数据源分级 L1/L2/L3（按 ds_id 实时关联；库已删时为 null） */
+            String dsTier,
             String submitterName,
             String status,
             String stmtClass,
@@ -180,6 +182,8 @@ public final class TicketDtos {
             String bizType,
             Long dsId,
             String dsName,
+            /** 数据源分级 L1/L2/L3（按 ds_id 实时关联；库已删时为 null） */
+            String dsTier,
             String dbType,
             String title,
             String reason,

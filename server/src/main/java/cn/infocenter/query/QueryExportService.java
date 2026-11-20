@@ -339,6 +339,21 @@ public class QueryExportService {
                 user.userId(), null, null, null, null, null, null);
 
         List<QueryHistoryItem> records = new ArrayList<>();
+        // 历史来自 audit_query_log（只有 ds_name 快照），分级按 ds_id 实时关联
+        Map<Long, String> tiers = new HashMap<>();
+        List<Long> dsIds = logs.stream()
+                .map(AuditQueryLog::getDsId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        if (!dsIds.isEmpty()) {
+            List<DsDatasource> dss = dsMapper.selectByIds(dsIds);
+            if (dss != null) {
+                for (DsDatasource ds : dss) {
+                    tiers.put(ds.getId(), ds.getTier() == null ? null : ds.getTier().name());
+                }
+            }
+        }
         for (AuditQueryLog l : logs) {
             String text = l.getSqlText() == null ? "" : l.getSqlText();
             if (text.length() > HISTORY_SQL_PREVIEW) {
@@ -347,6 +362,7 @@ public class QueryExportService {
             records.add(new QueryHistoryItem(
                     fmt(l.getEventTime()),
                     l.getDsName(),
+                    tiers.get(l.getDsId()),
                     text,
                     l.getDurationMs(),
                     l.getRowCount(),

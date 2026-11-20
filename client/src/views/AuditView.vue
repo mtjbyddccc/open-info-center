@@ -10,6 +10,7 @@
  * 过滤与分页都在服务端完成，不在前端全量加载 —— 审计表会持续增长。
  */
 import { computed, onMounted, ref, watch } from 'vue'
+import DsTierBadge from '@/components/DsTierBadge.vue'
 import auditApi, { type ChangeLogItem, type ExportLogItem, type QueryLogItem } from '@/api/audit'
 import { toast } from '@/composables/useToast'
 
@@ -239,7 +240,10 @@ const categoryTxt = (c?: string | null) => (c ? (CATEGORY_OPTIONS.find((o) => o.
               <td class="num nowrap">{{ l.eventTime }}</td>
               <td class="nowrap">{{ l.userName || '—' }}</td>
               <td class="nowrap">{{ l.deptName || '—' }}</td>
-              <td class="nowrap">{{ l.dsName || '—' }}</td>
+              <td class="nowrap">
+                {{ l.dsName || '—' }}
+                <DsTierBadge :tier="l.dsTier" short style="margin-left: 6px" />
+              </td>
               <td class="nowrap">{{ l.tableName || '—' }}</td>
               <td class="wrap" style="font-size: 12px; color: var(--text-2); max-width: 420px">{{ l.sqlText }}</td>
               <td class="num nowrap">{{ l.durationMs != null ? l.durationMs + ' ms' : '—' }}</td>
@@ -287,6 +291,11 @@ const categoryTxt = (c?: string | null) => (c ? (CATEGORY_OPTIONS.find((o) => o.
               <td class="nowrap">
                 <span v-if="l.bizNo" style="font-family: var(--mono); font-size: 12px">{{ l.bizNo }}</span>
                 <span v-else>{{ l.bizType || '—' }}</span>
+                <!-- 变更日志里凡是涉及某个库的动作，都要能看到该库的分级 -->
+                <div v-if="l.dsName" style="font-size: 11px; color: var(--text-3)">
+                  {{ l.dsName }}
+                  <DsTierBadge :tier="l.dsTier" short style="margin-left: 4px" />
+                </div>
               </td>
               <td class="wrap" style="font-size: 12px; max-width: 260px">
                 <span style="color: var(--red)">{{ l.fromValue || '∅' }}</span>
@@ -323,7 +332,10 @@ const categoryTxt = (c?: string | null) => (c ? (CATEGORY_OPTIONS.find((o) => o.
               <td class="num nowrap">{{ l.eventTime }}</td>
               <td class="nowrap">{{ l.userName || '—' }}</td>
               <td class="nowrap">{{ l.deptName || '—' }}</td>
-              <td class="nowrap">{{ l.dsName || '—' }} / {{ l.tableName || '—' }}</td>
+              <td class="nowrap">
+                {{ l.dsName || '—' }} / {{ l.tableName || '—' }}
+                <DsTierBadge :tier="l.dsTier" short style="margin-left: 6px" />
+              </td>
               <td class="num nowrap">{{ l.rowCount ?? '—' }}</td>
               <td class="num nowrap">{{ l.fileSize != null ? (l.fileSize / 1024).toFixed(1) + ' KB' : '—' }}</td>
               <td class="nowrap">

@@ -11,10 +11,13 @@
  *
  * 权限点由服务端逐接口校验：无权限返回 40301，客户端只按 `auth.hasPerm` 隐藏入口。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import AppModal from '@/components/AppModal.vue'
+import DsTierBadge from '@/components/DsTierBadge.vue'
+import DsSelect from '@/components/DsSelect.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
+import { TIER_CLASS, TIER_LABEL } from '@/api/ds'
 import adminApi, {
   PERM_LABEL,
   PERM_ORDER,
@@ -211,6 +214,10 @@ async function loadRoles() {
   try {
     roles.value = await adminApi.listRoles()
     if (!curRoleCode.value && roles.value.length) curRoleCode.value = roles.value[0].roleCode
+    // 角色可能被删掉（当前选中的已不存在）→ 回落第一个
+    if (curRoleCode.value && !roles.value.some((r) => r.roleCode === curRoleCode.value)) {
+      curRoleCode.value = roles.value[0]?.roleCode || ''
+    }
   } catch (e) {
     toast(e instanceof Error ? e.message : '角色清单加载失败', 'warn')
   } finally {
@@ -218,9 +225,132 @@ async function loadRoles() {
   }
 }
 
+/* ---- 角色维护：新建 / 改权限点 / 删除 ---- */
+/** 系统角色（is_locked=1）权限点固定，只有自定义角色可编辑 */
+const roleEditable = computed(() => !!curRole.value && !curRole.value.isLocked)
+
+/** 当前角色的编辑草稿（改名 / 说明 / 权限点） */
+const roleDraft = reactive({ roleName: '', description: '', perms: [] as string[] })
+
+function syncRoleDraft() {
+  const r = curRole.value
+  roleDraft.roleName = r?.roleName || ''
+  roleDraft.description = r?.description || ''
+  roleDraft.perms = r ? [...r.perms] : []
+}
+watch(curRole, syncRoleDraft, { immediate: true })
+
+function toggleRolePerm(code: string) {
+  const i = roleDraft.perms.indexOf(code)
+  if (i >= 0) roleDraft.perms.splice(i, 1)
+  else roleDraft.perms.push(code)
+}
+
+const roleSaving = ref(false)
+
+/** 保存自定义角色的名称 / 说明 / 权限点（全量替换） */
+async function saveRoleChange() {
+  const r = curRole.value
+  if (!r || r.isLocked) return
+  if (!roleDraft.roleName.trim()) return toast('请填写角色名称', 'warn')
+  if (!roleDraft.perms.length) return toast('请至少勾选 1 个权限点', 'warn')
+  roleSaving.value = true
+  try {
+    const saved = await adminApi.updateRole(r.roleId, {
+      roleName: roleDraft.roleName.trim(),
+      description: roleDraft.description.trim(),
+      perms: [...roleDraft.perms],
+      reason: opReason.value.trim() || '管理台调整',
+    })
+    toast(`角色「${saved.roleName}」已保存 · 权限点对已登录用户下次续期或重登后生效`)
+    await loadRoles()
+    curRoleCode.value = saved.roleCode
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '角色保存失败', 'warn')
+  } finally {
+    roleSaving.value = false
+  }
+}
+
+/* ---- 新建角色 ---- */
+const roleNewShow = ref(false)
+const roleNewSaving = ref(false)
+const roleNewForm = reactive({ roleCode: '', roleName: '', description: '' })
+const roleNewPerms = ref<string[]>([])
+
+function openRoleNew() {
+  roleNewForm.roleCode = ''
+  roleNewForm.roleName = ''
+  roleNewForm.description = ''
+  roleNewPerms.value = []
+  roleNewShow.value = true
+}
+
+function toggleNewPerm(code: string) {
+  const i = roleNewPerms.value.indexOf(code)
+  if (i >= 0) roleNewPerms.value.splice(i, 1)
+  else roleNewPerms.value.push(code)
+}
+
+async function submitRoleNew() {
+  const code = roleNewForm.roleCode.trim().toUpperCase()
+  if (!code) return toast('请填写角色编码', 'warn')
+  if (!roleNewForm.roleName.trim()) return toast('请填写角色名称', 'warn')
+  if (!roleNewPerms.value.length) return toast('请至少勾选 1 个权限点', 'warn')
+  roleNewSaving.value = true
+  try {
+    const created = await adminApi.createRole({
+      roleCode: code,
+      roleName: roleNewForm.roleName.trim(),
+      description: roleNewForm.description.trim(),
+      perms: [...roleNewPerms.value],
+      reason: opReason.value.trim() || '管理台调整',
+    })
+    toast(`角色「${created.roleName}」已创建`)
+    roleNewShow.value = false
+    await loadRoles()
+    curRoleCode.value = created.roleCode
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '角色创建失败', 'warn')
+  } finally {
+    roleNewSaving.value = false
+  }
+}
+
+/* ---- 删除角色 ---- */
+const roleDelShow = ref(false)
+const roleDelSaving = ref(false)
+
+async function doDeleteRole() {
+  const r = curRole.value
+  if (!r || r.isLocked) return
+  roleDelSaving.value = true
+  try {
+    await adminApi.deleteRole(r.roleId, opReason.value.trim())
+    toast(`角色「${r.roleName}」已删除`)
+    roleDelShow.value = false
+    curRoleCode.value = ''
+    await loadRoles()
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '角色删除失败', 'warn')
+  } finally {
+    roleDelSaving.value = false
+  }
+}
+
 /* ================= 数据源清单（矩阵 / 配置页共用） ================= */
 const dsList = ref<DatasourceItem[]>([])
 const dsLoading = ref(false)
+
+/** 数据源下拉选项：分级渲染成 L1/L2/L3 彩色小标签，不带长串中文说明 */
+const dsFilterOptions = computed(() =>
+  dsList.value.map((d) => ({
+    value: d.dsId,
+    label: d.dsName,
+    tier: d.tier,
+    sub: d.dsCode,
+  })),
+)
 
 async function loadDatasources() {
   dsLoading.value = true
@@ -232,9 +362,6 @@ async function loadDatasources() {
     dsLoading.value = false
   }
 }
-
-const TIER_LABEL: Record<string, string> = { L1: '核心生产', L2: '业务库', L3: '开发测试' }
-const TIER_CLASS: Record<string, string> = { L1: 'b-red', L2: 'b-amber', L3: 'b-green' }
 
 /* ================= 数据源授权矩阵 ================= */
 const grantUserId = ref<number | null>(null)
@@ -517,7 +644,7 @@ const grantRowsAll = ref<GrantItem[]>([])
 const grantTotal = ref(0)
 const grantPage = ref(1)
 const grantSize = ref(20)
-const grantFilterDs = ref<number | ''>('')
+const grantFilterDs = ref<string | number>('')
 const grantsLoading = ref(false)
 const grantPageCount = computed(() => Math.max(1, Math.ceil(grantTotal.value / grantSize.value)))
 
@@ -546,7 +673,7 @@ function grantGoPage(delta: number) {
 }
 
 /* ================= 审核人配置 ================= */
-const audDsId = ref<number | ''>('')
+const audDsId = ref<string | number>('')
 const audList = ref<DsAuditorItem[]>([])
 const audLoading = ref(false)
 const audKeyword = ref('')
@@ -564,6 +691,11 @@ const audDsName = computed(() => {
   const d = dsList.value.find((x) => x.dsId === Number(audDsId.value))
   return d ? d.dsName : '—'
 })
+
+/** 当前审核人页选中的数据源分级（标题旁必须能看到 L1/L2/L3） */
+const audDsTier = computed(
+  () => dsList.value.find((x) => x.dsId === Number(audDsId.value))?.tier ?? null,
+)
 
 function audInPool(userId: number): boolean {
   return audList.value.some((a) => a.userId === userId && a.isActive)
@@ -911,6 +1043,8 @@ const credStatus = (s: string) => CRED_STATUS_LABEL[s] || s
 const rotateShow = ref(false)
 const rotateDsId = ref<number | null>(null)
 const rotateDsName = ref('')
+/** 凭证弹窗标题旁要能看出该库分级（L1 的口令操作比 L3 敏感得多） */
+const rotateDsTier = ref<string | null>(null)
 const rotateType = ref<'RO_READONLY' | 'RW_EXEC' | 'RW_ADMIN'>('RO_READONLY')
 const rotatePass = ref('')
 const rotateSaving = ref(false)
@@ -920,6 +1054,7 @@ const credLoading = ref(false)
 async function openRotate(d: DatasourceItem) {
   rotateDsId.value = d.dsId
   rotateDsName.value = d.dsName
+  rotateDsTier.value = d.tier ?? null
   rotateType.value = 'RO_READONLY'
   rotatePass.value = ''
   rotateShow.value = true
@@ -1110,6 +1245,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               {{ i > 0 ? ' · ' : '' }}{{ p }}
             </span>
           </div>
+          <div class="tbl-scroll">
           <table class="table">
             <thead>
               <tr>
@@ -1156,6 +1292,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               </tr>
             </tbody>
           </table>
+          </div>
           <div class="pager" style="border-top: 1px solid var(--border)">
             <span>
               共 {{ userTotal }} 人 · 有角色的排在前面 · 账号由 OA 源系统主导，平台只做角色与状态调整，不新增/删除
@@ -1167,10 +1304,10 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
           </div>
         </div>
 
-        <!-- ============ 2. 角色权限（只读） ============ -->
+        <!-- ============ 2. 角色权限（系统角色只读 · 自定义角色可编辑） ============ -->
         <div v-else-if="tab === 'role'" class="perm-layout">
           <div class="perm-side">
-            <div class="cap">角色（系统角色）</div>
+            <div class="cap">角色</div>
             <div
               v-for="r in roles"
               :key="r.roleCode"
@@ -1178,41 +1315,89 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               :class="{ on: curRoleCode === r.roleCode }"
               @click="curRoleCode = r.roleCode"
             >
-              {{ r.roleName }}
-              <span v-if="r.isLocked" class="badge b-gray" style="margin-left: auto">锁定</span>
+              <span class="t-name">{{ r.roleName }}</span>
+              <span v-if="r.isLocked" class="badge b-gray" style="margin-left: auto">系统</span>
+              <span v-else class="badge b-blue" style="margin-left: auto">自定义</span>
             </div>
             <div v-if="!roles.length && !rolesLoading" class="foot" style="font-size: 12px; color: var(--text-3)">
               无角色数据
             </div>
+            <div class="foot">
+              <button class="btn btn-sm btn-primary" style="width: 100%" @click="openRoleNew">＋ 新建角色</button>
+            </div>
           </div>
           <div class="perm-main">
             <div class="perm-tip">
-              角色 = 功能权限点的集合，决定「能用哪些功能」；与「能碰哪些数据」的授权体系正交。
-              <b>Phase 1 权限点写在服务端 `RolePerms` 代码里，管理台只读展示，暂不提供在线编辑。</b>
+              角色 = 功能权限点的集合，决定「能用哪些功能」；与「能碰哪些数据」的数据源授权体系正交。
+              <b>系统角色的权限点固定</b>（改坏会导致管理员也进不去管理台），需要不同组合请新建自定义角色。
+              权限点变更对已登录用户在<b>下次续期（≤30 分钟）或重新登录</b>后生效。
             </div>
-            <table class="table perm-table">
-              <thead>
-                <tr>
-                  <th style="width: 46%">权限点</th>
-                  <th>短码</th>
-                  <th style="width: 90px">持有</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="code in PERM_ORDER" :key="code">
-                  <td><b>{{ PERM_LABEL[code] }}</b></td>
-                  <td style="color: var(--text-2); font-size: 12px">{{ code }}</td>
-                  <td>
-                    <span v-if="curRole?.perms.includes(code)" class="badge b-green">已授予</span>
-                    <span v-else style="color: var(--text-3)">—</span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-            <div v-if="curRole" style="padding: 10px 0; font-size: 12px; color: var(--text-2)">
-              {{ curRole.roleName }}（{{ curRole.roleCode }}）· {{ curRole.perms.length }} / {{ PERM_ORDER.length }} 个权限点
-              <span v-if="curRole.description">· {{ curRole.description }}</span>
-            </div>
+
+            <template v-if="curRole">
+              <!-- 自定义角色可以改名称 / 说明；系统角色只展示 -->
+              <div v-if="roleEditable" style="display: flex; gap: 10px; flex-wrap: wrap; flex: none">
+                <div class="field" style="margin-bottom: 0; width: 160px">
+                  <label>角色编码</label>
+                  <input class="input" :value="curRole.roleCode" disabled title="角色编码是功能权限的契约键，建好后不可修改" />
+                </div>
+                <div class="field" style="margin-bottom: 0; width: 180px">
+                  <label>角色名称 <span class="req">*</span></label>
+                  <input v-model="roleDraft.roleName" class="input" maxlength="64" />
+                </div>
+                <div class="field" style="margin-bottom: 0; flex: 1; min-width: 200px">
+                  <label>角色说明</label>
+                  <input v-model="roleDraft.description" class="input" maxlength="255" placeholder="这个角色是干什么用的" />
+                </div>
+              </div>
+
+              <table class="table perm-table">
+                <thead>
+                  <tr>
+                    <th v-if="roleEditable" style="width: 56px">授予</th>
+                    <th style="width: 42%">权限点</th>
+                    <th>短码</th>
+                    <th style="width: 90px">持有</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="code in PERM_ORDER" :key="code">
+                    <td v-if="roleEditable">
+                      <input
+                        type="checkbox"
+                        :aria-label="PERM_LABEL[code]"
+                        :checked="roleDraft.perms.includes(code)"
+                        @change="toggleRolePerm(code)"
+                      />
+                    </td>
+                    <td><b>{{ PERM_LABEL[code] }}</b></td>
+                    <td style="color: var(--text-2); font-size: 12px">{{ code }}</td>
+                    <td>
+                      <span v-if="(roleEditable ? roleDraft.perms : curRole.perms).includes(code)" class="badge b-green">
+                        已授予
+                      </span>
+                      <span v-else style="color: var(--text-3)">—</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+
+              <div style="display: flex; align-items: center; gap: 8px; flex: none; padding: 4px 0">
+                <span style="font-size: 12px; color: var(--text-2)">
+                  {{ curRole.roleName }}（{{ curRole.roleCode }}）·
+                  {{ (roleEditable ? roleDraft.perms.length : curRole.perms.length) }} / {{ PERM_ORDER.length }} 个权限点
+                  <span v-if="curRole.description">· {{ curRole.description }}</span>
+                </span>
+                <div class="spacer"></div>
+                <template v-if="roleEditable">
+                  <button class="btn btn-sm btn-danger" :disabled="roleSaving" @click="roleDelShow = true">删除角色</button>
+                  <button class="btn btn-sm btn-primary" :disabled="roleSaving" @click="saveRoleChange">
+                    {{ roleSaving ? '保存中…' : '保存' }}
+                  </button>
+                </template>
+                <span v-else style="font-size: 12px; color: var(--text-3)">系统角色不可修改</span>
+              </div>
+            </template>
+            <div v-else class="loading-cell">请选择左侧角色</div>
           </div>
         </div>
 
@@ -1254,6 +1439,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
             </span>
           </div>
 
+          <div class="tbl-scroll">
           <table class="table grant-table">
             <thead>
               <tr>
@@ -1273,9 +1459,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
                   <div class="ds-code">{{ g.ds.dsCode }}</div>
                 </td>
                 <td>
-                  <span class="badge" :class="TIER_CLASS[g.ds.tier || ''] || 'b-gray'">
-                    {{ g.ds.tier }} {{ TIER_LABEL[g.ds.tier || ''] || '' }}
-                  </span>
+                  <DsTierBadge :tier="g.ds.tier" short />
                 </td>
                 <td class="num">{{ g.ds.dbName || '—' }}</td>
                 <td>
@@ -1350,6 +1534,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               </tr>
             </tbody>
           </table>
+          </div>
           <div class="pager" style="border-top: 1px solid var(--border)">
             只显示<b>该用户已有权限</b>的数据源；未授权的库在客户端<b>完全不可见</b>（不下发清单与只读凭证）。
             此处控制整库（<code>*</code>）授权，表级细化见「授权管理台」。
@@ -1364,6 +1549,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               密码只在本页出现一次，AES-256-GCM 加密落库后不可再读取 —— 忘记只能轮换
             </span>
           </div>
+          <div class="tbl-scroll">
           <table class="table">
             <thead>
               <tr>
@@ -1386,9 +1572,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
                 <td>{{ d.dbType || '—' }}</td>
                 <td class="num">{{ d.dbName || '—' }}</td>
                 <td>
-                  <span class="badge" :class="TIER_CLASS[d.tier || ''] || 'b-gray'">
-                    {{ d.tier }} {{ TIER_LABEL[d.tier || ''] || '' }}
-                  </span>
+                  <DsTierBadge :tier="d.tier" short />
                 </td>
                 <td class="num">{{ d.host }}:{{ d.port }}</td>
                 <td class="num">{{ d.exportRowThreshold?.toLocaleString() ?? '—' }}</td>
@@ -1412,6 +1596,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               </tr>
             </tbody>
           </table>
+          </div>
           <div class="pager" style="border-top: 1px solid var(--border)">
             账号分离：<b>只读账号</b>（RO_READONLY）只能查，工作台用它；<b>变更账号</b>（RW_EXEC）能改，只在服务端执行工单时用 —— 两个账号都不会下发到客户端。
           </div>
@@ -1424,6 +1609,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
             已提工单的判定是提交时快照，不回溯重算。
             <br />硬约束：免审批（0 人）仅允许 <b>L3 + 一般变更</b>；L1 的写操作必须 ≥ 2 人且含 Owner。
           </div>
+          <div class="tbl-scroll">
           <table class="table">
             <thead>
               <tr>
@@ -1439,9 +1625,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
             <tbody>
               <tr v-for="r in policyRows" :key="r.id">
                 <td>
-                  <span class="badge" :class="TIER_CLASS[r.dsTier] || 'b-gray'">
-                    {{ r.dsTier }} {{ TIER_LABEL[r.dsTier] || '' }}
-                  </span>
+                  <DsTierBadge :tier="r.dsTier" short />
                 </td>
                 <td>
                   <span
@@ -1453,8 +1637,9 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
                 </td>
                 <td>
                   <select
+                    class="select policy-sel"
                     :value="r.minApprovers"
-                    style="width: 100%"
+                    :aria-label="`${r.dsTier} ${STMT_CLASS_LABEL[r.stmtClass] || r.stmtClass} 最少审批人数`"
                     @change="patchPolicy(r, { minApprovers: Number(($event.target as HTMLSelectElement).value) })"
                   >
                     <option
@@ -1468,22 +1653,53 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
                   </select>
                 </td>
                 <td>
-                  <span class="badge" :class="r.requireOwner ? 'b-green' : 'b-gray'">
-                    {{ r.requireOwner ? '是' : '否' }}
+                  <span
+                    v-if="isL1Write(r)"
+                    class="badge b-amber"
+                    title="L1 核心生产库的写操作必须包含数据 Owner，此开关不可关闭"
+                  >
+                    强制 Owner
                   </span>
-                  <div v-if="isL1Write(r)" style="font-size: 11px; color: var(--text-3)">L1 强制</div>
+                  <span
+                    v-else
+                    class="switch-wrap"
+                    :class="{ on: r.requireOwner }"
+                    role="switch"
+                    :aria-checked="r.requireOwner"
+                    tabindex="0"
+                    :title="r.requireOwner ? '点击关闭：不强制包含数据 Owner' : '点击开启：必须包含 1 名数据 Owner'"
+                    @click="patchPolicy(r, { requireOwner: !r.requireOwner })"
+                    @keydown.enter.prevent="patchPolicy(r, { requireOwner: !r.requireOwner })"
+                    @keydown.space.prevent="patchPolicy(r, { requireOwner: !r.requireOwner })"
+                  >
+                    <span class="switch" :class="{ on: r.requireOwner }"></span>
+                    <span class="sw-txt">{{ r.requireOwner ? '需要' : '不需要' }}</span>
+                  </span>
                 </td>
                 <td>
-                  <span class="badge" :class="r.notifyAuditors ? 'b-blue' : 'b-gray'">
-                    {{ r.notifyAuditors ? '开' : '关' }}
+                  <span
+                    class="badge"
+                    :class="r.notifyAuditors ? 'b-blue' : 'b-gray'"
+                    title="提单后是否企微通知审核人；该开关 Phase 1 暂不支持在线修改"
+                  >
+                    {{ r.notifyAuditors ? '通知' : '不通知' }}
                   </span>
                 </td>
                 <td>
-                  <button class="btn btn-sm" @click="patchPolicy(r, { enabled: !r.enabled })">
-                    <span class="badge" :class="r.enabled ? 'b-green' : 'b-red'">
-                      {{ r.enabled ? '启用' : '停用' }}
-                    </span>
-                  </button>
+                  <span
+                    class="switch-wrap"
+                    :class="{ on: r.enabled }"
+                    role="switch"
+                    :aria-checked="r.enabled"
+                    tabindex="0"
+                    :title="r.enabled ? '点击停用：该行在判定时被跳过，按缺配置 fail-safe 处理' : '点击启用该行策略'"
+                    @click="patchPolicy(r, { enabled: !r.enabled })"
+                    @keydown.enter.prevent="patchPolicy(r, { enabled: !r.enabled })"
+                    @keydown.space.prevent="patchPolicy(r, { enabled: !r.enabled })"
+                  >
+                    <span class="switch" :class="{ on: r.enabled }"></span>
+                    <span class="sw-txt">{{ r.enabled ? '启用' : '停用' }}</span>
+                  </span>
                 </td>
                 <td class="nowrap">
                   {{ r.updatedByName || '—' }}
@@ -1495,6 +1711,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               </tr>
             </tbody>
           </table>
+          </div>
           <div class="pager" style="border-top: 1px solid var(--border)">
             停用的行在判定时跳过 —— 跳过后按「缺配置」fail-safe 处理（2 人 + 必须 Owner）。
           </div>
@@ -1503,12 +1720,16 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
         <!-- ============ 5. 授权管理台 ============ -->
         <div v-else-if="tab === 'grants'" class="list-scroll">
           <div class="filters">
-            <select v-model="grantFilterDs" @change="grantPage = 1; loadAllGrants()">
-              <option value="">全部数据源</option>
-              <option v-for="d in dsList" :key="d.dsId" :value="d.dsId">{{ d.dsName }}</option>
-            </select>
+            <DsSelect
+              v-model="grantFilterDs"
+              :options="[{ value: '', label: '全部数据源' }, ...dsFilterOptions]"
+              placeholder="全部数据源"
+              style="width: 240px; flex: none"
+              @change="grantPage = 1; loadAllGrants()"
+            />
             <span v-if="grantsLoading" style="font-size: 12px; color: var(--text-2)">加载中…</span>
           </div>
+          <div class="tbl-scroll">
           <table class="table">
             <thead>
               <tr>
@@ -1526,7 +1747,10 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               <tr v-for="g in grantRowsAll" :key="g.grantId">
                 <td class="nowrap"><b>{{ g.userName || g.userId }}</b></td>
                 <td class="nowrap">{{ g.deptName || '—' }}</td>
-                <td class="nowrap">{{ g.dsName || g.dsCode || g.dsId }}</td>
+                <td class="nowrap">
+                  <b>{{ g.dsName || g.dsCode || g.dsId }}</b>
+                  <DsTierBadge :tier="g.dsTier" short style="margin-left: 6px" />
+                </td>
                 <td class="nowrap">
                   <code v-if="g.tableName === '*'" style="color: var(--text-2)">整库</code>
                   <span v-else>{{ g.tableName }}</span>
@@ -1545,6 +1769,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               </tr>
             </tbody>
           </table>
+          </div>
           <div class="pager" style="border-top: 1px solid var(--border)">
             <span>共 {{ grantTotal }} 条 · 收回（两项均否）时行保留，供审计追溯</span>
             <div class="spacer"></div>
@@ -1583,10 +1808,12 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
 
           <div class="filters">
             <span style="font-size: 12.5px; color: var(--text-2)">数据源</span>
-            <select v-model="audDsId">
-              <option value="">请选择</option>
-              <option v-for="d in dsList" :key="d.dsId" :value="d.dsId">{{ d.dsName }}</option>
-            </select>
+            <DsSelect
+              v-model="audDsId"
+              :options="[{ value: '', label: '请选择' }, ...dsFilterOptions]"
+              placeholder="请选择"
+              style="width: 240px; flex: none"
+            />
             <span style="font-size: 12px; color: var(--text-2)">在池 {{ activeAuditorCount }} 人</span>
             <div style="flex: 1"></div>
             <button class="btn btn-sm btn-primary" :disabled="audDsId === ''" @click="openAudAdd">
@@ -1594,6 +1821,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
             </button>
           </div>
 
+          <div class="tbl-scroll">
           <table class="table">
             <thead>
               <tr>
@@ -1640,6 +1868,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               </tr>
             </tbody>
           </table>
+          </div>
           <div class="pager" style="border-top: 1px solid var(--border)">
             调整即时生效：清空的用户被置为停用而非物理删除，历史工单的审核记录不受影响。
           </div>
@@ -1661,6 +1890,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
       <div class="grant-add-head">
         <span>
           数据源 <b>{{ audDsName }}</b>
+          <DsTierBadge :tier="audDsTier" short style="margin-left: 6px" />
           · 搜索并勾选要加入候选池的用户（可多选）
         </span>
         <span class="grant-add-cnt">已选 <b>{{ audPickedCount }}</b></span>
@@ -1748,9 +1978,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
             <b>{{ d.dsName }}</b>
             <span class="ds-code">{{ d.dsCode }}</span>
           </div>
-          <span class="badge" :class="TIER_CLASS[d.tier || ''] || 'b-gray'">
-            {{ d.tier }} {{ TIER_LABEL[d.tier || ''] || '' }}
-          </span>
+          <DsTierBadge :tier="d.tier" short />
           <span class="gi-db num">{{ d.dbName || '—' }}</span>
           <!-- 未勾选时开关不可点，避免「看着开了其实没提交」 -->
           <div class="gi-perms" @click.stop>
@@ -1861,6 +2089,76 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
       <template #footer>
         <button class="btn" @click="roleEditShow = false">取消</button>
         <button class="btn btn-primary" @click="saveRoles">保存</button>
+      </template>
+    </AppModal>
+
+    <!-- 新建角色弹窗 -->
+    <AppModal :show="roleNewShow" title="新建角色" @close="roleNewShow = false">
+      <div style="display: flex; flex-direction: column; gap: 10px">
+        <div class="field" style="margin-bottom: 0">
+          <label>
+            角色编码 <span class="req">*</span>
+            <span style="color: var(--text-3); font-weight: 400">大写字母 / 数字 / 下划线，建好后不可修改</span>
+          </label>
+          <input v-model="roleNewForm.roleCode" class="input" placeholder="如 RISK_REVIEWER" maxlength="32" />
+        </div>
+        <div class="field" style="margin-bottom: 0">
+          <label>角色名称 <span class="req">*</span></label>
+          <input v-model="roleNewForm.roleName" class="input" placeholder="如 风险复核员" maxlength="64" />
+        </div>
+        <div class="field" style="margin-bottom: 0">
+          <label>角色说明</label>
+          <input v-model="roleNewForm.description" class="input" placeholder="可选：这个角色负责什么" maxlength="255" />
+        </div>
+        <div class="field" style="margin-bottom: 0">
+          <label>
+            权限点 <span class="req">*</span>
+            <span style="color: var(--text-3); font-weight: 400">已选 {{ roleNewPerms.length }} / {{ PERM_ORDER.length }}</span>
+          </label>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; padding: 4px 0">
+            <label
+              v-for="code in PERM_ORDER"
+              :key="code"
+              style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 400"
+            >
+              <input type="checkbox" :checked="roleNewPerms.includes(code)" @change="toggleNewPerm(code)" />
+              {{ PERM_LABEL[code] }}
+            </label>
+          </div>
+        </div>
+        <div class="risk-line risk-MID">
+          <b style="flex: none">提示</b>
+          <span>权限点只决定「能用哪些功能」；能不能碰某个库还要在「数据源授权」里单独开通。角色建好后可在本页继续调整权限点。</span>
+        </div>
+      </div>
+      <template #footer>
+        <button class="btn" @click="roleNewShow = false">取消</button>
+        <button class="btn btn-primary" :disabled="roleNewSaving" @click="submitRoleNew">
+          {{ roleNewSaving ? '创建中…' : '创建' }}
+        </button>
+      </template>
+    </AppModal>
+
+    <!-- 删除角色确认 -->
+    <AppModal :show="roleDelShow" title="删除角色" title-color="var(--red)" @close="roleDelShow = false">
+      <div v-if="curRole" style="display: flex; flex-direction: column; gap: 10px">
+        <div style="font-size: 13px">
+          确认删除角色 <b>{{ curRole.roleName }}</b>（{{ curRole.roleCode }}）？
+        </div>
+        <div class="risk-line risk-MID">
+          <b style="flex: none">注意</b>
+          <span>仍被用户持有的角色不能删除（需先到「用户与角色」把这些人改成其它角色）。删除后该角色的权限点配置一并移除，不可恢复。</span>
+        </div>
+        <div class="field" style="margin-bottom: 0">
+          <label>变更原因 <span class="req">*</span></label>
+          <input v-model="opReason" class="input" placeholder="写入审计日志，如：角色合并，停用该角色" />
+        </div>
+      </div>
+      <template #footer>
+        <button class="btn" @click="roleDelShow = false">取消</button>
+        <button class="btn btn-danger" :disabled="roleDelSaving" @click="doDeleteRole">
+          {{ roleDelSaving ? '删除中…' : '确认删除' }}
+        </button>
       </template>
     </AppModal>
 
@@ -2094,7 +2392,11 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
     </AppModal>
 
     <!-- 凭证轮换弹窗 -->
-    <AppModal :show="rotateShow" :title="`凭证管理 · ${rotateDsName}`" @close="rotateShow = false">
+    <AppModal
+      :show="rotateShow"
+      :title="`凭证管理 · ${rotateDsName}${rotateDsTier ? '（' + rotateDsTier + ' ' + (TIER_LABEL[rotateDsTier] || '') + '）' : ''}`"
+      @close="rotateShow = false"
+    >
       <div class="card-title">已配置账号<span class="sub">只显示账号类型与轮换时间，不含密码</span></div>
       <table class="table" style="margin-bottom: 12px">
         <thead>

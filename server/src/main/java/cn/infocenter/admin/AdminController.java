@@ -6,10 +6,12 @@ import cn.infocenter.admin.dto.AdminDtos.DsAuditorItem;
 import cn.infocenter.admin.dto.AdminDtos.GrantItem;
 import cn.infocenter.admin.dto.AdminDtos.RoleItem;
 import cn.infocenter.admin.dto.AdminRequests.AuditorUpsertItem;
+import cn.infocenter.admin.dto.AdminRequests.CreateRoleRequest;
 import cn.infocenter.admin.dto.AdminRequests.CreateUserRequest;
 import cn.infocenter.admin.dto.AdminRequests.GrantUpsertItem;
 import cn.infocenter.admin.dto.AdminRequests.UpdateAuditorsRequest;
 import cn.infocenter.admin.dto.AdminRequests.UpdateGrantsRequest;
+import cn.infocenter.admin.dto.AdminRequests.UpdateRoleRequest;
 import cn.infocenter.admin.dto.AdminRequests.UpdateRolesRequest;
 import cn.infocenter.admin.dto.AdminRequests.UpdateStatusRequest;
 import cn.infocenter.audit.AuditService;
@@ -29,10 +31,12 @@ import cn.infocenter.domain.enums.AuditCategory;
 import cn.infocenter.domain.enums.AuditorKind;
 import cn.infocenter.domain.enums.GrantSource;
 import cn.infocenter.domain.enums.OperatorRole;
+import cn.infocenter.domain.enums.RoleType;
 import cn.infocenter.domain.enums.UserStatus;
 import cn.infocenter.mapper.DsAuditorMapper;
 import cn.infocenter.mapper.DsDatasourceMapper;
 import cn.infocenter.mapper.SysRoleMapper;
+import cn.infocenter.mapper.SysRolePermissionMapper;
 import cn.infocenter.mapper.SysUserDsGrantMapper;
 import cn.infocenter.mapper.SysUserMapper;
 import cn.infocenter.mapper.SysUserRoleMapper;
@@ -40,9 +44,11 @@ import cn.infocenter.security.ClientPerms;
 import cn.infocenter.security.CurrentUserHolder;
 import cn.infocenter.security.LoginUser;
 import cn.infocenter.security.RequiresPerm;
+import cn.infocenter.security.RolePermService;
 import cn.infocenter.security.RolePerms;
 import jakarta.validation.Valid;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -58,6 +64,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -97,6 +104,8 @@ public class AdminController {
     private final SysUserMapper sysUserMapper;
     private final SysUserRoleMapper sysUserRoleMapper;
     private final SysRoleMapper sysRoleMapper;
+    private final SysRolePermissionMapper rolePermMapper;
+    private final RolePermService rolePermService;
     private final SysUserDsGrantMapper grantMapper;
     private final DsDatasourceMapper dsMapper;
     private final DsAuditorMapper auditorMapper;
@@ -105,6 +114,8 @@ public class AdminController {
     public AdminController(SysUserMapper sysUserMapper,
                            SysUserRoleMapper sysUserRoleMapper,
                            SysRoleMapper sysRoleMapper,
+                           SysRolePermissionMapper rolePermMapper,
+                           RolePermService rolePermService,
                            SysUserDsGrantMapper grantMapper,
                            DsDatasourceMapper dsMapper,
                            DsAuditorMapper auditorMapper,
@@ -112,6 +123,8 @@ public class AdminController {
         this.sysUserMapper = sysUserMapper;
         this.sysUserRoleMapper = sysUserRoleMapper;
         this.sysRoleMapper = sysRoleMapper;
+        this.rolePermMapper = rolePermMapper;
+        this.rolePermService = rolePermService;
         this.grantMapper = grantMapper;
         this.dsMapper = dsMapper;
         this.auditorMapper = auditorMapper;
@@ -269,23 +282,159 @@ public class AdminController {
      * 角色清单（§2.4）。
      *
      * <p>每个角色附带其功能权限点，前端「角色权限」页直接渲染，无需另立接口。
+     * 权限点<b>以 {@code sys_role_permission} 为准</b>，因此自定义角色的勾选状态也能如实返回。
      */
     @GetMapping("/roles")
     @RequiresPerm(ClientPerms.ROLE)
     public ApiResponse<List<RoleItem>> listRoles() {
         List<SysRole> roles = sysRoleMapper.selectAll();
+        Map<String, List<String>> permsByCode = rolePermService.permsByRoleCode();
         List<RoleItem> result = new ArrayList<>();
         if (roles != null) {
             for (SysRole r : roles) {
-                result.add(new RoleItem(
-                        r.getId(), r.getRoleCode(), r.getRoleName(),
-                        r.getRoleType() == null ? null : r.getRoleType().name(),
-                        Boolean.TRUE.equals(r.getIsLocked()),
-                        r.getDescription(),
-                        List.copyOf(RolePerms.permsOf(List.of(r.getRoleCode())))));
+                result.add(toRoleItem(r, permsByCode.get(r.getRoleCode())));
             }
         }
         return ApiResponse.ok(result);
+    }
+
+    /**
+     * 新建自定义角色（§2.5）。
+     *
+     * <p>角色编码是功能权限的契约键，写入前统一转大写并校验格式；
+     * 权限点必须落在 {@link ClientPerms#ALL} 词典内 —— 词典仍在代码里，
+     * 本接口只负责「角色 → 权限点」的绑定关系。
+     */
+    @PostMapping("/roles")
+    @RequiresPerm(ClientPerms.ROLE)
+    @Transactional
+    public ApiResponse<RoleItem> createRole(@Valid @RequestBody CreateRoleRequest req) {
+        String code = req.roleCode().trim().toUpperCase(Locale.ROOT);
+        if (!code.matches("[A-Z][A-Z0-9_]{1,31}")) {
+            throw new BizException(ErrorCode.INVALID_PARAM,
+                    "角色编码只能是大写字母 / 数字 / 下划线，且以字母开头（2~32 位）");
+        }
+        if (sysRoleMapper.selectByCode(code) != null) {
+            throw new BizException(ErrorCode.INVALID_PARAM, "角色编码已存在：" + code);
+        }
+        List<String> perms = validatePerms(req.perms());
+
+        SysRole role = SysRole.builder()
+                .roleCode(code)
+                .roleName(req.roleName().trim())
+                .roleType(RoleType.CUSTOM)
+                .isLocked(false)
+                .description(trimToNull(req.description()))
+                .build();
+        sysRoleMapper.insert(role);
+        rolePermMapper.insertBatch(role.getId(), perms, CurrentUserHolder.require().userId());
+
+        recordAudit(AuditCategory.PERMISSION, AuditAction.ROLE_UPDATE, AuditBizType.ROLE,
+                role.getId(), code, "新建角色：" + req.reason(), "perms=" + perms);
+
+        return ApiResponse.ok(toRoleItem(role, perms));
+    }
+
+    /**
+     * 修改自定义角色（§2.5）：显示名 / 说明 / 权限点（全量替换）。
+     *
+     * <p><b>系统角色不允许改</b>：内置角色的权限点是系统行为的基线，
+     * 改坏了会让管理员自己也进不去管理台；需要不同权限组合请新建自定义角色。
+     */
+    @PutMapping("/roles/{roleId}")
+    @RequiresPerm(ClientPerms.ROLE)
+    @Transactional
+    public ApiResponse<RoleItem> updateRole(@PathVariable Long roleId,
+                                            @Valid @RequestBody UpdateRoleRequest req) {
+        SysRole role = requireRole(roleId);
+        if (Boolean.TRUE.equals(role.getIsLocked())) {
+            throw new BizException(ErrorCode.ROLE_DENIED,
+                    "系统角色（" + role.getRoleName() + "）的权限点固定，不可修改；如需调整请新建自定义角色");
+        }
+        List<String> before = rolePermMapper.selectPermCodesByRoleId(roleId);
+        List<String> perms = validatePerms(req.perms());
+
+        sysRoleMapper.update(SysRole.builder()
+                .id(roleId)
+                .roleName(req.roleName().trim())
+                .description(req.description() == null ? "" : req.description().trim())
+                .build());
+        rolePermMapper.deleteByRoleId(roleId);
+        rolePermMapper.insertBatch(roleId, perms, CurrentUserHolder.require().userId());
+
+        role.setRoleName(req.roleName().trim());
+        role.setDescription(trimToNull(req.description()));
+        recordAudit(AuditCategory.PERMISSION, AuditAction.ROLE_UPDATE, AuditBizType.ROLE,
+                roleId, role.getRoleCode(), "修改角色：" + req.reason(),
+                "perms " + before + " → " + perms);
+
+        return ApiResponse.ok(toRoleItem(role, perms));
+    }
+
+    /**
+     * 删除自定义角色（§2.5）。
+     *
+     * <p>两条硬约束：系统角色不可删；<b>还有人持有该角色时不可删</b> ——
+     * 否则那些人的权限会静默消失。需先在人身上把角色改掉，再来删。
+     */
+    @DeleteMapping("/roles/{roleId}")
+    @RequiresPerm(ClientPerms.ROLE)
+    @Transactional
+    public ApiResponse<Map<String, Object>> deleteRole(@PathVariable Long roleId,
+                                                       @RequestParam(required = false) String reason) {
+        SysRole role = requireRole(roleId);
+        if (Boolean.TRUE.equals(role.getIsLocked())) {
+            throw new BizException(ErrorCode.ROLE_DENIED, "系统角色不可删除");
+        }
+        long holders = sysUserRoleMapper.countByRoleId(roleId);
+        if (holders > 0) {
+            throw new BizException(ErrorCode.STATE_CONFLICT,
+                    "该角色仍被 " + holders + " 人使用，请先到「用户与角色」把这些人改成其它角色后再删除");
+        }
+        List<String> before = rolePermMapper.selectPermCodesByRoleId(roleId);
+        rolePermMapper.deleteByRoleId(roleId);
+        int deleted = sysRoleMapper.deleteById(roleId);
+
+        recordAudit(AuditCategory.PERMISSION, AuditAction.DELETE, AuditBizType.ROLE,
+                roleId, role.getRoleCode(),
+                "删除角色：" + (isBlank(reason) ? "未填写原因" : reason), "perms=" + before);
+
+        return ApiResponse.ok(Map.of("deleted", deleted > 0));
+    }
+
+    /** 把角色实体 + 权限点拼成出参 */
+    private static RoleItem toRoleItem(SysRole r, List<String> perms) {
+        return new RoleItem(
+                r.getId(), r.getRoleCode(), r.getRoleName(),
+                r.getRoleType() == null ? null : r.getRoleType().name(),
+                Boolean.TRUE.equals(r.getIsLocked()),
+                r.getDescription(),
+                perms == null ? List.of() : List.copyOf(perms));
+    }
+
+    /** 权限点词典校验（未知短码 → 42201） */
+    private List<String> validatePerms(List<String> perms) {
+        try {
+            return rolePermService.validate(perms);
+        } catch (IllegalArgumentException e) {
+            throw new BizException(ErrorCode.INVALID_PARAM, e.getMessage());
+        }
+    }
+
+    private SysRole requireRole(Long roleId) {
+        SysRole role = sysRoleMapper.selectById(roleId);
+        if (role == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "角色不存在");
+        }
+        return role;
+    }
+
+    private static String trimToNull(String s) {
+        if (s == null) {
+            return null;
+        }
+        String t = s.trim();
+        return t.isEmpty() ? null : t;
     }
 
     // ==================================================================
@@ -361,6 +510,7 @@ public class AdminController {
                     g.getId(),
                     g.getUserId(), u == null ? null : u.getName(), u == null ? null : u.getDeptName(),
                     g.getDsId(), d == null ? null : d.getDsName(), d == null ? null : d.getDsCode(),
+                    d == null || d.getTier() == null ? null : d.getTier().name(),
                     g.getTableName(),
                     Boolean.TRUE.equals(g.getCanQuery()),
                     Boolean.TRUE.equals(g.getCanSubmit()),
@@ -604,12 +754,15 @@ public class AdminController {
             // 数据层是 `ORDER BY ur.id`，即「先授了哪个角色就先显示哪个」——
             // 一个先给了 USER、后升级成 ADMIN 的人，界面上会显示成「USER、ADMIN」，
             // 看起来像权限很低。展示顺序必须反映实际权限级别。
-            List<String> codes = roles == null ? List.of()
-                    : roles.stream().map(SysRole::getRoleCode)
-                            .sorted(Comparator.comparingInt(AdminController::roleRank))
+            List<SysRole> sortedRoles = roles == null ? List.of()
+                    : roles.stream()
+                            .sorted(Comparator.comparingInt(r -> roleRank(r.getRoleCode())))
                             .toList();
-            String roleTxt = codes.isEmpty() ? "未分配角色"
-                    : codes.stream().map(c -> ROLE_NAME.getOrDefault(c, c))
+            List<String> codes = sortedRoles.stream().map(SysRole::getRoleCode).toList();
+            // 显示名优先取库里的 role_name —— 自定义角色在代码里没有中文名，
+            // 用常量表兜底会把它显示成裸 code（如 RISK_REVIEWER）。
+            String roleTxt = sortedRoles.isEmpty() ? "未分配角色"
+                    : sortedRoles.stream().map(AdminController::roleDisplayName)
                             .collect(Collectors.joining("、"));
             // 授权数只算「有效」的行（can_query 或 can_submit 为真）。
             //
@@ -664,6 +817,15 @@ public class AdminController {
             return 2;
         }
         return 9;
+    }
+
+    /** 角色显示名：库里优先，内置常量兜底 */
+    private static String roleDisplayName(SysRole role) {
+        String name = role.getRoleName();
+        if (name != null && !name.isBlank()) {
+            return name;
+        }
+        return ROLE_NAME.getOrDefault(role.getRoleCode(), role.getRoleCode());
     }
 
     /**

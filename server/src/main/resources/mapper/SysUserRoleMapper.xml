@@ -40,4 +40,8 @@
         DELETE FROM `sys_user_role` WHERE `user_id` = #{userId} AND `role_id` = #{roleId}
     </delete>
 
+    <select id="countByRoleId" resultType="java.lang.Long">
+        SELECT COUNT(1) FROM `sys_user_role` WHERE `role_id` = #{roleId}
+    </select>
+
 </mapper>

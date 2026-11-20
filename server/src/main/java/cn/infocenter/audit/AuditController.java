@@ -11,9 +11,11 @@ import cn.infocenter.common.web.ClientIp;
 import cn.infocenter.domain.entity.AuditChangeLog;
 import cn.infocenter.domain.entity.AuditExportLog;
 import cn.infocenter.domain.entity.AuditQueryLog;
+import cn.infocenter.domain.entity.DsDatasource;
 import cn.infocenter.mapper.AuditChangeLogMapper;
 import cn.infocenter.mapper.AuditExportLogMapper;
 import cn.infocenter.mapper.AuditQueryLogMapper;
+import cn.infocenter.mapper.DsDatasourceMapper;
 import cn.infocenter.query.QueryExportService;
 import cn.infocenter.query.dto.QueryRequests.AuditExportLogReport;
 import cn.infocenter.security.ClientPerms;
@@ -64,17 +66,20 @@ public class AuditController {
     private final AuditExportLogMapper exportLogMapper;
     private final AuditBatchService batchService;
     private final QueryExportService queryExportService;
+    private final DsDatasourceMapper dsMapper;
 
     public AuditController(AuditQueryLogMapper queryLogMapper,
                            AuditChangeLogMapper changeLogMapper,
                            AuditExportLogMapper exportLogMapper,
                            AuditBatchService batchService,
-                           QueryExportService queryExportService) {
+                           QueryExportService queryExportService,
+                           DsDatasourceMapper dsMapper) {
         this.queryLogMapper = queryLogMapper;
         this.changeLogMapper = changeLogMapper;
         this.exportLogMapper = exportLogMapper;
         this.batchService = batchService;
         this.queryExportService = queryExportService;
+        this.dsMapper = dsMapper;
     }
 
     /**
@@ -109,6 +114,7 @@ public class AuditController {
             return ApiResponse.ok(PageResult.empty(qPage(page), qSize(size)));
         }
         List<AuditQueryLog> rows = queryLogMapper.selectPage(q);
+        Map<Long, String> tiers = tiersOf(rows.stream().map(AuditQueryLog::getDsId).toList());
         List<Map<String, Object>> records = new ArrayList<>(rows.size());
         for (AuditQueryLog r : rows) {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -120,6 +126,7 @@ public class AuditController {
             m.put("deptName", r.getDeptName());
             m.put("dsId", r.getDsId());
             m.put("dsName", r.getDsName());
+            m.put("dsTier", tiers.get(r.getDsId()));
             m.put("dbType", r.getDbType());
             m.put("tableName", r.getTableName());
             m.put("sqlText", r.getSqlText());
@@ -171,6 +178,7 @@ public class AuditController {
             return ApiResponse.ok(PageResult.empty(qPage(page), qSize(size)));
         }
         List<AuditChangeLog> rows = changeLogMapper.selectPage(q);
+        Map<Long, String> tiers = tiersOf(rows.stream().map(AuditChangeLog::getDsId).toList());
         List<Map<String, Object>> records = new ArrayList<>(rows.size());
         for (AuditChangeLog r : rows) {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -189,6 +197,7 @@ public class AuditController {
             m.put("operatorRole", r.getOperatorRole() == null ? null : r.getOperatorRole().name());
             m.put("dsId", r.getDsId());
             m.put("dsName", r.getDsName());
+            m.put("dsTier", tiers.get(r.getDsId()));
             m.put("fromValue", r.getFromValue());
             m.put("toValue", r.getToValue());
             m.put("detail", r.getDetail());
@@ -230,6 +239,7 @@ public class AuditController {
             return ApiResponse.ok(PageResult.empty(qPage(page), qSize(size)));
         }
         List<AuditExportLog> rows = exportLogMapper.selectPage(q);
+        Map<Long, String> tiers = tiersOf(rows.stream().map(AuditExportLog::getDsId).toList());
         List<Map<String, Object>> records = new ArrayList<>(rows.size());
         for (AuditExportLog r : rows) {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -241,6 +251,7 @@ public class AuditController {
             m.put("deptName", r.getDeptName());
             m.put("dsId", r.getDsId());
             m.put("dsName", r.getDsName());
+            m.put("dsTier", tiers.get(r.getDsId()));
             m.put("dbType", r.getDbType());
             m.put("tableName", r.getTableName());
             m.put("rowCount", r.getRowCount());
@@ -337,5 +348,35 @@ public class AuditController {
 
     private static String trimToNull(String s) {
         return s == null || s.isBlank() ? null : s.trim();
+    }
+
+    /**
+     * 批量取数据源分级（dsId → L1/L2/L3），供审计列表展示。
+     *
+     * <p><b>语义说明</b>：审计三表只快照了 {@code ds_name}，没有 tier 快照，
+     * 因此这里按 {@code ds_id} 实时关联 —— 展示的是<b>当前</b>分级。
+     * 分级调整后历史记录会跟着变，这是刻意的取舍：审计页要回答「这条记录碰的是不是核心库」，
+     * 用一个已经过期的旧分级反而更误导。库被删掉时返回 null（前端显示 —）。
+     */
+    private Map<Long, String> tiersOf(List<Long> dsIds) {
+        if (dsIds == null || dsIds.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> distinct = dsIds.stream()
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        if (distinct.isEmpty()) {
+            return Map.of();
+        }
+        List<DsDatasource> dss = dsMapper.selectByIds(distinct);
+        if (dss == null || dss.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, String> map = new LinkedHashMap<>();
+        for (DsDatasource ds : dss) {
+            map.put(ds.getId(), ds.getTier() == null ? null : ds.getTier().name());
+        }
+        return map;
     }
 }

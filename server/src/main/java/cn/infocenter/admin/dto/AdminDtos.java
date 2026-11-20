@@ -94,6 +94,7 @@ public final class AdminDtos {
      *
      * @param grantId       sys_user_ds_grant.id
      * @param tableName     `*` = 整库
+     * @param dsTier        数据源分级 L1/L2/L3（授权清单里必须能看到库有多敏感）
      */
     public record GrantItem(
             Long grantId,
@@ -103,6 +104,7 @@ public final class AdminDtos {
             Long dsId,
             String dsName,
             String dsCode,
+            String dsTier,
             String tableName,
             boolean canQuery,
             boolean canSubmit,

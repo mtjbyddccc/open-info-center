@@ -23,7 +23,7 @@
 @keyframes pulse{50%{opacity:.35}}
 .login-actions{margin-top:18px;display:flex;flex-direction:column;gap:8px;width:220px}
 .role-pick{margin-top:16px;width:220px}
-.role-pick select{width:100%;padding:6px 10px;border:1px solid var(--border-2);border-radius:6px}
+.role-pick select{width:100%;padding:6px 24px 6px 10px;border:1px solid var(--border-2);border-radius:6px}
 
 /* ---------- 应用框架 ---------- */
 #app{display:flex;flex-direction:column;height:100vh}
@@ -84,8 +84,30 @@
 .page-head .desc{color:var(--text-3);font-size:12px}
 .page-head .spacer{flex:1}
 .filters{display:flex;gap:8px;align-items:center;background:#fff;border:1px solid var(--border);border-radius:var(--radius);padding:9px 12px;margin-bottom:10px;flex:none;flex-wrap:wrap}
-.filters select,.filters .input{width:auto;padding:5px 8px;border:1px solid var(--border-2);border-radius:5px;background:#fff}
+.filters select,.filters .input{width:auto;padding:5px 24px 5px 8px;border:1px solid var(--border-2);border-radius:5px;background-color:#fff}
 .filters .input{width:200px}
 .list-card{flex:1;min-height:0;display:flex;flex-direction:column;background:#fff;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
 .list-scroll{flex:1;overflow:auto}
+/* 管理台各列表页签把「筛选栏 + 表格 + 分页」全都塞在 .list-scroll 里，
+   于是 20 行数据滚下去以后既看不到列名、也看不到翻页按钮，必须先滚到底。
+   现在把表格单独包一层 .tbl-scroll 承担滚动，筛选栏与分页留在滚动区外面：
+   筛选项永远不动，表格区域自己滚，分页也永远停在卡片底部。
+   ⚠️ 只对「含 .tbl-scroll」的页签生效 —— 敏感表 / 权限收敛这类纯文字占位页签
+   没有表格，若也改成 overflow:hidden 会在窄屏下被裁掉且无法滚动。
+   ⚠️ 子项必须 flex:none —— 否则内容超高时浏览器会把表格「压缩」进容器，
+   行高被挤扁、文字叠在一起。 */
+.admin-body > .list-scroll:has(> .tbl-scroll){display:flex;flex-direction:column;overflow:hidden}
+.admin-body > .list-scroll > .filters,
+.admin-body > .list-scroll > .perm-tip,
+.admin-body > .list-scroll > .filter-summary,
+.admin-body > .list-scroll > .pager{flex:none}
+.admin-body > .list-scroll > .tbl-scroll{flex:1;min-height:0;overflow:auto}
+
+/* 表头吸顶。两种现场都要覆盖：
+   ① .tbl-scroll 内（管理台，滚动区只有表格）
+   ② .list-scroll 直接子元素（工单/审计/我的权限，整片区域滚动）
+   .table 是 border-collapse:collapse，吸顶后 th 的下边框会跟着滚走，
+   所以用 inset 阴影补一条分隔线，滚起来才不糊。 */
+.list-scroll > .table thead th,
+.tbl-scroll > .table thead th{position:sticky;top:0;z-index:2;box-shadow:inset 0 -1px 0 var(--border)}
 .pager{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;border-top:1px solid var(--border);color:var(--text-3);font-size:12px}

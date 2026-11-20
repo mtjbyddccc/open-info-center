@@ -60,6 +60,38 @@ public final class AdminRequests {
     }
 
     /**
+     * 新建自定义角色（§2.5）。
+     *
+     * @param roleCode    角色编码（唯一，大写字母/数字/下划线；功能权限的契约键）
+     * @param roleName    显示名
+     * @param description 说明
+     * @param perms       功能权限点短码（至少 1 个，取值见 {@code ClientPerms}）
+     * @param reason      创建原因（写审计，必填）
+     */
+    public record CreateRoleRequest(
+            @NotBlank(message = "缺少角色编码") @Size(max = 32, message = "角色编码不能超过 32 字符") String roleCode,
+            @NotBlank(message = "缺少角色名称") @Size(max = 64, message = "角色名称不能超过 64 字符") String roleName,
+            @Size(max = 255, message = "角色说明不能超过 255 字符") String description,
+            @NotEmpty(message = "缺少权限点") List<String> perms,
+            @NotBlank(message = "缺少创建原因") String reason) {
+    }
+
+    /**
+     * 修改自定义角色（§2.5）。
+     *
+     * <p>角色编码不可改（它是功能权限的契约键，改名会让审计里的历史记录对不上）；
+     * 系统角色（{@code is_locked=1}）不允许通过本接口修改。
+     *
+     * @param perms 权限点全集（全量替换式）
+     */
+    public record UpdateRoleRequest(
+            @NotBlank(message = "缺少角色名称") @Size(max = 64, message = "角色名称不能超过 64 字符") String roleName,
+            @Size(max = 255, message = "角色说明不能超过 255 字符") String description,
+            @NotEmpty(message = "缺少权限点") List<String> perms,
+            @NotBlank(message = "缺少变更原因") String reason) {
+    }
+
+    /**
      * 授权项（§4.2 内嵌）。
      */
     public record GrantUpsertItem(

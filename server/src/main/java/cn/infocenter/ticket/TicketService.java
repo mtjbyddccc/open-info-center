@@ -627,6 +627,7 @@ public class TicketService {
         }
 
         Map<Long, SysUser> submitters = loadUsers(collectCreatedBy(rows));
+        Map<Long, String> tiers = loadDsTiers(rows);
         List<TicketListItem> records = new ArrayList<>();
         for (Ticket t : rows) {
             SysUser u = submitters.get(t.getCreatedBy());
@@ -635,6 +636,7 @@ public class TicketService {
                     t.getBizType() == null ? null : t.getBizType().name(),
                     t.getTitle(),
                     t.getDsNameSnapshot(),
+                    tiers.get(t.getDsId()),
                     u == null ? null : u.getName(),
                     t.getStatus() == null ? null : t.getStatus().name(),
                     t.getStmtClass() == null ? null : t.getStmtClass().name(),
@@ -1036,6 +1038,44 @@ public class TicketService {
         return map;
     }
 
+    /**
+     * 批量取数据源分级（dsId → L1/L2/L3）。
+     *
+     * <p>工单表只存了 {@code ds_name_snapshot}，没存 tier 快照；列表要显示分级
+     * 只能按 {@code ds_id} 实时关联。库已被删掉时返回 null（前端显示 —，不猜）。
+     */
+    private Map<Long, String> loadDsTiers(List<Ticket> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> dsIds = rows.stream()
+                .map(Ticket::getDsId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        if (dsIds.isEmpty()) {
+            return Map.of();
+        }
+        List<DsDatasource> dss = dsMapper.selectByIds(dsIds);
+        if (dss == null || dss.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, String> map = new HashMap<>();
+        for (DsDatasource ds : dss) {
+            map.put(ds.getId(), ds.getTier() == null ? null : ds.getTier().name());
+        }
+        return map;
+    }
+
+    /** 单个数据源的分级（详情页用；库不存在时 null） */
+    private String tierOf(Long dsId) {
+        if (dsId == null) {
+            return null;
+        }
+        DsDatasource ds = dsMapper.selectById(dsId);
+        return ds == null || ds.getTier() == null ? null : ds.getTier().name();
+    }
+
     private List<Long> collectCreatedBy(List<Ticket> rows) {
         List<Long> ids = new ArrayList<>();
         for (Ticket t : rows) {
@@ -1086,7 +1126,7 @@ public class TicketService {
         return new TicketView(
                 t.getTicketNo(),
                 t.getBizType() == null ? null : t.getBizType().name(),
-                t.getDsId(), t.getDsNameSnapshot(),
+                t.getDsId(), t.getDsNameSnapshot(), tierOf(t.getDsId()),
                 t.getDbTypeSnapshot() == null ? null : t.getDbTypeSnapshot().name(),
                 t.getTitle(), t.getReason(),
                 t.getStatus() == null ? null : t.getStatus().name(),

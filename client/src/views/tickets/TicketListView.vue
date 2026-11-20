@@ -11,6 +11,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
+import DsTierBadge from '@/components/DsTierBadge.vue'
+import DsSelect from '@/components/DsSelect.vue'
 import ticketApi, { STMT_CLASS, TICKET_STATUS, type TicketListItem } from '@/api/ticket'
 import dsApi, { type DsView } from '@/api/ds'
 
@@ -27,10 +29,15 @@ const size = ref(20)
 const loading = ref(false)
 
 const fStatus = ref('')
-const fDsId = ref<number | ''>('')
+const fDsId = ref<string | number>('')
 const kw = ref('')
 
 const dsList = ref<DsView[]>([])
+
+/** 数据源筛选选项：分级用 L1/L2/L3 彩色标签 */
+const dsOptions = computed(() =>
+  dsList.value.map((d) => ({ value: d.id, label: d.dsName, tier: d.tier, sub: d.dbName })),
+)
 
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / size.value)))
 
@@ -160,10 +167,12 @@ function open(no: string) {
         <option value="">全部状态</option>
         <option v-for="(v, k) in TICKET_STATUS" :key="k" :value="k">{{ v.t }}</option>
       </select>
-      <select v-model="fDsId">
-        <option value="">全部数据源</option>
-        <option v-for="d in dsList" :key="d.id" :value="d.id">{{ d.dsName }}</option>
-      </select>
+      <DsSelect
+        v-model="fDsId"
+        :options="[{ value: '', label: '全部数据源' }, ...dsOptions]"
+        placeholder="全部数据源"
+        style="width: 230px; flex: none"
+      />
       <input v-model="kw" class="input" placeholder="搜索工单号 / 标题 / 提交人（当前页）" />
       <span v-if="loading" style="font-size: 12px; color: var(--text-2)">加载中…</span>
     </div>
@@ -188,7 +197,10 @@ function open(no: string) {
             <tr v-for="t in list" :key="t.ticketNo" class="clickable" @click="open(t.ticketNo)">
               <td class="num nowrap" style="color: var(--primary); font-weight: 600">{{ t.ticketNo }}</td>
               <td class="wrap">{{ t.title }}</td>
-              <td class="nowrap">{{ t.dsName || '—' }}</td>
+              <td class="nowrap">
+                {{ t.dsName || '—' }}
+                <DsTierBadge :tier="t.dsTier" short style="margin-left: 6px" />
+              </td>
               <td class="nowrap">{{ t.submitterName || '—' }}</td>
               <td>
                 <span class="badge" :class="'b-' + classOf(t.stmtClass).c">{{ classOf(t.stmtClass).t }}</span>

@@ -11,6 +11,8 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SqlEditor from '@/components/SqlEditor.vue'
 import AppModal from '@/components/AppModal.vue'
+import DsTierBadge from '@/components/DsTierBadge.vue'
+import DsSelect from '@/components/DsSelect.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import { useColumnHints } from '@/composables/useColumnHints'
@@ -43,6 +45,11 @@ const confirmShow = ref(false)
 const loadError = ref('')
 
 const curDs = computed(() => dsList.value.find((d) => d.id === dsId.value) || null)
+
+/** 数据源下拉选项：分级用 L1/L2/L3 彩色小标签 */
+const dsOptions = computed(() =>
+  dsList.value.map((d) => ({ value: d.id, label: d.dsName, tier: d.tier, sub: d.dbName })),
+)
 
 /* ---------------- 编辑器补全（表名 + 列名） ---------------- */
 /**
@@ -249,12 +256,19 @@ onMounted(async () => {
 
               <div class="field">
                 <label>目标数据源 / 库 <span class="req">*</span></label>
-                <select v-model="dsId" class="select">
-                  <option v-if="!dsList.length" :value="null">（无已授权数据源）</option>
-                  <option v-for="d in dsList" :key="d.id" :value="d.id">
-                    {{ d.dsName }} / {{ d.dbName }}（{{ d.tier }}）
-                  </option>
-                </select>
+                <DsSelect
+                  v-model="dsId"
+                  :options="dsOptions"
+                  placeholder="请选择数据源"
+                  empty-text="（无已授权数据源）"
+                  style="width: 100%"
+                />
+                <div v-if="curDs" style="margin-top: 6px">
+                  <DsTierBadge :tier="curDs.tier" short />
+                  <span v-if="curDs.remark" style="font-size: 12px; color: var(--text-3); margin-left: 6px">
+                    {{ curDs.remark }}
+                  </span>
+                </div>
                 <div v-if="!dsList.length" style="font-size: 12px; color: var(--text-3); margin-top: 4px">
                   你还没有任何数据源的提交权限，请联系管理员在「管理台 → 数据源授权」开通。
                 </div>

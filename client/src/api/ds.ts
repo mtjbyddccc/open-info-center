@@ -41,6 +41,25 @@ export const TIER_LABEL: Record<string, string> = {
   L3: '开发测试库',
 }
 
+/**
+ * 层级 → 徽章样式类。
+ *
+ * <p>集中一份：分级是安全语义（决定审批人数、能否直连写），
+ * 各页各写一份配色迟早会不一致 —— 之前就有页面只显示裸 `L1` 没配色。
+ */
+export const TIER_CLASS: Record<string, string> = {
+  L1: 'b-red',
+  L2: 'b-amber',
+  L3: 'b-green',
+}
+
+/** 分级的中文名，未知分级返回原值（不返回空串，免得表格里出现空单元格） */
+export function tierText(tier?: string | null): string {
+  const t = (tier || '').trim().toUpperCase()
+  if (!t) return '—'
+  return TIER_LABEL[t] || t
+}
+
 export const dsApi = {
   /**
    * 当前用户可见的数据源清单。
