@@ -7,12 +7,13 @@
  *
  * 审核人来自 GET /datasources/{dsId}/auditors，已由服务端排除提交人本人（自审禁止）。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SqlEditor from '@/components/SqlEditor.vue'
 import AppModal from '@/components/AppModal.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
+import { useColumnHints } from '@/composables/useColumnHints'
 import dsApi, { type DsView } from '@/api/ds'
 import ticketApi, {
   RULE_LABEL,
@@ -42,6 +43,42 @@ const confirmShow = ref(false)
 const loadError = ref('')
 
 const curDs = computed(() => dsList.value.find((d) => d.id === dsId.value) || null)
+
+/* ---------------- 编辑器补全（表名 + 列名） ---------------- */
+/**
+ * 变更 SQL 也需要补全：表名来自 `/datasources/{id}/tables`，
+ * 列由编辑器解析出用到的表后按需拉取（失败一律静默，不影响提单）。
+ */
+const sqlEditorRef = ref<InstanceType<typeof SqlEditor> | null>(null)
+const {
+  columns: hintColumns,
+  ensure: ensureHintColumns,
+  reset: resetHintColumns,
+} = useColumnHints()
+const tableNames = ref<string[]>([])
+
+const editorDialect = computed<'mysql' | 'sqlserver'>(() =>
+  (curDs.value?.dbType || '').toUpperCase() === 'SQLSERVER' ? 'sqlserver' : 'mysql',
+)
+
+async function loadTableNames(id: number) {
+  try {
+    const list = await dsApi.listTables(id)
+    // 带 schema 前缀（SQL Server 的 `dbo.`），这样誊 `dbo.` 也能列出表
+    tableNames.value = list.map((t) => {
+      if (/[.[]/.test(t.table)) return t.table
+      const sch = (t.schema || '').trim()
+      return sch ? `${sch}.${t.table}` : t.table
+    })
+  } catch {
+    // 表清单只是补全用，拿不到不影响写 SQL
+    tableNames.value = []
+  }
+}
+
+function onTablesDetected(names: string[]) {
+  void ensureHintColumns(dsId.value, names)
+}
 
 /** 免审批（minApprovers=0 或命中放行名单） */
 const exempt = computed(
@@ -85,6 +122,11 @@ function toggleAuditor(uid: number) {
 
 watch(dsId, () => {
   precheck.value = null
+  // 换库后补全缓存失效（同名表在不同库里列不同）
+  resetHintColumns()
+  tableNames.value = []
+  if (dsId.value != null) void loadTableNames(dsId.value)
+  void nextTick(() => sqlEditorRef.value?.redetect())
   void loadPool()
 })
 
@@ -276,7 +318,16 @@ onMounted(async () => {
                   <span style="color: var(--text-3); font-weight: 400">支持多条，以 ; 分隔</span>
                 </label>
                 <div class="editor" style="flex: none; height: 190px">
-                  <SqlEditor v-model="sql" @run="runPrecheck" />
+                  <SqlEditor
+                    ref="sqlEditorRef"
+                    v-model="sql"
+                    :dialect="editorDialect"
+                    :tables="tableNames"
+                    :columns="hintColumns"
+                    hint="在此输入变更 SQL · Ctrl+Enter 预检 · Ctrl+Space 唤出补全"
+                    @run="runPrecheck"
+                    @tables-detected="onTablesDetected"
+                  />
                 </div>
               </div>
 

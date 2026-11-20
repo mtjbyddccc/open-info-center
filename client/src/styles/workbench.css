@@ -5,6 +5,11 @@
 /* ---------- 左侧对象树 ---------- */
 .wb-left{width:245px;flex:none;display:flex;flex-direction:column;background:#fff;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;position:relative}
 .wb-left .hd{padding:9px 12px;border-bottom:1px solid var(--border);font-weight:600;font-size:12.5px;display:flex;align-items:center;gap:6px;color:var(--text-2)}
+/* 对象树标题栏的同步按钮：默认很淡，hover 才明显，不抢标题视觉权重 */
+.wb-left .hd-refresh{margin-left:auto;flex:none;border:0;background:none;color:var(--text-3);
+  font-size:14px;line-height:1;padding:2px 4px;border-radius:4px;cursor:pointer;transition:color .12s,background .12s}
+.wb-left .hd-refresh:hover:not(:disabled){color:var(--primary);background:var(--primary-bg)}
+.wb-left .hd-refresh:disabled{opacity:.5;cursor:default}
 .tree{flex:1;overflow:auto;padding:6px 4px;font-size:12.5px}
 
 .tree .grp{padding:4px 8px;color:var(--text-2);display:flex;align-items:center;gap:6px;cursor:default}
@@ -71,12 +76,24 @@
 
 /* ---------- SQL 编辑器（深色） ---------- */
 .editor{flex:1.05;min-height:120px;display:flex;flex-direction:column;background:#21232b;border:1px solid #2c2f38;border-radius:var(--radius);overflow:hidden}
-.ed-tabs{display:flex;background:#1b1d24;border-bottom:1px solid #2c2f38;flex:none}
-.ed-tab{display:flex;align-items:center;gap:8px;padding:6px 12px;font-size:12px;color:#8b93a1;cursor:pointer;border-right:1px solid #2c2f38}
+.ed-tabs{display:flex;background:#1b1d24;border-bottom:1px solid #2c2f38;flex:none;min-width:0}
+/* 标签页横向滚动容器：表开多了不能把「＋」挤出可视区 */
+.ed-tabs-scroll{display:flex;flex:1;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
+.ed-tabs-scroll::-webkit-scrollbar{height:4px}
+.ed-tabs-scroll::-webkit-scrollbar-thumb{background:#3a3f4d;border-radius:2px}
+.ed-tab{display:flex;align-items:center;gap:8px;padding:6px 12px;font-size:12px;color:#8b93a1;cursor:pointer;border-right:1px solid #2c2f38;white-space:nowrap;flex:none}
 .ed-tab.on{background:#21232b;color:#e8eaf0}
 .ed-tab.on::before{content:"";width:7px;height:7px;border-radius:2px;background:var(--primary)}
-.ed-tab .x{opacity:.5;font-size:13px}
+/* 表标签页：用表格小图标替代原点，一眼区分「点表生成的」和「手写查询」 */
+.ed-tab.tbl.on::before{display:none}
+.ed-tab .tbl-ic{font-size:11px;color:#6a737d;flex:none}
+.ed-tab.tbl.on .tbl-ic{color:var(--primary)}
+.ed-tab .t-name{max-width:170px;overflow:hidden;text-overflow:ellipsis}
+.ed-tab .x{opacity:.5;font-size:13px;flex:none}
 .ed-tab .x:hover{opacity:1;color:var(--red)}
+/* 新建按钮固定在右侧，不随标签滚动 */
+.ed-tab.add{flex:none;border-right:0;color:#8b93a1}
+.ed-tab.add:hover{background:#2b2f3a;color:#9fc0ff}
 .ed-body{flex:1;display:flex;min-height:0;position:relative}
 .gutter{width:42px;flex:none;background:#1b1d24;color:#565b66;text-align:right;padding:10px 8px 10px 0;font:13px/1.6 var(--mono);overflow:hidden;border-right:1px solid #2c2f38;user-select:none}
 .ed-scroll{flex:1;position:relative;overflow:hidden}

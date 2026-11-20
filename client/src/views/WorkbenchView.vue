@@ -22,7 +22,15 @@ import ticketApi from '@/api/ticket'
 import { assess, matchGrant, LEVEL } from '@/core/assess'
 import { classify, highlightSQL } from '@/core/sql'
 import { DEMOS } from '@/core/demos'
+import { useColumnHints } from '@/composables/useColumnHints'
 import type { Assessment } from '@/types'
+
+/**
+ * 显式声明组件名 —— `MainLayout` 的 `<keep-alive :include="['WorkbenchView']">`
+ * 是按名字匹配的，不写死的话（依赖文件名推断）改文件名/构建配置就会静默失效，
+ * 表现成「切换模块回来状态又没了」。
+ */
+defineOptions({ name: 'WorkbenchView' })
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -91,8 +99,11 @@ const isDirectWriteDs = computed(() => curTier.value === 'L3')
 watch(curDs, (code) => {
   const id = dsIdByCode.value[code]
   tableFilter.value = ''
+  // 不同库同名表的列完全不同，切库必须清空补全缓存，再让编辑器重新上报表名
+  resetHintColumns()
   if (id != null) void loadTables(id)
   else tables.value = []
+  void nextTick(() => editorRef.value?.redetect())
 })
 
 /* ---------------- 对象树交互 ---------------- */
@@ -113,6 +124,29 @@ function toggleDs(name: string) {
 }
 
 const editorRef = ref<InstanceType<typeof SqlEditor> | null>(null)
+
+/* ---------------- 编辑器补全（表名 + 列名） ---------------- */
+/**
+ * 补全的口径：表清单来自对象树（`/datasources/{id}/tables`），
+ * 列按需取（编辑器解析出 SQL 里用到的表后才去拉），避免一上来打满几百个请求。
+ */
+const {
+  columns: hintColumns,
+  ensure: ensureHintColumns,
+  reset: resetHintColumns,
+} = useColumnHints()
+
+const editorTables = computed(() => tables.value.map((t) => qualifiedName(t)))
+
+/** 方言决定补全关键字集合（SQL Server 有 TOP、没有 LIMIT） */
+const editorDialect = computed<'mysql' | 'sqlserver'>(() =>
+  (curDsMeta.value?.type || '').includes('SQL Server') ? 'sqlserver' : 'mysql',
+)
+
+/** 编辑器上报「当前 SQL 用了哪些表」→ 按需补列 */
+function onTablesDetected(names: string[]) {
+  void ensureHintColumns(dsIdByCode.value[curDs.value], names)
+}
 
 /** 表名是否已带 schema 前缀（`dbo.xxx` / `[dbo].[xxx]`），避免重复拼接 */
 function qualifiedName(t: DsTableItem): string {
@@ -140,33 +174,49 @@ function buildSelectTemplate(t: DsTableItem): { sql: string; selStart: number; s
 }
 
 /**
- * 单击表名：一键生成可执行查询，并把 `*` 选中候选。
+ * 点击表名 → 打开一张表的查询标签页（数据库客户端的常见交互）。
  *
- * <p><b>不会吞掉已有 SQL</b>：
- * <ul>
- *   <li>当前标签页是自动生成的，或内容为空 → 原地重新生成；</li>
- *   <li>当前标签页有用户写的 SQL → <b>新开一个标签页</b>放模板，原内容原封不动。</li>
- * </ul>
+ * <p>规则按优先级：
+ * <ol>
+ *   <li><b>该表已经开过标签页</b> → 直接切过去（含 Alt+单击之外的一切情况），
+ *       不重复开同名的，避免点十次堆十个一样的 tab；</li>
+ *   <li><b>当前标签页是「空的初始页」</b>（没内容、也没绑过表）→ 复用它。
+ *       否则第一次点表就在「查询 1」旁边多一个空壳，越用越乱；</li>
+ *   <li>其余情况 → <b>新开一个标签页</b>，原有 SQL 一概不动。</li>
+ * </ol>
  *
- * <p>重复点同一张表（含双击产生的两次 click）都会命中第一种情况，
- * 不会堆出一堆重复标签页。
+ * <p>新开的标签页会把 `*` 选中，用户敲第一个字符就替换成列名。
  */
 function openTableQuery(t: DsTableItem) {
+  // ① 同一张表已经开着 → 切过去即可
+  const existing = tabs.find((x) => x.tableName === t.table)
+  if (existing) {
+    activeTabId.value = existing.id
+    void nextTick(() => editorRef.value?.focus())
+    showTreeTip(`已切换到 ${t.table} 的标签页`)
+    return
+  }
+
   const { sql, selStart, selEnd } = buildSelectTemplate(t)
   const cur = activeTab.value
-  if (cur && (cur.autoGen || !cur.sql.trim())) {
+
+  // ② 当前是空白的初始标签页 → 原地复用，不留空壳
+  if (cur && !cur.sql.trim() && !cur.tableName) {
     cur.sql = sql
-    cur.autoGen = true
     cur.title = t.table
+    cur.tableName = t.table
+    cur.autoGen = true
   } else {
+    // ③ 新开一个标签页
     tabSeq++
     const id = tabSeq
-    tabs.push({ id, title: t.table, sql, autoGen: true })
+    tabs.push({ id, title: t.table, sql, tableName: t.table, autoGen: true })
     activeTabId.value = id
   }
+
   // 等新内容渲染进 textarea 后再设选区，否则会被 :value 覆盖
   void nextTick(() => editorRef.value?.replaceAll(sql, selStart, selEnd))
-  showTreeTip(`已生成 ${t.table} 的查询 · 光标已选中 *，直接敲列名即可`)
+  showTreeTip(`已为 ${t.table} 新开标签页 · 光标已选中 *，直接敲列名即可`)
 }
 
 /** 表名点击入口：Alt+单击退化为「只插入表名」，供拼复杂语句时使用 */
@@ -184,8 +234,10 @@ interface EditorTab {
   id: number
   title: string
   sql: string
-  /** 内容由「点表名」自动生成（可被下一次生成原地覆盖；用户点示例 SQL 后置 false） */
+  /** 内容由「点表名」自动生成（仅作记录；新开/复用规则见 openTableQuery） */
   autoGen?: boolean
+  /** 该标签页对应的表名（`null`/空 = 手写查询），用于「同表不重复开」去重 */
+  tableName?: string | null
 }
 let tabSeq = 1
 const tabs = reactive<EditorTab[]>([{ id: tabSeq, title: '查询 1', sql: DEMOS.select }])
@@ -203,7 +255,7 @@ const sqlText = computed({
 function addTab() {
   tabSeq++
   const id = tabSeq
-  tabs.push({ id, title: `查询 ${id}`, sql: '' })
+  tabs.push({ id, title: `查询 ${id}`, sql: '', tableName: null })
   activeTabId.value = id
 }
 
@@ -212,6 +264,14 @@ function closeTab(id: number) {
   const i = tabs.findIndex((t) => t.id === id)
   tabs.splice(i, 1)
   if (activeTabId.value === id) activeTabId.value = tabs[Math.max(0, i - 1)].id
+}
+
+/** 中键点击标签页关闭（数据库客户端的习惯操作） */
+function onTabMouseDown(e: MouseEvent, id: number) {
+  if (e.button === 1) {
+    e.preventDefault()
+    closeTab(id)
+  }
 }
 
 /* ---------------- 语句识别（本地预判） ---------------- */
@@ -747,8 +807,10 @@ onMounted(async () => {
  * 服务端只下发 can_query / can_submit 为真的库，并过滤停用库；
  * 这里把结果映射成本前端沿用的 DataSource 结构，供对象树与下拉框使用。
  * 无授权时列表为空 —— 界面应显示「未授权」提示而不是报错。
+ *
+ * @param keepUi 保留用户的展开状态（手动刷新时用）；首屏加载传 false 走默认展开
  */
-async function loadDatasources() {
+async function loadDatasources(keepUi = false) {
   dsLoading.value = true
   dsError.value = ''
   try {
@@ -778,13 +840,44 @@ async function loadDatasources() {
     if (dsList.value.length && !dsList.value.some((d) => d.name === curDs.value)) {
       curDs.value = dsList.value[0].name
     }
-    // 首屏默认展开当前数据源，否则进来只看到一排折叠行，还得再点一下
-    if (curDs.value) expandedDs.value = new Set([curDs.value])
+    // 首屏默认展开当前数据源，否则进来只看到一排折叠行，还得再点一下。
+    // 手动刷新时不动它 —— 用户特意展开的数据源不该因为点一下刷新就收回去。
+    if (!keepUi && curDs.value) expandedDs.value = new Set([curDs.value])
   } catch (e) {
     dsError.value = e instanceof Error ? e.message : '数据源加载失败'
   } finally {
     dsLoading.value = false
   }
+}
+
+/**
+ * 手动同步：数据源授权变了（在管理台被收回 / 新开）之后点刷新用。
+ *
+ * <p><b>为什么需要它</b>：工作台被 `keep-alive` 缓存，切到别的模块再回来
+ * 不会重新拉授权 —— 这是「保持现场」的代价。没有这个出口的话，
+ * 管理员刚收回的库在工作台里仍然可见可查（虽然后端会拒），会造成误解。
+ *
+ * <p>刷新时保留：当前选中的数据源、对象树的展开状态。只有原来选中的库
+ * 被收回了才会切到第一个。
+ */
+async function reloadDatasources() {
+  const prevDs = curDs.value
+  const prevExpanded = new Set(expandedDs.value)
+
+  await loadDatasources(true)
+
+  // curDs 没变时 watch 不会触发，表清单得自己重拉（否则新加的表看不到）
+  if (curDs.value === prevDs) {
+    const id = dsIdByCode.value[curDs.value]
+    if (id != null) await loadTables(id)
+  }
+
+  // 恢复展开状态：只保留仍然存在的库，并确保当前库是展开的
+  const alive = new Set([...prevExpanded].filter((n) => dsList.value.some((d) => d.name === n)))
+  if (curDs.value) alive.add(curDs.value)
+  expandedDs.value = alive
+
+  if (dsList.value.length) toast('数据源与表清单已同步')
 }
 </script>
 
@@ -799,6 +892,19 @@ async function loadDatasources() {
           <path d="M4 13c0 1.66 3.58 3 8 3s8-1.34 8-3" />
         </svg>
         对象浏览
+        <!--
+          工作台被 keep-alive 缓存，切走再回来不会自动重新拉授权。
+          管理员在别处改了授权后，用它手动同步 —— 否则会看到过期清单。
+        -->
+        <button
+          class="hd-refresh"
+          type="button"
+          :disabled="dsLoading"
+          :title="dsLoading ? '同步中…' : '重新拉取数据源与表清单（授权变更后点这里）'"
+          @click="reloadDatasources"
+        >
+          ⟳
+        </button>
       </div>
       <div class="tree">
         <div class="grp">我的数据源（按授权下发）</div>
@@ -883,20 +989,35 @@ async function loadDatasources() {
       <!-- 编辑器 -->
       <div ref="editorPaneRef" class="editor" :style="editorPaneStyle">
         <div class="ed-tabs">
-          <div
-            v-for="t in tabs"
-            :key="t.id"
-            class="ed-tab"
-            :class="{ on: t.id === activeTabId }"
-            @click="activeTabId = t.id"
-          >
-            {{ t.title }}
-            <span v-if="tabs.length > 1" class="x" @click.stop="closeTab(t.id)">✕</span>
+          <!-- 标签页多了要能横向滚动，否则新开的表会被挤出可视区 -->
+          <div class="ed-tabs-scroll">
+            <div
+              v-for="t in tabs"
+              :key="t.id"
+              class="ed-tab"
+              :class="{ on: t.id === activeTabId, tbl: !!t.tableName }"
+              :title="t.tableName ? `表 ${t.tableName}（中键可关闭）` : `${t.title}（中键可关闭）`"
+              @click="activeTabId = t.id"
+              @mousedown="onTabMouseDown($event, t.id)"
+            >
+              <!-- 表标签页加个小图标，和手写查询区分开 -->
+              <span v-if="t.tableName" class="tbl-ic" aria-hidden="true">▤</span>
+              <span class="t-name">{{ t.title }}</span>
+              <span v-if="tabs.length > 1" class="x" title="关闭" @click.stop="closeTab(t.id)">✕</span>
+            </div>
           </div>
-          <div class="ed-tab" style="border-right: 0" @click="addTab">＋</div>
+          <div class="ed-tab add" title="新建查询标签页" @click="addTab">＋</div>
         </div>
 
-        <SqlEditor ref="editorRef" v-model="sqlText" @run="runSQL" />
+        <SqlEditor
+          ref="editorRef"
+          v-model="sqlText"
+          :dialect="editorDialect"
+          :tables="editorTables"
+          :columns="hintColumns"
+          @run="runSQL"
+          @tables-detected="onTablesDetected"
+        />
 
         <div class="stmt-bar">
           <span>语句识别：</span>

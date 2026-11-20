@@ -153,7 +153,19 @@ watch(() => auth.role, () => counter.refresh())
     </div>
 
     <div class="main">
-      <router-view />
+      <!--
+        只缓存工作台：切到别的模块再回来，SQL、结果集、对象树展开状态都还在
+        （用户要的「去设置完回来还是刚刚的」）。
+
+        为什么只 include WorkbenchView 而不是全量缓存：
+        工单 / 审计 / 管理台这些页面缓存后会拿到过期数据 —— 在别处改完再回来
+        看到的还是旧列表，比重新加载更糟。
+      -->
+      <router-view v-slot="{ Component }">
+        <keep-alive :include="['WorkbenchView']">
+          <component :is="Component" />
+        </keep-alive>
+      </router-view>
     </div>
   </div>
 </template>

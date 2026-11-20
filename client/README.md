@@ -112,7 +112,7 @@ client/
    │  ├─ sql.ts            # 语句分类 classify + 语法高亮 + 时间工具
    │  └─ assess.ts         # 判定内核：可写集合评估 + 授权匹配（与原型 grant.js 对齐）
    ├─ components/
-   │  ├─ SqlEditor.vue     # 高亮 + 行号 + Ctrl+Enter（正式版换 Monaco，契约不变）
+   │  ├─ SqlEditor.vue     # CodeMirror 6：高亮 + 行号 + 表/列智能补全 + Ctrl+Enter（契约不变）
    │  ├─ AppModal.vue
    │  └─ LevelBadge.vue    # L1/L2/L3/RO 徽章
    ├─ layouts/MainLayout.vue
@@ -200,7 +200,8 @@ Phase 1 已实现的 8 个接口：ping、企微回调、票据换发、静默�
 1. src/mock/api.ts → 换成 HTTP 客户端，types.ts 与服务端 OpenAPI 字段对齐
 2. 企微扫码登录窗口（内嵌 BrowserWindow + loginTicket 换 JWT，主进程接管凭证不落盘）
 3. 真实 SQL 解析（node-sql-parser）替换 core/sql.ts 的 classify
-4. Monaco Editor 替换 SqlEditor.vue
+4. ~~Monaco Editor 替换 SqlEditor.vue~~ → 已换 CodeMirror 6（体积远小于 Monaco、无需 worker 配置，
+   并自带 schema 表/列补全能力；后续如需 Monaco 仍保持同一套 props/emits 契约）
 5. 直连查询引擎（mysql2/pg 连接池、只读校验、超时中断、流式取数）
 6. 本地 SQLite（查询历史 / 收藏 / 审计 outbox / 工单草稿）
 7. 应用图标 `build/icon.ico` + 代码签名证书（需先开 Windows 开发者模式）

@@ -552,6 +552,26 @@ const audLoading = ref(false)
 const audKeyword = ref('')
 const audCandidates = ref<AdminUserItem[]>([])
 const audKind = ref<'AUDITOR' | 'OWNER'>('AUDITOR')
+/** 添加审核人弹窗 */
+const audAddShow = ref(false)
+const audSearching = ref(false)
+const audSearched = ref(false)
+const audAdding = ref(false)
+/** userId → 是否勾选（仅弹窗内有效） */
+const audPicked = ref<Record<number, boolean>>({})
+
+const audDsName = computed(() => {
+  const d = dsList.value.find((x) => x.dsId === Number(audDsId.value))
+  return d ? d.dsName : '—'
+})
+
+function audInPool(userId: number): boolean {
+  return audList.value.some((a) => a.userId === userId && a.isActive)
+}
+
+const audPickedCount = computed(
+  () => audCandidates.value.filter((u) => audPicked.value[u.userId] && !audInPool(u.userId)).length,
+)
 
 async function loadAuditors() {
   if (audDsId.value === '') {
@@ -568,22 +588,46 @@ async function loadAuditors() {
   }
 }
 
+function openAudAdd() {
+  if (audDsId.value === '') return toast('请先选择数据源', 'warn')
+  audKeyword.value = ''
+  audCandidates.value = []
+  audPicked.value = {}
+  audSearched.value = false
+  audKind.value = 'AUDITOR'
+  audAddShow.value = true
+}
+
 async function searchAudCandidates() {
   const kw = audKeyword.value.trim()
   if (!kw) return toast('请输入姓名或登录名关键词', 'warn')
+  audSearching.value = true
+  audSearched.value = false
   try {
-    const r = await adminApi.listUsers({ keyword: kw, page: 1, size: 10 })
+    const r = await adminApi.listUsers({ keyword: kw, page: 1, size: 20 })
     audCandidates.value = r.records
+    audSearched.value = true
+    audPicked.value = {}
     if (!r.records.length) toast('没有匹配的用户', 'warn')
   } catch (e) {
     toast(e instanceof Error ? e.message : '用户检索失败', 'warn')
+  } finally {
+    audSearching.value = false
   }
 }
 
+function toggleAudPick(u: AdminUserItem) {
+  if (audInPool(u.userId)) return
+  audPicked.value = { ...audPicked.value, [u.userId]: !audPicked.value[u.userId] }
+}
+
 /** 全量替换式保存：未在列表中的会被置停用（不物理删除，保留审计追溯） */
-async function saveAuditors(next: DsAuditorItem[], tip: string) {
-  if (audDsId.value === '') return
-  if (!opReason.value.trim()) return toast('请填写变更原因（审计留痕）', 'warn')
+async function saveAuditors(next: DsAuditorItem[], tip: string): Promise<boolean> {
+  if (audDsId.value === '') return false
+  if (!opReason.value.trim()) {
+    toast('请填写变更原因（审计留痕）', 'warn')
+    return false
+  }
   try {
     const r = await adminApi.updateAuditors(
       Number(audDsId.value),
@@ -592,28 +636,36 @@ async function saveAuditors(next: DsAuditorItem[], tip: string) {
     )
     toast(`${tip} · 变更 ${r.changed} 条`)
     await loadAuditors()
+    return true
   } catch (e) {
     toast(e instanceof Error ? e.message : '审核人保存失败', 'warn')
+    return false
   }
 }
 
-function addAuditor(u: AdminUserItem) {
-  if (audList.value.some((a) => a.userId === u.userId && a.isActive)) {
-    return toast('该用户已在候选池中', 'warn')
+async function submitAudAdd() {
+  if (!audPickedCount.value) return toast('请至少勾选 1 位用户', 'warn')
+  if (!opReason.value.trim()) return toast('请填写变更原因（审计留痕）', 'warn')
+  const picks = audCandidates.value.filter((u) => audPicked.value[u.userId] && !audInPool(u.userId))
+  audAdding.value = true
+  try {
+    const next = audList.value.filter((a) => !picks.some((u) => u.userId === a.userId))
+    picks.forEach((u) =>
+      next.push({
+        id: 0,
+        dsId: Number(audDsId.value),
+        userId: u.userId,
+        userName: u.name,
+        deptName: u.deptName,
+        auditorKind: audKind.value,
+        isActive: true,
+      }),
+    )
+    const ok = await saveAuditors(next, `已加入 ${picks.map((p) => p.name).join('、')}`)
+    if (ok) audAddShow.value = false
+  } finally {
+    audAdding.value = false
   }
-  const next = audList.value.filter((a) => a.userId !== u.userId)
-  next.push({
-    id: 0,
-    dsId: Number(audDsId.value),
-    userId: u.userId,
-    userName: u.name,
-    deptName: u.deptName,
-    auditorKind: audKind.value,
-    isActive: true,
-  })
-  void saveAuditors(next, `已加入 ${u.name}`)
-  audCandidates.value = []
-  audKeyword.value = ''
 }
 
 function removeAuditor(a: DsAuditorItem) {
@@ -1536,30 +1588,10 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               <option v-for="d in dsList" :key="d.dsId" :value="d.dsId">{{ d.dsName }}</option>
             </select>
             <span style="font-size: 12px; color: var(--text-2)">在池 {{ activeAuditorCount }} 人</span>
-            <div class="spacer"></div>
-            <input v-model="audKeyword" class="input" placeholder="搜索用户加入候选池" @keyup.enter="searchAudCandidates" />
-            <select v-model="audKind">
-              <option value="AUDITOR">作为审核人</option>
-              <option value="OWNER">作为责任人</option>
-            </select>
-            <button class="btn btn-sm" :disabled="audDsId === ''" @click="searchAudCandidates">查找</button>
-          </div>
-
-          <div v-if="audCandidates.length" class="list-card" style="margin-bottom: 10px">
-            <table class="table">
-              <thead>
-                <tr><th>姓名</th><th>登录名</th><th>部门</th><th>角色</th><th style="width: 90px">操作</th></tr>
-              </thead>
-              <tbody>
-                <tr v-for="u in audCandidates" :key="u.userId">
-                  <td><b>{{ u.name }}</b></td>
-                  <td class="num">{{ u.username }}</td>
-                  <td>{{ u.deptName || '—' }}</td>
-                  <td>{{ u.roleTxt || '—' }}</td>
-                  <td><button class="btn btn-sm btn-primary" @click="addAuditor(u)">加入</button></td>
-                </tr>
-              </tbody>
-            </table>
+            <div style="flex: 1"></div>
+            <button class="btn btn-sm btn-primary" :disabled="audDsId === ''" @click="openAudAdd">
+              ＋ 添加审核人
+            </button>
           </div>
 
           <table class="table">
@@ -1623,6 +1655,73 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
         </div>
       </div>
     </template>
+
+    <!-- 添加审核人弹窗 -->
+    <AppModal :show="audAddShow" wide title="添加审核人" @close="audAddShow = false">
+      <div class="grant-add-head">
+        <span>
+          数据源 <b>{{ audDsName }}</b>
+          · 搜索并勾选要加入候选池的用户（可多选）
+        </span>
+        <span class="grant-add-cnt">已选 <b>{{ audPickedCount }}</b></span>
+      </div>
+
+      <div class="filters" style="margin-bottom: 10px">
+        <input
+          v-model="audKeyword"
+          class="input"
+          style="flex: 1; width: auto"
+          placeholder="输入姓名 / 登录名 / 部门关键词，回车检索"
+          @keyup.enter="searchAudCandidates"
+        />
+        <select v-model="audKind">
+          <option value="AUDITOR">作为审核人</option>
+          <option value="OWNER">作为责任人</option>
+        </select>
+        <button class="btn btn-sm" @click="searchAudCandidates">查找</button>
+      </div>
+
+      <div v-if="audSearching" class="loading-cell">检索中…</div>
+      <div v-else-if="!audCandidates.length" class="loading-cell">
+        {{ audSearched ? '没有匹配的用户' : '输入关键词后回车或点「查找」' }}
+      </div>
+      <div v-else class="grant-add-list">
+        <div
+          v-for="u in audCandidates"
+          :key="u.userId"
+          class="grant-add-item"
+          :class="{ picked: !!audPicked[u.userId] }"
+          :style="audInPool(u.userId) ? 'opacity:.5;cursor:default' : ''"
+          @click="toggleAudPick(u)"
+        >
+          <input
+            type="checkbox"
+            :checked="!!audPicked[u.userId]"
+            :disabled="audInPool(u.userId)"
+            @click.stop="toggleAudPick(u)"
+          />
+          <div class="gi-main">
+            <b>{{ u.name }} <span style="font-weight: 400; color: var(--text-3)">{{ u.username }}</span></b>
+            <span style="font-size: 12px; color: var(--text-2)">
+              {{ u.deptName || '无部门' }} · {{ u.roleTxt || '无角色' }}
+            </span>
+          </div>
+          <span v-if="audInPool(u.userId)" class="badge b-gray">已在池中</span>
+        </div>
+      </div>
+
+      <div class="field" style="margin-top: 12px; margin-bottom: 0">
+        <label>变更原因 <span class="req">*</span></label>
+        <input v-model="opReason" class="input" placeholder="写入审计日志，如：新增项目审核人" />
+      </div>
+
+      <template #footer>
+        <button class="btn" @click="audAddShow = false">取消</button>
+        <button class="btn btn-primary" :disabled="!audPickedCount || audAdding" @click="submitAudAdd">
+          {{ audAdding ? '提交中…' : `确认加入（${audPickedCount}）` }}
+        </button>
+      </template>
+    </AppModal>
 
     <!-- 添加数据源授权弹窗 -->
     <AppModal :show="grantAddShow" wide title="添加数据源授权" @close="grantAddShow = false">

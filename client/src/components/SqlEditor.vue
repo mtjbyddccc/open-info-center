@@ -1,147 +1,566 @@
 <script setup lang="ts">
 /**
- * SqlEditor · 轻量 SQL 编辑器（高亮 + 行号 + 滚动同步）
+ * SqlEditor · 基于 CodeMirror 6 的 SQL 编辑器
  *
- * 当前是纯 DOM 实现（够用且零依赖）；正式版会换成 Monaco Editor，
- * 但保持同样的 props / emits 契约，页面无需改动。
+ * 相比最初的「textarea + 高亮层」实现，这里换成真正的编辑器内核，换来的是
+ * **结构感知的智能补全**：关键字 + 表名 + 列名（`表.` 之后补该表的列）。
+ *
+ * 对外契约保持完全不变（页面无需改动）：
+ *   - `v-model` 双向绑定 SQL 文本
+ *   - `@run`  Ctrl/Cmd+Enter 触发执行
+ *   - 暴露 `insertText` / `replaceAll` / `resetScroll` / `focus`
+ *
+ * 补全用的库表结构不在这里拉取（编辑器不该知道数据源 id）：
+ * 自身解析 SQL 里 `FROM / JOIN / UPDATE / INTO` 后面的表名，通过 `tables-detected`
+ * 事件告诉父组件，父组件按需取列后经 `tables` / `columns` 回传 —— 这里只负责渲染候选项。
  */
-import { computed, nextTick, ref, watch } from 'vue'
-import { highlightSQL } from '@/core/sql'
+import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { Compartment, EditorState, type Extension } from '@codemirror/state'
+import {
+  EditorView,
+  keymap,
+  lineNumbers,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  drawSelection,
+  dropCursor,
+  highlightSpecialChars,
+  rectangularSelection,
+  crosshairCursor,
+  placeholder,
+} from '@codemirror/view'
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import {
+  autocompletion,
+  closeBrackets,
+  closeBracketsKeymap,
+  completionKeymap,
+  type Completion,
+  type CompletionSource,
+  startCompletion,
+} from '@codemirror/autocomplete'
+import {
+  bracketMatching,
+  indentOnInput,
+  syntaxHighlighting,
+  HighlightStyle,
+} from '@codemirror/language'
+import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
+import { tags } from '@lezer/highlight'
+import { MSSQL, MySQL, keywordCompletionSource, sql } from '@codemirror/lang-sql'
 
 const props = withDefaults(
   defineProps<{
     modelValue: string
     readonly?: boolean
+    /** 目标库方言（决定关键字/函数补全集合） */
+    dialect?: 'mysql' | 'sqlserver'
+    /** 表名清单（补全用；由父组件从对象树/表接口拿） */
+    tables?: string[]
+    /** 表 → 列名（补全用；父组件按需拉取） */
+    columns?: Record<string, string[]>
+    /** 空内容时的提示语 */
+    hint?: string
   }>(),
-  { readonly: false },
+  {
+    readonly: false,
+    dialect: 'mysql',
+    tables: () => [],
+    columns: () => ({}),
+    hint: '在此输入 SQL · Ctrl+Enter 执行 · Ctrl+Space 唤出补全',
+  },
 )
 
 const emit = defineEmits<{
   (e: 'update:modelValue', v: string): void
   (e: 'run'): void
+  /** 当前 SQL 里值得补全的表名（父组件据此按需拉列） */
+  (e: 'tables-detected', names: string[]): void
 }>()
 
-const ta = ref<HTMLTextAreaElement | null>(null)
-const pre = ref<HTMLElement | null>(null)
-const gutter = ref<HTMLElement | null>(null)
+const host = ref<HTMLDivElement | null>(null)
+const view = shallowRef<EditorView | null>(null)
 
-const html = computed(() => highlightSQL(props.modelValue) + '\n')
-const lineCount = computed(() => props.modelValue.split('\n').length)
+/** 语言支持（schema 变化时要重建）与只读态各用一个 compartment 动态切换 */
+const langCompartment = new Compartment()
+const readonlyCompartment = new Compartment()
 
-function onInput(e: Event) {
-  emit('update:modelValue', (e.target as HTMLTextAreaElement).value)
+/* ---------------- 外观：沿用原有深色配色 ---------------- */
+
+const editorTheme = EditorView.theme(
+  {
+    '&': { height: '100%', backgroundColor: 'transparent', color: '#d4d4d4' },
+    '&.cm-focused': { outline: 'none' },
+    '.cm-scroller': { fontFamily: 'var(--mono)', fontSize: '13px', lineHeight: '1.6' },
+    '.cm-content': { padding: '10px 0', caretColor: '#7db2ff' },
+    '.cm-line': { padding: '0 12px' },
+    '.cm-gutters': {
+      backgroundColor: '#1b1d24',
+      color: '#565b66',
+      border: 'none',
+      borderRight: '1px solid #2c2f38',
+      fontSize: '13px',
+    },
+    '.cm-lineNumbers .cm-gutterElement': { padding: '0 8px 0 10px' },
+    '.cm-activeLineGutter': { backgroundColor: '#23262f', color: '#9aa3b2' },
+    '.cm-activeLine': { backgroundColor: 'rgba(255,255,255,.035)' },
+    '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection': {
+      backgroundColor: 'rgba(64,120,192,.45)',
+    },
+    '.cm-cursor, .cm-dropCursor': { borderLeftColor: '#7db2ff', borderLeftWidth: '1.5px' },
+    '.cm-placeholder': { color: '#5c6270', fontStyle: 'italic' },
+    '.cm-tooltip': {
+      backgroundColor: '#1b1d24',
+      border: '1px solid #2c2f38',
+      borderRadius: '6px',
+      color: '#d4d4d4',
+      boxShadow: '0 8px 24px rgba(0,0,0,.45)',
+    },
+    '.cm-tooltip.cm-tooltip-autocomplete > ul': {
+      fontFamily: 'var(--mono)',
+      fontSize: '12px',
+      maxHeight: '17em',
+      padding: '4px 0',
+    },
+    '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { padding: '3px 10px', lineHeight: '1.5' },
+    '.cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]': {
+      backgroundColor: '#2c4b78',
+      color: '#fff',
+    },
+    '.cm-completionDetail': {
+      color: '#8b93a1',
+      fontStyle: 'normal',
+      marginLeft: '10px',
+      opacity: '1',
+    },
+    '.cm-completionMatchedText': { textDecoration: 'none', fontWeight: '700', color: '#7db2ff' },
+    '.cm-panels': { backgroundColor: '#1b1d24', color: '#d4d4d4' },
+    '.cm-searchMatch': { backgroundColor: 'rgba(230,190,90,.35)' },
+  },
+  { dark: true },
+)
+
+const editorHighlight = syntaxHighlighting(
+  HighlightStyle.define([
+    { tag: tags.keyword, color: '#6cb2ff', fontWeight: '600' },
+    { tag: [tags.string, tags.special(tags.string)], color: '#d99a6c' },
+    { tag: tags.number, color: '#b8d7a0' },
+    {
+      tag: [tags.lineComment, tags.blockComment, tags.comment],
+      color: '#6a737d',
+      fontStyle: 'italic',
+    },
+    { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#e0d089' },
+    { tag: [tags.typeName, tags.className], color: '#7fd1c0' },
+    { tag: tags.operator, color: '#c3c9d4' },
+    { tag: tags.punctuation, color: '#9aa3b2' },
+    { tag: [tags.bool, tags.null], color: '#d99a6c' },
+  ]),
+)
+
+/* ---------------- 补全：关键字 + 表 + 列 ---------------- */
+
+/**
+ * 表名/列名补全为什么自己实现，而不用 lang-sql 自带的 `schema` 配置：
+ *
+ * 实测（CM 6.10）在「光标紧跟点号」时 —— 也就是 `dbo.` / `表.` 这种最常见的输入节奏 ——
+ * 官方 schema source 会直接返回 null，列名一个都补不出来；只有再敲一个字符才可能命中。
+ * 写 SQL 的人恰恰是先敲点号等候选，所以这里按自己的规则解析光标前的 `a.b.c` 链，
+ * 关键字补全仍交给官方的 `keywordCompletionSource`。
+ */
+
+/** `FROM t WHERE` 里的 WHERE 不能被当成别名 */
+const NOT_ALIAS = new Set(
+  'where group order having limit offset union join inner left right full cross on set values select from and or as fetch for top into update delete insert by asc desc'.split(
+    ' ',
+  ),
+)
+
+function unquote(s: string): string {
+  return s.trim().replace(/^[[`"]|[]`"]$/g, '')
 }
 
-function onScroll() {
-  if (!ta.value) return
-  if (pre.value) {
-    pre.value.scrollTop = ta.value.scrollTop
-    pre.value.scrollLeft = ta.value.scrollLeft
-  }
-  if (gutter.value) gutter.value.scrollTop = ta.value.scrollTop
+function splitPath(raw: string): string[] {
+  return raw.split('.').map(unquote).filter(Boolean)
 }
 
-function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-    e.preventDefault()
-    emit('run')
-  }
-  // Tab 插入两个空格
-  if (e.key === 'Tab') {
-    e.preventDefault()
-    const el = e.target as HTMLTextAreaElement
-    const s = el.selectionStart
-    const val = props.modelValue.slice(0, s) + '  ' + props.modelValue.slice(el.selectionEnd)
-    emit('update:modelValue', val)
-    nextTick(() => {
-      el.selectionStart = el.selectionEnd = s + 2
-    })
+/** 光标前的标识符链：`parents` 是点号前的各段，`prefix` 是正在输入的段 */
+function caretChain(state: EditorState, pos: number) {
+  const line = state.doc.lineAt(pos)
+  const before = state.sliceDoc(line.from, pos)
+  const m = /([\w$#`"[\].]*)$/.exec(before)
+  const raw = m ? m[1] : ''
+  const segs = raw.split('.')
+  const last = segs.pop() ?? ''
+  return {
+    parents: segs.map(unquote).filter(Boolean),
+    prefix: unquote(last),
+    from: pos - last.length,
   }
 }
 
-/** 供父组件聚焦/滚动到顶部 */
-function resetScroll() {
-  if (ta.value) ta.value.scrollTop = 0
-  onScroll()
+/** 字符串 / 行注释 / 块注释里不弹补全（否则在注释里写字会一直冒候选） */
+function inLiteralOrComment(text: string, pos: number): boolean {
+  const before = text.slice(0, pos)
+  const lineText = before.slice(before.lastIndexOf('\n') + 1)
+  if (/--/.test(lineText)) return true
+  if (before.lastIndexOf('/*') > before.lastIndexOf('*/')) return true
+  const unquoted = before.replace(/'(?:[^']|'')*'/g, "''")
+  return ((unquoted.match(/'/g) || []).length & 1) === 1
+}
+
+/** `FROM/JOIN 表 别名` → { 别名: 表名 }，用于 `t.` 这种别名补列 */
+function aliasMap(text: string): Record<string, string> {
+  const cleaned = text
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/'(?:[^']|'')*'/g, "''")
+  const ident = '(?:\\[[^\\]]+\\]|`[^`]+`|"[^"]+"|[\\w$#]+)'
+  const re = new RegExp(
+    `\\b(?:FROM|JOIN|UPDATE|INTO)\\s+(${ident}(?:\\s*\\.\\s*${ident})?)(?:\\s+(?:AS\\s+)?(${ident}))?`,
+    'gi',
+  )
+  const out: Record<string, string> = {}
+  let m: RegExpExecArray | null
+  while ((m = re.exec(cleaned))) {
+    const table = splitPath(m[1]).pop()
+    const alias = m[2] ? unquote(m[2]) : ''
+    if (table && alias && !NOT_ALIAS.has(alias.toLowerCase())) out[alias] = table
+  }
+  return out
+}
+
+/** 表 → 列（大小写不敏感兜底：SQL Server 大小写不敏感，用户不会卡在大小写上） */
+function columnsOf(table: string): string[] | undefined {
+  const cols = props.columns || {}
+  if (cols[table]) return cols[table]
+  const lower = table.toLowerCase()
+  for (const k of Object.keys(cols)) if (k.toLowerCase() === lower) return cols[k]
+  return undefined
+}
+
+/** `dbo` → `dbo.xxx` 系列表名 */
+function tablesUnderSchema(schema: string): string[] {
+  const lower = schema.toLowerCase() + '.'
+  return (props.tables || []).filter((t) => t.toLowerCase().startsWith(lower))
+}
+
+const VALID_FOR = /^[\w$#`"[\].]*$/
+
+const tableSchemaSource: CompletionSource = (context) => {
+  const state = context.state
+  const text = state.doc.toString()
+  if (inLiteralOrComment(text, context.pos)) return null
+  const { parents, prefix, from } = caretChain(state, context.pos)
+  const aliases = aliasMap(text)
+
+  // ① 顶层：表名（带 schema）+ 别名
+  if (!parents.length) {
+    if (!prefix && !context.explicit) {
+      // 空格后不再无脑弹全库表（338 张表糊一脸），只在「该写列名了」的位置弹列：
+      //   UPDATE t SET ▮ / WHERE ▮ / AND ▮ / ORDER BY ▮ ...
+      const before = text.slice(0, context.pos)
+      const columnCtx = /(?:^|[\s(,])(?:where|and|or|set|on|having|select|group\s+by|order\s+by)\s*$/i
+      if (!columnCtx.test(before)) return null
+      const table = detectTables(text)[0]
+      const cols = table ? columnsOf(table) : undefined
+      if (!cols || !cols.length) return null
+      return {
+        from,
+        options: cols.map((c) => ({ label: c, type: 'property', detail: table })),
+        validFor: VALID_FOR,
+      }
+    }
+    const options: Completion[] = []
+    for (const t of props.tables || []) options.push({ label: t, type: 'class' })
+    for (const a of Object.keys(aliases)) options.push({ label: a, type: 'constant', boost: 1 })
+    return options.length ? { from, options, validFor: VALID_FOR } : null
+  }
+
+  // ② `表.` / `别名.` → 该表的列
+  const last = parents[parents.length - 1]
+  const cols = columnsOf(aliases[last] || last)
+  if (cols && cols.length) {
+    return {
+      from,
+      options: cols.map((c) => ({ label: c, type: 'property', detail: last })),
+      validFor: VALID_FOR,
+    }
+  }
+
+  // ③ `dbo.` → 该 schema 下的表；插入时只补表名，schema 前缀不动
+  if (parents.length === 1) {
+    const names = tablesUnderSchema(last)
+    if (names.length) {
+      return {
+        from,
+        options: names.map((full) => ({
+          label: full,
+          apply: full.slice(full.lastIndexOf('.') + 1),
+          type: 'class',
+        })),
+        validFor: VALID_FOR,
+      }
+    }
+  }
+  return null
+}
+
+/** SQL 语言支持 + 补全（方言变化时要整体重建，所以包成一个扩展） */
+function sqlSupport(): Extension {
+  const dialect = props.dialect === 'sqlserver' ? MSSQL : MySQL
+  return [
+    sql({ dialect }),
+    autocompletion({
+      activateOnTyping: true,
+      maxRenderedOptions: 50,
+      override: [tableSchemaSource, keywordCompletionSource(dialect, true)],
+    }),
+  ]
+}
+
+function readonlyExtension(): Extension {
+  return [EditorState.readOnly.of(props.readonly), EditorView.editable.of(!props.readonly)]
 }
 
 /**
- * 在光标处插入文本（供对象树「单击表名」调用）。
+ * 从 SQL 文本里提取表名（FROM / JOIN / UPDATE / INTO 的目标）。
  *
- * <p><b>为什么不直接替换整段 SQL</b>：用户正在写的语句会被清空，
- * 这是最容易被骂的交互。插入语义保证「点表名只是补一个名字」。
- *
- * <p>若当前有选中内容则替换选中部分（与编辑器通用习惯一致）。
- * 插入后把光标停在插入文本之后，并让编辑器获得焦点，方便继续输入。
+ * 注释与字符串先剔掉，避免把注释里的词当表名；支持 `[dbo].[t]`、`` `db`.`t` `` 等写法，
+ * 统一取最后一个片段作为表名（与 `/datasources/{id}/tables` 返回的口径一致）。
+ */
+function detectTables(text: string): string[] {
+  const cleaned = text
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/'(?:[^']|'')*'/g, "''")
+  const ident = '(?:\\[[^\\]]+\\]|`[^`]+`|"[^"]+"|[\\w$#]+)'
+  const re = new RegExp(`\\b(?:FROM|JOIN|UPDATE|INTO)\\s+(${ident}(?:\\s*\\.\\s*${ident})?)`, 'gi')
+  const out = new Set<string>()
+  let m: RegExpExecArray | null
+  while ((m = re.exec(cleaned))) {
+    const parts = m[1].split('.').map((s) => s.trim().replace(/^[[`"]|[]`"]$/g, ''))
+    const name = parts[parts.length - 1]
+    if (name && name !== '*') out.add(name)
+    if (out.size >= 24) break
+  }
+  return [...out]
+}
+
+let detectTimer: number | undefined
+let lastDetected = ''
+
+function emitDetected() {
+  const names = detectTables(props.modelValue)
+  const key = names.join('\u0000')
+  if (key === lastDetected) return
+  lastDetected = key
+  emit('tables-detected', names)
+}
+
+/** 输入过程中做防抖，避免每个字符都解析一遍 */
+function scheduleDetect() {
+  if (detectTimer) window.clearTimeout(detectTimer)
+  detectTimer = window.setTimeout(emitDetected, 320)
+}
+
+/* ---------------- 编辑器生命周期 ---------------- */
+
+function makeState(doc: string): EditorState {
+  return EditorState.create({
+    doc,
+    extensions: [
+      lineNumbers(),
+      highlightActiveLineGutter(),
+      highlightSpecialChars(),
+      history(),
+      drawSelection(),
+      dropCursor(),
+      rectangularSelection(),
+      crosshairCursor(),
+      highlightActiveLine(),
+      highlightSelectionMatches(),
+      EditorState.allowMultipleSelections.of(true),
+      EditorState.tabSize.of(2),
+      indentOnInput(),
+      bracketMatching(),
+      closeBrackets(),
+      // 语言支持 + 补全（关键字 / 表名 / 列名）
+      langCompartment.of(sqlSupport()),
+      readonlyCompartment.of(readonlyExtension()),
+      placeholder(props.hint),
+      editorHighlight,
+      editorTheme,
+      keymap.of([
+        // 补全键位放最前：弹窗开着时 Enter 接受候选，否则落到 defaultKeymap 的换行
+        ...completionKeymap,
+        ...closeBracketsKeymap,
+        {
+          key: 'Mod-Enter',
+          run: () => {
+            emit('run')
+            return true
+          },
+        },
+        // 部分输入法/系统把 Ctrl+Enter 单独上报，一并兜住
+        {
+          key: 'Ctrl-Enter',
+          run: () => {
+            emit('run')
+            return true
+          },
+        },
+        ...defaultKeymap,
+        ...searchKeymap,
+        ...historyKeymap,
+        indentWithTab,
+      ]),
+      EditorView.contentAttributes.of({ spellcheck: 'false', autocapitalize: 'off' }),
+      EditorView.updateListener.of((upd) => {
+        if (!upd.docChanged) return
+        const v = upd.state.doc.toString()
+        // 只在「用户输入」时回写；外部整篇替换由 watch 负责，避免回环
+        if (v !== props.modelValue) emit('update:modelValue', v)
+        scheduleDetect()
+      }),
+    ],
+  })
+}
+
+onMounted(() => {
+  if (!host.value) return
+  view.value = new EditorView({ state: makeState(props.modelValue), parent: host.value })
+  emitDetected()
+})
+
+onBeforeUnmount(() => {
+  if (detectTimer) window.clearTimeout(detectTimer)
+  view.value?.destroy()
+  view.value = null
+})
+
+/** 外部整篇替换（切标签页、示例 SQL、格式化等） */
+watch(
+  () => props.modelValue,
+  (v) => {
+    const ed = view.value
+    if (!ed || v === ed.state.doc.toString()) return
+    // 用 setState 而不是 dispatch 正文替换：切标签页时撤销栈不能跨标签页串味
+    ed.setState(makeState(v))
+    ed.requestMeasure()
+    emitDetected()
+  },
+)
+
+watch(
+  () => props.readonly,
+  () => {
+    view.value?.dispatch({ effects: readonlyCompartment.reconfigure(readonlyExtension()) })
+  },
+)
+
+watch(
+  () => props.dialect,
+  () => {
+    view.value?.dispatch({ effects: langCompartment.reconfigure(sqlSupport()) })
+  },
+)
+
+// 列是按需拉的，网络回来得比按键慢：光标若正停在点号后，数据到了就补弹一次候选
+watch(
+  () => props.columns,
+  () => {
+    const ed = view.value
+    if (!ed || !ed.hasFocus) return
+    const pos = ed.state.selection.main.head
+    if (pos <= 0 || ed.state.doc.sliceString(pos - 1, pos) !== '.') return
+    startCompletion(ed)
+  },
+  { deep: true },
+)
+
+/* ---------------- 对外方法（与旧实现保持一致） ---------------- */
+
+/**
+ * 在光标处插入文本（供对象树「Alt+单击表名」调用）。
+ * 有选区则替换选区，插入后光标停在文本末尾并聚焦。
  */
 function insertText(text: string) {
-  const el = ta.value
-  if (!el) {
+  const ed = view.value
+  if (!ed) {
     emit('update:modelValue', props.modelValue + text)
     return
   }
-  const start = el.selectionStart ?? props.modelValue.length
-  const end = el.selectionEnd ?? start
-  const next = props.modelValue.slice(0, start) + text + props.modelValue.slice(end)
-  emit('update:modelValue', next)
-  nextTick(() => {
-    el.focus()
-    const pos = start + text.length
-    el.selectionStart = el.selectionEnd = pos
-    onScroll()
+  const r = ed.state.selection.main
+  ed.dispatch({
+    changes: { from: r.from, to: r.to, insert: text },
+    selection: { anchor: r.from + text.length },
+    scrollIntoView: true,
   })
+  ed.focus()
 }
 
 /**
  * 整体替换内容（供「点击表名生成查询模板」调用）。
  *
  * @param text     新的 SQL 全文
- * @param selStart 替换后选区的起点（默认末尾）；传了就把光标/选区落到这里
+ * @param selStart 替换后选区的起点（默认末尾）
  * @param selEnd   替换后选区的终点（默认与 selStart 相同 = 光标）
- *
- * <p>生成模板时会传入 `*` 的位置，让用户敲第一个字符就能替换掉占位符 ——
- * 「点一下表名 → 直接改列名 → 执行」不用再手动找位置。
  */
 function replaceAll(text: string, selStart?: number, selEnd?: number) {
-  emit('update:modelValue', text)
-  nextTick(() => {
-    const el = ta.value
-    if (!el) return
-    el.focus()
-    const s = selStart == null ? text.length : Math.min(Math.max(0, selStart), text.length)
-    const e = selEnd == null ? s : Math.min(Math.max(s, selEnd), text.length)
-    el.selectionStart = s
-    el.selectionEnd = e
-    el.scrollTop = 0
-    onScroll()
+  const ed = view.value
+  if (!ed) {
+    emit('update:modelValue', text)
+    return
+  }
+  const clamp = (n: number) => Math.min(Math.max(0, Math.trunc(n)), text.length)
+  const s = selStart == null ? text.length : clamp(selStart)
+  const e = selEnd == null ? s : Math.max(s, clamp(selEnd))
+  ed.dispatch({
+    changes: { from: 0, to: ed.state.doc.length, insert: text },
+    selection: { anchor: s, head: e },
+    scrollIntoView: true,
   })
+  ed.focus()
 }
 
-defineExpose({ resetScroll, insertText, replaceAll })
+/** 滚回顶部（切标签页时避免停在上一页的滚动位置） */
+function resetScroll() {
+  const ed = view.value
+  if (!ed) return
+  ed.scrollDOM.scrollTop = 0
+  ed.scrollDOM.scrollLeft = 0
+  ed.requestMeasure()
+}
 
-watch(
-  () => props.modelValue,
-  () => nextTick(onScroll),
-)
+/** 聚焦编辑器（切回已有标签页） */
+function focus() {
+  view.value?.focus()
+}
+
+/** 重新上报表名（切数据源后父组件的列缓存已清空，需要再要一次） */
+function redetect() {
+  lastDetected = ''
+  emitDetected()
+}
+
+defineExpose({ insertText, replaceAll, resetScroll, focus, redetect })
 </script>
 
 <template>
-  <div class="ed-body">
-    <div ref="gutter" class="gutter">
-      <template v-for="n in lineCount" :key="n">{{ n }}<br /></template>
-    </div>
-    <div class="ed-scroll">
-      <pre ref="pre" v-html="html"></pre>
-      <textarea
-        ref="ta"
-        :value="modelValue"
-        spellcheck="false"
-        wrap="off"
-        :readonly="readonly"
-        @input="onInput"
-        @scroll="onScroll"
-        @keydown="onKeydown"
-      ></textarea>
-    </div>
-  </div>
+  <div ref="host" class="sql-editor"></div>
 </template>
+
+<style scoped>
+.sql-editor {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  overflow: hidden;
+}
+.sql-editor :deep(.cm-editor) {
+  flex: 1;
+  min-width: 0;
+}
+</style>
