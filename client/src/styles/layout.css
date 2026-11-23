@@ -111,3 +111,7 @@
 .list-scroll > .table thead th,
 .tbl-scroll > .table thead th{position:sticky;top:0;z-index:2;box-shadow:inset 0 -1px 0 var(--border)}
 .pager{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;border-top:1px solid var(--border);color:var(--text-3);font-size:12px}
+/* 分页栏里的「每页 N 条 / 当前页」：原来放在页面顶部的两张统计卡里，
+   占着一整行却只是两个数字，挪到分页栏后随翻页一起看，视线不用来回跳。 */
+.pager .pg-size{padding:0 2px 0 0;white-space:nowrap}
+.pager .pg-cur{min-width:44px;text-align:center;color:var(--text-2);font-family:var(--mono);white-space:nowrap}

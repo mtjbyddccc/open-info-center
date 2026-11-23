@@ -13,6 +13,8 @@ import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import DsTierBadge from '@/components/DsTierBadge.vue'
 import DsSelect from '@/components/DsSelect.vue'
+import NiceSelect, { type NiceOption } from '@/components/NiceSelect.vue'
+import Pager from '@/components/Pager.vue'
 import ticketApi, { STMT_CLASS, TICKET_STATUS, type TicketListItem } from '@/api/ticket'
 import dsApi, { type DsView } from '@/api/ds'
 
@@ -38,6 +40,12 @@ const dsList = ref<DsView[]>([])
 const dsOptions = computed(() =>
   dsList.value.map((d) => ({ value: d.id, label: d.dsName, tier: d.tier, sub: d.dbName })),
 )
+
+/** 状态筛选选项（空值 = 全部状态） */
+const statusOptions = computed<NiceOption[]>(() => [
+  { value: '', label: '全部状态' },
+  ...Object.entries(TICKET_STATUS).map(([k, v]) => ({ value: k, label: v.t })),
+])
 
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / size.value)))
 
@@ -118,6 +126,13 @@ function goPage(delta: number) {
   void load()
 }
 
+/** 每页条数变了：页码重回 1，否则可能停在越界页看到空列表 */
+function onSizeChange(n: number) {
+  size.value = n
+  page.value = 1
+  void load()
+}
+
 /** 会签进度：免审批 / 单人 1/1 / 多人 n/m / 已驳回 */
 function signText(t: TicketListItem) {
   if (t.approverCount === 0) return '免审批'
@@ -163,10 +178,7 @@ function open(no: string) {
     </div>
 
     <div class="filters">
-      <select v-model="fStatus">
-        <option value="">全部状态</option>
-        <option v-for="(v, k) in TICKET_STATUS" :key="k" :value="k">{{ v.t }}</option>
-      </select>
+      <NiceSelect v-model="fStatus" :options="statusOptions" placeholder="全部状态" style="width: 132px; flex: none" />
       <DsSelect
         v-model="fDsId"
         :options="[{ value: '', label: '全部数据源' }, ...dsOptions]"
@@ -221,13 +233,17 @@ function open(no: string) {
           </tbody>
         </table>
       </div>
-      <div class="pager">
+      <Pager
+        :total="total"
+        :page="page"
+        :page-count="pageCount"
+        :size="size"
+        :loading="loading"
+        @go="goPage"
+        @size="onSizeChange"
+      >
         <span>共 {{ total }} 条 · 服务端记录全生命周期，不可篡改</span>
-        <div class="spacer"></div>
-        <button class="btn btn-sm" :disabled="page <= 1 || loading" @click="goPage(-1)">上一页</button>
-        <span style="margin: 0 8px">{{ page }} / {{ pageCount }}</span>
-        <button class="btn btn-sm" :disabled="page >= pageCount || loading" @click="goPage(1)">下一页</button>
-      </div>
+      </Pager>
     </div>
   </section>
 </template>

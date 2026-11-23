@@ -16,6 +16,8 @@ import AppModal from '@/components/AppModal.vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
 import DsSelect from '@/components/DsSelect.vue'
 import MultiSelect, { type MultiSelectOption } from '@/components/MultiSelect.vue'
+import NiceSelect, { type NiceOption } from '@/components/NiceSelect.vue'
+import Pager from '@/components/Pager.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import { TIER_CLASS, TIER_LABEL } from '@/api/ds'
@@ -69,6 +71,27 @@ const userDept = ref('')
 const userRole = ref('')
 /** 授权筛选：'' 全部 / 'HAS' 已授权 / 'NONE' 未授权 */
 const userGrant = ref('')
+
+/** 「角色」筛选下拉：全部 / 有无角色 / 具体角色（用分组标题隔开，比 optgroup 缩进更好读） */
+const userRoleOptions = computed<NiceOption[]>(() => [
+  { value: '', label: '全部角色' },
+  { value: 'HAS', label: '有角色' },
+  { value: 'NONE', label: '无角色' },
+  ...roles.value.map((r) => ({ value: r.roleCode, label: r.roleName, group: '按具体角色' })),
+])
+
+const userGrantOptions: NiceOption[] = [
+  { value: '', label: '全部授权' },
+  { value: 'HAS', label: '已授权数据源' },
+  { value: 'NONE', label: '未授权' },
+]
+
+const userStatusOptions: NiceOption[] = [
+  { value: '', label: '全部状态' },
+  { value: 'ACTIVE', label: '启用' },
+  { value: 'DISABLED', label: '禁用' },
+  { value: 'LEFT', label: '离职' },
+]
 const usersLoading = ref(false)
 const userPageCount = computed(() => Math.max(1, Math.ceil(userTotal.value / userSize.value)))
 
@@ -129,6 +152,13 @@ function userGoPage(delta: number) {
   const next = userPage.value + delta
   if (next < 1 || next > userPageCount.value) return
   userPage.value = next
+  void loadUsers()
+}
+
+/** 每页条数变了：页码重回 1，否则可能停在越界页看到空列表 */
+function onUserSizeChange(n: number) {
+  userSize.value = n
+  userPage.value = 1
   void loadUsers()
 }
 
@@ -679,11 +709,24 @@ function grantGoPage(delta: number) {
   void loadAllGrants()
 }
 
+/** 每页条数变了：页码重回 1，否则可能停在越界页看到空列表 */
+function onGrantSizeChange(n: number) {
+  grantSize.value = n
+  grantPage.value = 1
+  void loadAllGrants()
+}
+
 /* ================= 审核人配置 ================= */
 const audDsId = ref<string | number>('')
 const audList = ref<DsAuditorItem[]>([])
 const audLoading = ref(false)
 const audKind = ref<'AUDITOR' | 'OWNER'>('AUDITOR')
+
+/** 「加入身份」下拉：审核人 / 责任人（两者在策略矩阵里各占一档，含义不同不能混） */
+const audKindOptions: NiceOption[] = [
+  { value: 'AUDITOR', label: '审核人', hint: '负责审批' },
+  { value: 'OWNER', label: '责任人', hint: '库负责人' },
+]
 /** 添加审核人弹窗 */
 const audAddShow = ref(false)
 const audAdding = ref(false)
@@ -913,6 +956,25 @@ function resetDsForm() {
   }
 }
 
+/* 数据源表单的下拉选项（分级带中文说明，避免只看到 L1/L2/L3 不知道哪个更敏感） */
+const dbTypeOptions: NiceOption[] = [
+  { value: 'SQLSERVER', label: 'SQL Server' },
+  { value: 'MYSQL', label: 'MySQL' },
+]
+const tierOptions: NiceOption[] = [
+  { value: 'L1', label: 'L1 · 核心生产库', hint: '最敏感' },
+  { value: 'L2', label: 'L2 · 一般业务库' },
+  { value: 'L3', label: 'L3 · 开发测试库', hint: '可免审批' },
+]
+const dsStatusOptions: NiceOption[] = [
+  { value: 'ENABLED', label: '启用' },
+  { value: 'DISABLED', label: '停用', hint: '该库授权即时失效' },
+]
+const whitelistOptions: NiceOption[] = [
+  { value: true, label: '启用', hint: '命中名单可免审' },
+  { value: false, label: '关闭', hint: '每次都审批' },
+]
+
 function openDsCreate() {
   resetDsForm()
   dsFormId.value = null
@@ -1099,6 +1161,12 @@ const rotateDsName = ref('')
 /** 凭证弹窗标题旁要能看出该库分级（L1 的口令操作比 L3 敏感得多） */
 const rotateDsTier = ref<string | null>(null)
 const rotateType = ref<'RO_READONLY' | 'RW_EXEC' | 'RW_ADMIN'>('RO_READONLY')
+
+const rotateTypeOptions: NiceOption[] = [
+  { value: 'RO_READONLY', label: '只读账号', hint: '只能查' },
+  { value: 'RW_EXEC', label: '变更账号', hint: '能改数据' },
+  { value: 'RW_ADMIN', label: '管理账号', hint: '暂未启用', disabled: true },
+]
 const rotatePass = ref('')
 const rotateSaving = ref(false)
 const credList = ref<import('@/api/admin').DsCredentialItem[]>([])
@@ -1176,6 +1244,22 @@ async function patchPolicy(
 }
 
 /** 语句类别中文名 */
+
+/**
+ * 最少审批人数下拉项。
+ *
+ * <p>「0 人（免审批）」是特权选项：只允许 L3 开发测试库 + 普通变更 选，
+ * 其他组合一律置灰 —— 生产库免审批等于不要审批，这里把规则画在界面上，
+ * 不让管理员点了才被服务端拒。
+ */
+function approverOptions(r: import('@/api/admin').PolicyMatrixItem): NiceOption[] {
+  const zeroAllowed = r.dsTier === 'L3' && r.stmtClass === 'NORMAL'
+  return Array.from({ length: 11 }, (_, n) => ({
+    value: n,
+    label: n === 0 ? '0 人 · 免审批' : `${n} 人`,
+    disabled: n === 0 && !zeroAllowed,
+  }))
+}
 const STMT_CLASS_LABEL: Record<string, string> = {
   READ_ONLY: '只读',
   NORMAL: '一般变更',
@@ -1265,27 +1349,27 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               placeholder="部门"
               @keyup.enter="searchUsers"
             />
-            <select v-model="userRole" @change="searchUsers">
-              <option value="">全部角色</option>
-              <option value="HAS">有角色</option>
-              <option value="NONE">无角色</option>
-              <optgroup label="按具体角色">
-                <option v-for="r in roles" :key="r.roleCode" :value="r.roleCode">
-                  {{ r.roleName }}
-                </option>
-              </optgroup>
-            </select>
-            <select v-model="userGrant" @change="searchUsers">
-              <option value="">全部授权</option>
-              <option value="HAS">已授权数据源</option>
-              <option value="NONE">未授权</option>
-            </select>
-            <select v-model="userStatus" @change="searchUsers">
-              <option value="">全部状态</option>
-              <option value="ACTIVE">启用</option>
-              <option value="DISABLED">禁用</option>
-              <option value="LEFT">离职</option>
-            </select>
+            <NiceSelect
+              v-model="userRole"
+              :options="userRoleOptions"
+              placeholder="全部角色"
+              style="width: 148px; flex: none"
+              @change="searchUsers"
+            />
+            <NiceSelect
+              v-model="userGrant"
+              :options="userGrantOptions"
+              placeholder="全部授权"
+              style="width: 132px; flex: none"
+              @change="searchUsers"
+            />
+            <NiceSelect
+              v-model="userStatus"
+              :options="userStatusOptions"
+              placeholder="全部状态"
+              style="width: 118px; flex: none"
+              @change="searchUsers"
+            />
             <button class="btn btn-sm btn-primary" :disabled="usersLoading" @click="searchUsers">查询</button>
             <button class="btn btn-sm" :disabled="!hasUserFilter || usersLoading" @click="resetUserFilters">
               重置
@@ -1346,15 +1430,19 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
             </tbody>
           </table>
           </div>
-          <div class="pager" style="border-top: 1px solid var(--border)">
+          <Pager
+            :total="userTotal"
+            :page="userPage"
+            :page-count="userPageCount"
+            :size="userSize"
+            :loading="usersLoading"
+            @go="userGoPage"
+            @size="onUserSizeChange"
+          >
             <span>
               共 {{ userTotal }} 人 · 有角色的排在前面 · 账号由 OA 源系统主导，平台只做角色与状态调整，不新增/删除
             </span>
-            <div class="spacer"></div>
-            <button class="btn btn-sm" :disabled="userPage <= 1 || usersLoading" @click="userGoPage(-1)">上一页</button>
-            <span style="margin: 0 8px">{{ userPage }} / {{ userPageCount }}</span>
-            <button class="btn btn-sm" :disabled="userPage >= userPageCount || usersLoading" @click="userGoPage(1)">下一页</button>
-          </div>
+          </Pager>
         </div>
 
         <!-- ============ 2. 角色权限（系统角色只读 · 自定义角色可编辑） ============ -->
@@ -1682,21 +1770,13 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
                   </span>
                 </td>
                 <td>
-                  <select
-                    class="select policy-sel"
-                    :value="r.minApprovers"
-                    :aria-label="`${r.dsTier} ${STMT_CLASS_LABEL[r.stmtClass] || r.stmtClass} 最少审批人数`"
-                    @change="patchPolicy(r, { minApprovers: Number(($event.target as HTMLSelectElement).value) })"
-                  >
-                    <option
-                      v-for="n in 11"
-                      :key="n - 1"
-                      :value="n - 1"
-                      :disabled="n - 1 === 0 && !(r.dsTier === 'L3' && r.stmtClass === 'NORMAL')"
-                    >
-                      {{ n - 1 === 0 ? '0 · 免审批' : `${n - 1} 人` }}
-                    </option>
-                  </select>
+                  <NiceSelect
+                    size="sm"
+                    :model-value="r.minApprovers"
+                    :options="approverOptions(r)"
+                    style="width: 118px"
+                    @change="(v) => patchPolicy(r, { minApprovers: Number(v) })"
+                  />
                 </td>
                 <td>
                   <span
@@ -1816,13 +1896,17 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
             </tbody>
           </table>
           </div>
-          <div class="pager" style="border-top: 1px solid var(--border)">
+          <Pager
+            :total="grantTotal"
+            :page="grantPage"
+            :page-count="grantPageCount"
+            :size="grantSize"
+            :loading="grantsLoading"
+            @go="grantGoPage"
+            @size="onGrantSizeChange"
+          >
             <span>共 {{ grantTotal }} 条 · 收回（两项均否）时行保留，供审计追溯</span>
-            <div class="spacer"></div>
-            <button class="btn btn-sm" :disabled="grantPage <= 1 || grantsLoading" @click="grantGoPage(-1)">上一页</button>
-            <span style="margin: 0 8px">{{ grantPage }} / {{ grantPageCount }}</span>
-            <button class="btn btn-sm" :disabled="grantPage >= grantPageCount || grantsLoading" @click="grantGoPage(1)">下一页</button>
-          </div>
+          </Pager>
         </div>
 
         <!-- ============ 6. 敏感表管理（P1） ============ -->
@@ -1955,10 +2039,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
         </div>
         <div class="field" style="margin-bottom: 0; width: 132px; flex: none">
           <label>加入身份</label>
-          <select v-model="audKind">
-            <option value="AUDITOR">审核人</option>
-            <option value="OWNER">责任人</option>
-          </select>
+          <NiceSelect v-model="audKind" :options="audKindOptions" placeholder="请选择" />
         </div>
       </div>
 
@@ -2211,10 +2292,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
       <div style="display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 10px 14px">
         <div class="field">
           <label>数据库类型 <span class="req">*</span></label>
-          <select v-model="dsForm.dbType" class="input">
-            <option value="SQLSERVER">SQL Server</option>
-            <option value="MYSQL">MySQL</option>
-          </select>
+          <NiceSelect v-model="dsForm.dbType" :options="dbTypeOptions" placeholder="请选择" />
         </div>
         <div class="field" style="grid-column: span 2">
           <label>主机 <span class="req">*</span></label>
@@ -2369,18 +2447,11 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
         </div>
         <div class="field">
           <label>分级 <span class="req">*</span></label>
-          <select v-model="dsForm.tier" class="input">
-            <option value="L1">L1 · 核心生产库</option>
-            <option value="L2">L2 · 一般业务库</option>
-            <option value="L3">L3 · 开发测试库</option>
-          </select>
+          <NiceSelect v-model="dsForm.tier" :options="tierOptions" placeholder="请选择" />
         </div>
         <div class="field">
           <label>状态</label>
-          <select v-model="dsForm.status" class="input">
-            <option value="ENABLED">启用</option>
-            <option value="DISABLED">停用（该库授权即时失效）</option>
-          </select>
+          <NiceSelect v-model="dsForm.status" :options="dsStatusOptions" placeholder="请选择" />
         </div>
         <div class="field">
           <label>导出行数阈值</label>
@@ -2388,10 +2459,11 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
         </div>
         <div class="field">
           <label>语句放行名单</label>
-          <select v-model="dsForm.isStmtWhitelistEnabled" class="input">
-            <option :value="true">启用（命中名单可免审）</option>
-            <option :value="false">关闭（全部每次都审批）</option>
-          </select>
+          <NiceSelect
+            v-model="dsForm.isStmtWhitelistEnabled"
+            :options="whitelistOptions"
+            placeholder="请选择"
+          />
         </div>
         <div class="field">
           <label>只读凭证来源 IP 白名单</label>
@@ -2455,11 +2527,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
 
       <div class="field">
         <label>要改哪个账号的密码</label>
-        <select v-model="rotateType" class="input">
-          <option value="RO_READONLY">只读账号（只能查）</option>
-          <option value="RW_EXEC">变更账号（能改数据）</option>
-          <option value="RW_ADMIN">管理账号（暂未启用）</option>
-        </select>
+        <NiceSelect v-model="rotateType" :options="rotateTypeOptions" placeholder="请选择" />
       </div>
       <div class="field">
         <label>新密码 <span class="req">*</span></label>

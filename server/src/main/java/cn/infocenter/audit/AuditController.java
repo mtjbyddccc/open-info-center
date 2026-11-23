@@ -83,6 +83,49 @@ public class AuditController {
     }
 
     /**
+     * 审计检索页「人员」筛选下拉的可选人员（§2 辅助接口）。
+     *
+     * <p>取三张审计表里<b>实际出现过</b>的操作人，而不是 sys_user 全量：
+     * 审计员只有 {@code AUDIT} 权限、拿不到用户列表接口；而且把从没产生过审计事件的人
+     * 列进筛选下拉，只会让人翻半天找不到目标。
+     *
+     * <p>姓名 / 部门是事件发生时的快照聚合值，与日志列表口径一致。
+     */
+    @GetMapping("/users")
+    @RequiresPerm(ClientPerms.AUDIT)
+    public ApiResponse<List<Map<String, Object>>> auditUsers() {
+        return ApiResponse.ok(changeLogMapper.selectDistinctUsers());
+    }
+
+    /**
+     * 审计检索页「数据库 → 表」二级联动下拉的候选集。
+     *
+     * <p>返回审计日志里<b>实际出现过</b>的 {@code dsId / dsName / tableName} 组合，
+     * 前端按 {@code dsId} 分组做两级联动。附带 {@code dsTier} 供一级下拉显示分级色标。
+     *
+     * <p>为什么不用 {@code /datasources/{id}/tables}：审计员只有 {@code AUDIT} 权限，
+     * 那个接口要 {@code WB}；而且找出「从没被查过的表」来筛日志本来就没意义。
+     */
+    @GetMapping("/tables")
+    @RequiresPerm(ClientPerms.AUDIT)
+    public ApiResponse<List<Map<String, Object>>> auditTables() {
+        List<Map<String, Object>> rows = changeLogMapper.selectDistinctTables();
+        List<Long> dsIds = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            Object v = r.get("dsId");
+            if (v instanceof Number n) {
+                dsIds.add(n.longValue());
+            }
+        }
+        Map<Long, String> tiers = tiersOf(dsIds);
+        for (Map<String, Object> r : rows) {
+            Object v = r.get("dsId");
+            r.put("dsTier", v instanceof Number n ? tiers.get(n.longValue()) : null);
+        }
+        return ApiResponse.ok(rows);
+    }
+
+    /**
      * 查询日志检索（§2.1）。
      */
     @GetMapping("/query-logs")
