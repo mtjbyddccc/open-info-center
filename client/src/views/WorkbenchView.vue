@@ -15,6 +15,7 @@ import SqlEditor from '@/components/SqlEditor.vue'
 import AppModal from '@/components/AppModal.vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
 import DsSelect from '@/components/DsSelect.vue'
+import NiceSelect, { type NiceOption } from '@/components/NiceSelect.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import dsHttp, { TIER_LABEL, type DsColumnItem, type DsTableItem } from '@/api/ds'
@@ -159,6 +160,12 @@ async function loadTables(dsId: number) {
 }
 
 const curDsMeta = computed(() => dsList.value.find((d) => d.name === curDs.value))
+
+/** 顶部「库」只读展示项（当前数据源的默认库） */
+const dbOptions = computed<NiceOption[]>(() => {
+  const db = curDsMeta.value?.db
+  return db ? [{ value: db, label: db }] : []
+})
 
 /** 顶部下拉的选项：L1/L2/L3 彩色标签 + 数据源名 + 类型/库名（不再拖长串中文说明） */
 const dsOptions = computed(() =>
@@ -1301,10 +1308,16 @@ async function reloadDatasources() {
           @update:model-value="pickDs"
         />
         <span style="color: var(--text-3); font-size: 12px">库</span>
-        <select :disabled="!dsList.length">
-          <option>{{ curDsMeta?.db || '—' }}</option>
-          <option v-if="curDsMeta?.db">information_schema</option>
-        </select>
+        <!-- 库固定为该数据源的默认库：服务端 /query/run 只收 dsId，没有「切库」参数。
+             原来用一个能点但点了毫无效果的 <select> 是假控件，这里明确置灰并说明原因。 -->
+        <NiceSelect
+          :model-value="curDsMeta?.db || ''"
+          :options="dbOptions"
+          :disabled="true"
+          placeholder="—"
+          style="width: 170px; flex: none"
+          title="查询固定在该数据源的默认库执行（服务端按 dsId 代执行，不支持切库）"
+        />
         <div class="divider"></div>
         <button class="btn btn-primary btn-sm" :disabled="running || !dsList.length" @click="runSQL">▶ 执行</button>
         <button class="btn btn-sm" @click="formatSQL">格式化</button>

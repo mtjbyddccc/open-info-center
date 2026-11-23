@@ -52,6 +52,55 @@
         <include refid="filterQ"/>
     </select>
 
+    <!--
+      审计检索页「人员」筛选下拉的数据源。
+
+      三张审计表 UNION 后按 user_id 聚合，而不是去查 sys_user：
+        · 审计页只需要「历史上真的产生过审计事件的人」，查全量用户会列出一堆从没出现过的人；
+        · sys_user 的列表接口需要 USERMGR 权限，而审计员只有 AUDIT 权限，拿不到；
+        · userName / deptName 用 MAX 取自快照，改名换部门后仍能显示得出来。
+      数据量级 = 历史操作人数，远小于日志行数。
+    -->
+    <select id="selectDistinctUsers" resultType="java.util.LinkedHashMap">
+        SELECT t.user_id AS userId,
+               MAX(t.user_name) AS userName,
+               MAX(t.dept_name) AS deptName
+        FROM (
+            SELECT user_id, user_name, dept_name FROM `audit_change_log` WHERE user_id IS NOT NULL
+            UNION ALL
+            SELECT user_id, user_name, dept_name FROM `audit_query_log` WHERE user_id IS NOT NULL
+            UNION ALL
+            SELECT user_id, user_name, dept_name FROM `audit_export_log` WHERE user_id IS NOT NULL
+        ) t
+        GROUP BY t.user_id
+        ORDER BY userName
+    </select>
+
+    <!--
+      审计检索页「数据库 → 表」二级联动下拉的数据源。
+
+      只取查询日志与导出日志两表：变更日志是工单流转，没有 table_name 维度。
+
+      口径是「审计里实际出现过的库表」，不是目标库的完整表清单：
+        · 审计员没有 WB 权限，调不动 /datasources/{id}/tables；
+        · 要从几百张表里找一张「从没被查过的表」去筛日志，本来就筛不出东西。
+      库被删掉后 ds_name 仍有快照值，能继续筛历史。
+    -->
+    <select id="selectDistinctTables" resultType="java.util.LinkedHashMap">
+        SELECT t.ds_id AS dsId,
+               MAX(t.ds_name) AS dsName,
+               t.table_name AS tableName
+        FROM (
+            SELECT ds_id, ds_name, table_name FROM `audit_query_log`
+            WHERE table_name IS NOT NULL AND table_name &lt;&gt; ''
+            UNION ALL
+            SELECT ds_id, ds_name, table_name FROM `audit_export_log`
+            WHERE table_name IS NOT NULL AND table_name &lt;&gt; ''
+        ) t
+        GROUP BY t.ds_id, t.table_name
+        ORDER BY dsName, tableName
+    </select>
+
     <insert id="insert" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO `audit_change_log`
           (`event_time`, `category`, `action`, `biz_type`, `biz_id`, `biz_no`, `seq_no`,

@@ -12,6 +12,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppModal from '@/components/AppModal.vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
+import NiceSelect, { type NiceOption } from '@/components/NiceSelect.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import ticketApi, {
@@ -91,6 +92,9 @@ const ruleText = (code: string) => RULE_LABEL[code] || code
 const approveShow = ref(false)
 const opinion = ref('')
 const rejectReason = ref('')
+
+/** 驳回归因选项（空值 = 未选，服务端要求驳回时必填） */
+const rejectOptions = computed<NiceOption[]>(() => REJECT_REASONS.map((r) => ({ value: r.v, label: r.t })))
 
 function openApprove() {
   opinion.value = ''
@@ -405,10 +409,12 @@ async function doRevoke() {
       </div>
       <div class="field" style="margin-bottom: 8px">
         <label>驳回归因 <span class="req">*</span>（仅驳回时必填）</label>
-        <select v-model="rejectReason" class="select">
-          <option value="">请选择</option>
-          <option v-for="r in REJECT_REASONS" :key="r.v" :value="r.v">{{ r.t }}</option>
-        </select>
+        <NiceSelect
+          v-model="rejectReason"
+          :options="rejectOptions"
+          placeholder="请选择"
+          empty-text="（无可选归因）"
+        />
       </div>
       <div style="color: var(--text-3); font-size: 12px">
         会签模式：须<b>全部</b>审核人通过；<b>任一驳回即终态</b>。全部通过后工单进入「待执行」，由提交人在客户端点击执行。

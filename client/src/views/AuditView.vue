@@ -11,7 +11,15 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
-import auditApi, { type ChangeLogItem, type ExportLogItem, type QueryLogItem } from '@/api/audit'
+import NiceSelect, { type NiceOption } from '@/components/NiceSelect.vue'
+import Pager from '@/components/Pager.vue'
+import auditApi, {
+  type AuditTableOption,
+  type AuditUserOption,
+  type ChangeLogItem,
+  type ExportLogItem,
+  type QueryLogItem,
+} from '@/api/audit'
 import { toast } from '@/composables/useToast'
 
 type TabKey = 'query' | 'change' | 'export'
@@ -33,12 +41,102 @@ const CATEGORY_OPTIONS = [
   { v: 'AUDITOR', t: '审核人配置' },
 ]
 
+/** 「分类」下拉的选项（首项「全部分类」= 空值，与后端语义一致） */
+const categoryOptions = computed<NiceOption[]>(() => [
+  { value: '', label: '全部分类' },
+  ...CATEGORY_OPTIONS.map((o) => ({ value: o.v, label: o.t })),
+])
+
 /* ---------------- 检索条件 ---------------- */
-const fUserId = ref('')
+const fUserId = ref<string | number>('')
 const fCategory = ref('')
 const fKeyword = ref('')
 const timeFrom = ref('')
 const timeTo = ref('')
+
+/**
+ * 人员筛选的可选项。
+ *
+ * <p>只列审计日志里真正出现过的人，不是全量用户 —— 审计员也没有用户列表权限。
+ * 姓名可能为空（早期快照），退回显示 `用户 #id`，不能显示成空白项。
+ */
+const auditUsers = ref<AuditUserOption[]>([])
+const userOptions = computed<NiceOption[]>(() => [
+  { value: '', label: '全部人员' },
+  ...auditUsers.value.map((u) => ({
+    value: u.userId,
+    label: u.userName || `用户 #${u.userId}`,
+    // 部门对筛选没帮助（重名的很少，而且名字已经能认人），这里只显示 ID 后缀便于排重
+    hint: u.userId ? `#${u.userId}` : '',
+  })),
+])
+
+async function loadAuditUsers() {
+  try {
+    auditUsers.value = await auditApi.users()
+  } catch (e) {
+    // 人员下拉拿不到不应堵死整个页面：数据仍可查，只是少了这一个筛选维度
+    toast(e instanceof Error ? e.message : '人员列表加载失败', 'warn')
+  }
+}
+
+/* ---------------- 库 / 表 二级联动 ---------------- */
+/** 当前筛中的库（dsId，空串 = 全部库） */
+const fDsId = ref<string | number>('')
+/** 当前筛中的表名（空串 = 该库全部表） */
+const fTable = ref('')
+
+/** 审计日志里实际出现过的「库 + 表」组合 */
+const auditTables = ref<AuditTableOption[]>([])
+
+/** 库出现顺序按 dsName 首次出现排列，保持与后端返回一致的稳定顺序 */
+const dsOptions = computed<NiceOption[]>(() => {
+  const seen = new Map<number, { dsName: string; dsTier: string | null }>()
+  for (const t of auditTables.value) {
+    if (!seen.has(t.dsId)) seen.set(t.dsId, { dsName: t.dsName || `库 #${t.dsId}`, dsTier: t.dsTier || null })
+  }
+  return [
+    { value: '', label: '全部数据库' },
+    ...[...seen].map(([dsId, v]) => ({ value: dsId, label: v.dsName, hint: v.dsTier || '' })),
+  ]
+})
+
+/** 二级选项：只列当前选中库有审计记录的表；未选库时列出全部（带库名前缀以免串库） */
+const tableOptions = computed<NiceOption[]>(() => {
+  const dsId = fDsId.value === '' ? null : Number(fDsId.value)
+  const rows = dsId == null ? auditTables.value : auditTables.value.filter((t) => t.dsId === dsId)
+  // 同一表名在未选库时会从多个库重复出现，按「库名.表名」去重展示
+  const seen = new Map<string, NiceOption>()
+  for (const t of rows) {
+    const key = dsId == null ? `${t.dsId}:${t.tableName}` : t.tableName
+    if (seen.has(key)) continue
+    seen.set(key, {
+      value: t.tableName,
+      label: t.tableName,
+      hint: dsId == null ? t.dsName || '' : '',
+    })
+  }
+  return [{ value: '', label: '全部表' }, ...seen.values()]
+})
+
+async function loadAuditTables() {
+  try {
+    auditTables.value = await auditApi.tables()
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '库表列表加载失败', 'warn')
+  }
+}
+
+/**
+ * 切换库时把表清空。
+ *
+ * <p>不保留原表名：上一库的 `t_order` 在新库里可能也存在，但语义完全不同 ——
+ * 带着旧表名切库会静默变成另一个筛选条件，比清空更难发现。
+ */
+function onDsChange() {
+  fTable.value = ''
+  search()
+}
 
 /* ---------------- 数据 ---------------- */
 const loading = ref(false)
@@ -53,10 +151,9 @@ const page = ref(1)
 const size = ref(20)
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / size.value)))
 
-function numOrUndef(v: string): number | undefined {
-  const t = v.trim()
-  if (!t) return undefined
-  const n = Number(t)
+function numOrUndef(v: string | number): number | undefined {
+  if (v === '' || v === null || v === undefined) return undefined
+  const n = Number(v)
   return Number.isFinite(n) ? n : undefined
 }
 
@@ -77,8 +174,19 @@ async function load() {
       page: page.value,
       size: size.value,
     }
+    /*
+     * 库 / 表筛选：两个只读页签（查询日志、导出事件）都有 table_name 维度。
+     * 变更与授权是工单流转，没有表名 —— 那边保留「工单号」输入框。
+     */
+    const dsId = numOrUndef(fDsId.value)
+    const tableName = fTable.value.trim() || undefined
     if (tab.value === 'query') {
-      const r = await auditApi.queryLogs({ ...common, sqlKeyword: fKeyword.value.trim() || undefined })
+      const r = await auditApi.queryLogs({
+        ...common,
+        dsId,
+        tableName,
+        sqlKeyword: fKeyword.value.trim() || undefined,
+      })
       queryRows.value = r.records
       total.value = r.total
     } else if (tab.value === 'change') {
@@ -90,7 +198,7 @@ async function load() {
       changeRows.value = r.records
       total.value = r.total
     } else {
-      const r = await auditApi.exportLogs({ ...common, tableName: fKeyword.value.trim() || undefined })
+      const r = await auditApi.exportLogs({ ...common, dsId, tableName })
       exportRows.value = r.records
       total.value = r.total
     }
@@ -102,12 +210,17 @@ async function load() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void loadAuditUsers()
+  void loadAuditTables()
+  void load()
+})
 
 watch(tab, () => {
   page.value = 1
   fCategory.value = ''
   fKeyword.value = ''
+  fTable.value = ''
   void load()
 })
 
@@ -120,6 +233,8 @@ function reset() {
   fUserId.value = ''
   fCategory.value = ''
   fKeyword.value = ''
+  fDsId.value = ''
+  fTable.value = ''
   timeFrom.value = ''
   timeTo.value = ''
   page.value = 1
@@ -130,6 +245,13 @@ function goPage(delta: number) {
   const next = page.value + delta
   if (next < 1 || next > pageCount.value) return
   page.value = next
+  void load()
+}
+
+/** 每页条数变了：页码必须重回 1，否则可能停在越界页看到空列表 */
+function onSizeChange(n: number) {
+  size.value = n
+  page.value = 1
   void load()
 }
 
@@ -179,14 +301,6 @@ const categoryTxt = (c?: string | null) => (c ? (CATEGORY_OPTIONS.find((o) => o.
         <div class="v">{{ tab === 'export' ? total : '—' }}</div>
         <div class="k">导出事件</div>
       </div>
-      <div class="stat-card c-green">
-        <div class="v">{{ size }}</div>
-        <div class="k">每页条数</div>
-      </div>
-      <div class="stat-card c-red">
-        <div class="v">{{ page }} / {{ pageCount }}</div>
-        <div class="k">当前页</div>
-      </div>
     </div>
 
     <div class="tabs" style="background: #fff; border: 1px solid var(--border); border-radius: 6px 6px 0 0; margin-bottom: -1px">
@@ -196,15 +310,52 @@ const categoryTxt = (c?: string | null) => (c ? (CATEGORY_OPTIONS.find((o) => o.
     </div>
 
     <div class="filters">
-      <input v-model="fUserId" class="input" style="width: 120px" placeholder="用户 ID" @keyup.enter="search" />
-      <select v-if="tab === 'change'" v-model="fCategory">
-        <option value="">全部分类</option>
-        <option v-for="o in CATEGORY_OPTIONS" :key="o.v" :value="o.v">{{ o.t }}</option>
-      </select>
+      <NiceSelect
+        v-model="fUserId"
+        :options="userOptions"
+        placeholder="全部人员"
+        empty-text="暂无审计人员"
+        style="width: 150px; flex: none"
+        @change="search"
+      />
+      <NiceSelect
+        v-if="tab === 'change'"
+        v-model="fCategory"
+        :options="categoryOptions"
+        placeholder="全部分类"
+        style="width: 148px; flex: none"
+        @change="search"
+      />
+      <!-- 库 → 表 二级联动：审计里的表名必须带库，同名表在不同库含义完全不同 -->
+      <template v-if="tab !== 'change'">
+        <NiceSelect
+          v-model="fDsId"
+          :options="dsOptions"
+          placeholder="全部数据库"
+          empty-text="暂无库记录"
+          style="width: 158px; flex: none"
+          @change="onDsChange"
+        />
+        <NiceSelect
+          v-model="fTable"
+          :options="tableOptions"
+          placeholder="全部表"
+          empty-text="该库暂无表级记录"
+          style="width: 180px; flex: none"
+          @change="search"
+        />
+      </template>
+      <!--
+        关键词框只在「真的能筛」的页签出现：
+        查询日志 → SQL 关键词；变更与授权 → 工单号。
+        导出事件原来这个框是筛表名的，现在表名改成了上面的二级下拉，
+        留着只会变成一个输了也没用的假输入框。
+      -->
       <input
+        v-if="tab !== 'export'"
         v-model="fKeyword"
         class="input"
-        :placeholder="tab === 'query' ? 'SQL 关键词' : tab === 'change' ? '工单号' : '表名'"
+        :placeholder="tab === 'query' ? 'SQL 关键词' : '工单号'"
         @keyup.enter="search"
       />
       <input v-model="timeFrom" class="input" type="datetime-local" style="width: 190px" />
@@ -359,13 +510,17 @@ const categoryTxt = (c?: string | null) => (c ? (CATEGORY_OPTIONS.find((o) => o.
         </table>
       </div>
 
-      <div class="pager">
+      <Pager
+        :total="total"
+        :page="page"
+        :page-count="pageCount"
+        :size="size"
+        :loading="loading"
+        @go="goPage"
+        @size="onSizeChange"
+      >
         <span>共 {{ total }} 条 · 审计日志 append-only（应用层 + DB 账号双重限制）</span>
-        <div class="spacer"></div>
-        <button class="btn btn-sm" :disabled="page <= 1 || loading" @click="goPage(-1)">上一页</button>
-        <span style="margin: 0 8px">{{ page }} / {{ pageCount }}</span>
-        <button class="btn btn-sm" :disabled="page >= pageCount || loading" @click="goPage(1)">下一页</button>
-      </div>
+      </Pager>
     </div>
   </section>
 </template>

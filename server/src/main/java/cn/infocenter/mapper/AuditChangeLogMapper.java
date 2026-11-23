@@ -38,6 +38,22 @@ public interface AuditChangeLogMapper {
     long countPage(@Param("q") cn.infocenter.audit.dto.AuditQueryParam q);
 
     /**
+     * 审计检索页「人员」筛选下拉的候选集：三张审计表里出现过的操作人。
+     *
+     * <p>返回 {@code userId / userName / deptName}，姓名与部门取快照的聚合值。
+     * 不查 {@code sys_user}：审计员没有 USERMGR 权限，且只需要「真的产生过审计事件的人」。
+     */
+    java.util.List<java.util.Map<String, Object>> selectDistinctUsers();
+
+    /**
+     * 审计检索页「数据库 → 表」二级联动下拉的候选集。
+     *
+     * <p>只覆盖 {@code audit_query_log} 与 {@code audit_export_log}（变更日志没有 table_name 维度），
+     * 返回 {@code dsId / dsName / tableName}，即「审计里实际出现过的库表」。
+     */
+    java.util.List<java.util.Map<String, Object>> selectDistinctTables();
+
+    /**
      * 按条件分页查询变更日志（倒序：最近的在最前）。
      *
      * @param category 事件大类，可空

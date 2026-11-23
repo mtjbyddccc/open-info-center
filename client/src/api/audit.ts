@@ -138,7 +138,46 @@ function qs<T extends object>(params: T): string {
   return parts.length ? `?${parts.join('&')}` : ''
 }
 
+/** 审计检索页「人员」筛选的可选项（来自审计表里实际出现过的操作人） */
+export interface AuditUserOption {
+  userId: number
+  userName?: string | null
+  deptName?: string | null
+}
+
+/**
+ * 审计检索页「库 → 表」二级联动下拉的可选项。
+ *
+ * <p>粒度是「库 + 表」组合：同一个表名可能出现在多个库里，只按表名筛会串库。
+ */
+export interface AuditTableOption {
+  dsId: number
+  dsName?: string | null
+  /** 数据源分级 L1/L2/L3（按 dsId 实时关联） */
+  dsTier?: string | null
+  tableName: string
+}
+
 export const auditApi = {
+  /**
+   * 人员筛选选项：三张审计表里实际出现过的操作人。
+   *
+   * 不用 `/admin/users`：那个接口要 USERMGR 权限，审计员通常没有；
+   * 而且只需要「真的产生过审计事件的人」，全量用户会多出一堆无关项。
+   */
+  users(): Promise<AuditUserOption[]> {
+    return request<AuditUserOption[]>('/audit/users')
+  },
+
+  /**
+   * 库表筛选选项：查询/导出日志里实际出现过的「库 + 表」组合。
+   *
+   * 不用 `/datasources/{id}/tables`：要 WB 权限且返回全库表，筛审计日志用不上。
+   */
+  tables(): Promise<AuditTableOption[]> {
+    return request<AuditTableOption[]>('/audit/tables')
+  },
+
   /** 查询日志（谁在什么时候查了哪张表） */
   queryLogs(params: QueryLogParams = {}): Promise<PageResult<QueryLogItem>> {
     return request<PageResult<QueryLogItem>>(`/audit/query-logs${qs(params)}`)
