@@ -321,7 +321,7 @@ onMounted(async () => {
                   已选 {{ pickedAuditors.length }} 人
                   <span v-if="pickedAuditors.length > 1" style="color: var(--amber)">= 会签，须全部通过</span>
                   <span v-if="!pool.whitelistEnabled" style="color: var(--amber)">
-                    　· 本库已关停放行名单，全部语句需审批
+                    　· 所有变更语句均需审批（放行名单已关闭）
                   </span>
                 </div>
               </div>
@@ -396,9 +396,8 @@ onMounted(async () => {
                     <b>{{ classOf(s.stmtClass).t }}</b> ·
                     <code style="font: 11.5px var(--mono)">{{ s.targetTable || '—' }}</code>
                     <div style="font-size: 11.5px; color: var(--text-3)">
-                      {{ s.hasWhere ? '有 WHERE 过滤' : '无 WHERE' }}
+                      {{ s.whereNotApplicable ? 'INSERT 无需 WHERE' : s.hasWhere ? '有 WHERE 过滤' : '无 WHERE' }}
                       <template v-if="s.isTautology"> · 谓词恒真</template>
-                      <template v-if="s.whitelistHit"> · 已命中放行名单</template>
                     </div>
                   </div>
                 </div>
@@ -413,7 +412,8 @@ onMounted(async () => {
                 </div>
 
                 <div v-if="precheck.isFullTable" class="item err">
-                  <b style="flex: none">全表</b><span>本单含无 WHERE 或恒真谓词的变更，将命中最高审批要求</span>
+                  <b style="flex: none">全表</b>
+                  <span>本单含 UPDATE/DELETE 无 WHERE 或恒真谓词的变更，将命中最高审批要求</span>
                 </div>
 
                 <div class="hit-strip" :class="exempt ? 'hit' : 'miss'">

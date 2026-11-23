@@ -21,6 +21,16 @@ public interface TicketSqlMapper {
     List<TicketSql> selectByTicketId(@Param("ticketId") Long ticketId);
 
     /**
+     * 批量查询多张工单的语句明细（审计页一页多条工单日志时避免 N+1）。
+     *
+     * <p>返回顺序为 {@code ticket_id, seq_no} 升序，调用方按 {@code ticketId} 分组。
+     *
+     * @param ticketIds 工单 id 集合，<b>不能为空</b>（空集合会拼出非法 SQL）
+     * @return 语句列表
+     */
+    List<TicketSql> selectByTicketIds(@Param("ticketIds") List<Long> ticketIds);
+
+    /**
      * 新增一条工单语句（判定快照 + 放行模板同时写入）。
      *
      * @return 受影响行数

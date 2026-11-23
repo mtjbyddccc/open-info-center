@@ -12,6 +12,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import SqlEditor from '@/components/SqlEditor.vue'
+import SqlBlock from '@/components/SqlBlock.vue'
 import AppModal from '@/components/AppModal.vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
 import DsSelect from '@/components/DsSelect.vue'
@@ -1651,7 +1652,7 @@ async function reloadDatasources() {
       </div>
       <div style="font-size: 12px; color: var(--text-3)">
         提示：<b>L3 开发测试库</b>的普通变更可走免审批直通，但<b>仍会建单留痕</b>；
-        高危语句（无 WHERE / 恒真谓词 / DDL）在 L3 同样需要审批。
+        UPDATE/DELETE 无 WHERE、恒真谓词、DDL 在 L3 同样需要审批。
       </div>
 
       <!-- 服务端预检中 -->
@@ -1668,7 +1669,16 @@ async function reloadDatasources() {
           <div v-for="s in srvAssess.stmts" :key="s.seqNo" class="li">
             <span class="badge" :class="'b-' + srvClass(s.stmtClass).c">{{ srvClass(s.stmtClass).t }}</span>
             <span style="font-weight: 600">{{ s.statementType }}</span>
+            <!-- 这里把换行压成单行以免堆高列表，完整原文点右侧按钮看 -->
             <code>{{ s.sqlText.replace(/\s+/g, ' ') }}</code>
+            <SqlBlock
+              :sql="s.sqlText"
+              :preview="false"
+              label="完整 SQL"
+              :title="`完整 SQL · 第 ${s.seqNo} 条`"
+              :meta="`${s.statementType} · ${srvClass(s.stmtClass).t}`"
+              style="flex: none"
+            />
           </div>
         </div>
 
@@ -1689,7 +1699,8 @@ async function reloadDatasources() {
           </div>
           <div v-if="!srvAssess.isFullTable && srvAssess.stmts[0]?.targetTable" class="bw">
             影响对象：<b>{{ srvAssess.stmts[0].targetTable }}</b>
-            <template v-if="srvAssess.stmts[0].hasWhere">
+            <template v-if="srvAssess.stmts[0].whereNotApplicable">（INSERT 无需 WHERE）</template>
+            <template v-else-if="srvAssess.stmts[0].hasWhere">
               （带 WHERE 条件<template v-if="srvAssess.stmts[0].isTautology">，但谓词恒真</template>）
             </template>
             <template v-else>（无 WHERE 条件）</template>
@@ -1716,14 +1727,14 @@ async function reloadDatasources() {
           <b style="flex: none">—</b><span>未命中任何危险规则</span>
         </div>
 
-        <!-- 放行名单 -->
+        <!-- 审批要求（放行名单已由服务端整体关闭，所有变更语句一律走审批） -->
         <div class="hit-strip" :class="srvAssess.whitelistHit ? 'hit' : 'miss'">
           <span class="ic">{{ srvAssess.whitelistHit ? '✓' : '○' }}</span>
           <div v-if="srvAssess.whitelistHit">
             <b>已命中语句放行名单</b> → 提交后免人工审批（仍建单并留审计）
           </div>
           <div v-else>
-            该语句<b>未命中放行名单</b>，{{ srvApprovalText }}
+            <b>所有变更语句均需审批</b>（放行名单已关闭），{{ srvApprovalText }}
           </div>
         </div>
       </template>

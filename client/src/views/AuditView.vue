@@ -10,9 +10,12 @@
  * 过滤与分页都在服务端完成，不在前端全量加载 —— 审计表会持续增长。
  */
 import { computed, onMounted, ref, watch } from 'vue'
+import AppModal from '@/components/AppModal.vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
 import NiceSelect, { type NiceOption } from '@/components/NiceSelect.vue'
 import Pager from '@/components/Pager.vue'
+import SqlBlock from '@/components/SqlBlock.vue'
+import { EXEC_STATUS, STMT_CLASS } from '@/api/ticket'
 import auditApi, {
   type AuditTableOption,
   type AuditUserOption,
@@ -278,6 +281,22 @@ function actionClass(category?: string | null, action?: string): string {
 }
 
 const categoryTxt = (c?: string | null) => (c ? (CATEGORY_OPTIONS.find((o) => o.v === c)?.t || c) : '—')
+
+/* ---------------- 工单语句明细弹窗 ---------------- */
+/**
+ * 变更与授权的工单类记录自带 sqls（服务端按 bizId 回查 ticket_sql），
+ * 让审计员不离开本页就能看到「这次审批/执行的到底是哪几条 SQL」。
+ */
+const sqlShow = ref(false)
+const sqlRow = ref<ChangeLogItem | null>(null)
+
+function openSql(l: ChangeLogItem) {
+  sqlRow.value = l
+  sqlShow.value = true
+}
+
+const stmtClassOf = (c?: string | null) => (c && STMT_CLASS[c]) || { t: c || '—', c: 'gray' }
+const execStatusOf = (s?: string | null) => (s && EXEC_STATUS[s]) || { t: s || '未执行', c: 'gray' }
 </script>
 
 <template>
@@ -396,7 +415,15 @@ const categoryTxt = (c?: string | null) => (c ? (CATEGORY_OPTIONS.find((o) => o.
                 <DsTierBadge :tier="l.dsTier" short style="margin-left: 6px" />
               </td>
               <td class="nowrap">{{ l.tableName || '—' }}</td>
-              <td class="wrap" style="font-size: 12px; color: var(--text-2); max-width: 420px">{{ l.sqlText }}</td>
+              <!-- 长 SQL 折叠到约 3 行：短 SQL 原样显示，超长时出现「查看完整 SQL」打开弹窗看全文 -->
+              <td class="wrap" style="max-width: 420px">
+                <SqlBlock
+                  :sql="l.sqlText"
+                  :max-height="54"
+                  title="完整 SQL"
+                  :meta="`${l.userName || '—'} · ${l.dsName || '—'} · ${l.eventTime}`"
+                />
+              </td>
               <td class="num nowrap">{{ l.durationMs != null ? l.durationMs + ' ms' : '—' }}</td>
               <td class="num nowrap">{{ l.rowCount ?? '—' }}</td>
               <td class="nowrap">
@@ -453,7 +480,17 @@ const categoryTxt = (c?: string | null) => (c ? (CATEGORY_OPTIONS.find((o) => o.
                 <span style="color: var(--text-2)"> → </span>
                 <span style="color: var(--green)">{{ l.toValue || '∅' }}</span>
               </td>
-              <td class="wrap" style="font-size: 12px; color: var(--text-2); max-width: 320px">{{ l.detail || '—' }}</td>
+              <td class="wrap" style="font-size: 12px; color: var(--text-2); max-width: 320px">
+                {{ l.detail || '—' }}
+                <button
+                  v-if="l.sqls && l.sqls.length"
+                  class="btn btn-sm sql-text-btn"
+                  style="margin-left: 6px"
+                  @click="openSql(l)"
+                >
+                  查看 SQL（{{ l.sqls.length }}）
+                </button>
+              </td>
               <td class="num nowrap">{{ l.ip || '—' }}</td>
             </tr>
             <tr v-if="!changeRows.length && !loading">
@@ -522,5 +559,47 @@ const categoryTxt = (c?: string | null) => (c ? (CATEGORY_OPTIONS.find((o) => o.
         <span>共 {{ total }} 条 · 审计日志 append-only（应用层 + DB 账号双重限制）</span>
       </Pager>
     </div>
+
+    <!-- 工单语句明细：审计页直接看到「具体执行的 SQL」 -->
+    <AppModal :show="sqlShow" wide title="工单语句明细" @close="sqlShow = false">
+      <template v-if="sqlRow">
+        <div class="meta" style="display: flex; flex-wrap: wrap; gap: 10px; font-size: 12.5px; margin-bottom: 10px">
+          <span>工单：<b style="font-family: var(--mono)">{{ sqlRow.bizNo || '—' }}</b></span>
+          <span>动作：<span class="badge" :class="actionClass(sqlRow.category, sqlRow.action)">{{ sqlRow.action }}</span></span>
+          <span>人员：<b>{{ sqlRow.userName || '—' }}</b></span>
+          <span>时间：{{ sqlRow.eventTime }}</span>
+          <span v-if="sqlRow.dsName">
+            数据源：<b>{{ sqlRow.dsName }}</b>
+            <DsTierBadge :tier="sqlRow.dsTier" short style="margin-left: 4px" />
+          </span>
+        </div>
+        <div v-if="!sqlRow.sqls || !sqlRow.sqls.length" style="color: var(--text-3); font-size: 12.5px">
+          该工单没有语句明细（导出审批工单不落 ticket_sql）
+        </div>
+        <div v-for="s in sqlRow.sqls" :key="s.seqNo" class="sql-item" style="margin-bottom: 10px">
+          <div class="hd">
+            <span class="badge b-blue">{{ s.statementType || '—' }}</span>
+            <span class="badge" :class="'b-' + stmtClassOf(s.stmtClass).c">{{ stmtClassOf(s.stmtClass).t }}</span>
+            <span style="color: var(--text-3)">表 <code>{{ s.targetTable || '—' }}</code></span>
+            <span class="badge" :class="'b-' + execStatusOf(s.execStatus).c">
+              {{ execStatusOf(s.execStatus).t }}
+              <template v-if="s.execStatus === 'SUCCESS'"> · 影响 {{ s.affectedRows ?? 0 }} 行</template>
+              <template v-if="s.durationMs != null"> · {{ s.durationMs }}ms</template>
+            </span>
+          </div>
+          <!-- 弹窗内直接展示全文（自身滚动）：不撑高弹窗，也不再多套一层弹窗 -->
+          <SqlBlock :sql="s.sqlText" :scroll="true" :max-height="200" />
+          <div v-if="s.errorMsg" style="font-size: 12px; color: var(--red); margin-top: 4px">
+            {{ s.errorCode }} · {{ s.errorMsg }}
+          </div>
+        </div>
+        <div style="color: var(--text-3); font-size: 11.5px">
+          语句为工单当前快照（失败重试会重置逐条执行结果），用于回看变更内容与执行结果。
+        </div>
+      </template>
+      <template #footer>
+        <button class="btn" @click="sqlShow = false">关闭</button>
+      </template>
+    </AppModal>
   </section>
 </template>

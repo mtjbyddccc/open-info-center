@@ -12,10 +12,13 @@ import cn.infocenter.domain.entity.AuditChangeLog;
 import cn.infocenter.domain.entity.AuditExportLog;
 import cn.infocenter.domain.entity.AuditQueryLog;
 import cn.infocenter.domain.entity.DsDatasource;
+import cn.infocenter.domain.entity.TicketSql;
+import cn.infocenter.domain.enums.AuditCategory;
 import cn.infocenter.mapper.AuditChangeLogMapper;
 import cn.infocenter.mapper.AuditExportLogMapper;
 import cn.infocenter.mapper.AuditQueryLogMapper;
 import cn.infocenter.mapper.DsDatasourceMapper;
+import cn.infocenter.mapper.TicketSqlMapper;
 import cn.infocenter.query.QueryExportService;
 import cn.infocenter.query.dto.QueryRequests.AuditExportLogReport;
 import cn.infocenter.security.ClientPerms;
@@ -34,9 +37,12 @@ import org.springframework.web.bind.annotation.RestController;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 审计检索（契约见 `server/api/04-audit.md`）。
@@ -67,19 +73,22 @@ public class AuditController {
     private final AuditBatchService batchService;
     private final QueryExportService queryExportService;
     private final DsDatasourceMapper dsMapper;
+    private final TicketSqlMapper ticketSqlMapper;
 
     public AuditController(AuditQueryLogMapper queryLogMapper,
                            AuditChangeLogMapper changeLogMapper,
                            AuditExportLogMapper exportLogMapper,
                            AuditBatchService batchService,
                            QueryExportService queryExportService,
-                           DsDatasourceMapper dsMapper) {
+                           DsDatasourceMapper dsMapper,
+                           TicketSqlMapper ticketSqlMapper) {
         this.queryLogMapper = queryLogMapper;
         this.changeLogMapper = changeLogMapper;
         this.exportLogMapper = exportLogMapper;
         this.batchService = batchService;
         this.queryExportService = queryExportService;
         this.dsMapper = dsMapper;
+        this.ticketSqlMapper = ticketSqlMapper;
     }
 
     /**
@@ -222,6 +231,8 @@ public class AuditController {
         }
         List<AuditChangeLog> rows = changeLogMapper.selectPage(q);
         Map<Long, String> tiers = tiersOf(rows.stream().map(AuditChangeLog::getDsId).toList());
+        // 工单类日志附带语句明细：审计页要能直接看到「这次审批/执行的到底是哪几条 SQL」
+        Map<Long, List<Map<String, Object>>> sqlsByTicket = ticketSqlsOf(rows);
         List<Map<String, Object>> records = new ArrayList<>(rows.size());
         for (AuditChangeLog r : rows) {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -245,12 +256,57 @@ public class AuditController {
             m.put("toValue", r.getToValue());
             m.put("detail", r.getDetail());
             m.put("extra", r.getExtra());
+            // 仅工单类日志带 sqls（导出工单没有 ticket_sql 行，字段缺失即为「无语句」）
+            // 注意：非工单类日志 bizId 为 null，必须先判空 —— Map.of() 的 containsKey(null) 会抛 NPE
+            if (r.getBizId() != null && sqlsByTicket.containsKey(r.getBizId())) {
+                m.put("sqls", sqlsByTicket.get(r.getBizId()));
+            }
             m.put("ip", r.getIp());
             m.put("clientVersion", r.getClientVersion());
             m.put("source", r.getSource() == null ? null : r.getSource().name());
             records.add(m);
         }
         return ApiResponse.ok(PageResult.of(records, total, qPage(page), qSize(size)));
+    }
+
+    /**
+     * 批量取本页工单类日志对应的语句明细。
+     *
+     * <p>只有 {@code category=TICKET} 且带了 {@code bizId}（= {@code ticket.id}）的记录才需要；
+     * 其它分类（授权 / 角色 / 数据源配置）没有语句，不查库。
+     *
+     * <p><b>注意</b>：{@code ticket_sql} 是可回写表（重试会重置执行结果），
+     * 因此这里展示的是「该工单当前的语句快照」，用于回看变更内容与执行结果。
+     */
+    private Map<Long, List<Map<String, Object>>> ticketSqlsOf(List<AuditChangeLog> rows) {
+        Set<Long> ids = new LinkedHashSet<>();
+        for (AuditChangeLog r : rows) {
+            if (r.getCategory() == AuditCategory.TICKET && r.getBizId() != null) {
+                ids.add(r.getBizId());
+            }
+        }
+        if (ids.isEmpty()) {
+            // 必须是可变 HashMap：Map.of() 返回的不可变 Map 在 containsKey(null) 时会抛 NPE
+            return new HashMap<>();
+        }
+        List<TicketSql> sqls = ticketSqlMapper.selectByTicketIds(new ArrayList<>(ids));
+        Map<Long, List<Map<String, Object>>> out = new HashMap<>();
+        for (TicketSql s : sqls) {
+            List<Map<String, Object>> list = out.computeIfAbsent(s.getTicketId(), k -> new ArrayList<>());
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("seqNo", s.getSeqNo());
+            m.put("sqlText", s.getSqlText());
+            m.put("statementType", s.getStatementType() == null ? null : s.getStatementType().name());
+            m.put("stmtClass", s.getStmtClass() == null ? null : s.getStmtClass().name());
+            m.put("targetTable", s.getTargetTable());
+            m.put("execStatus", s.getExecStatus() == null ? null : s.getExecStatus().name());
+            m.put("affectedRows", s.getAffectedRows());
+            m.put("errorCode", s.getErrorCode());
+            m.put("errorMsg", s.getErrorMsg());
+            m.put("durationMs", s.getDurationMs());
+            list.add(m);
+        }
+        return out;
     }
 
     /**

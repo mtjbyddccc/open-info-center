@@ -4,7 +4,8 @@
  *
  * 关键语义：
  *  - APPROVED = 审核已全部通过，**等待提交人点击执行**（不是已执行）
- *  - 只有提交人能点「立即执行」，执行由服务端变更账号完成
+ *  - FAILED = 执行失败，提交人可直接重试（无需重新审批）；重新提审作为可选路径保留
+ *  - 只有提交人能点「立即执行 / 重新执行」，执行由服务端变更账号完成
  *  - 会签：任一驳回即终态，其余审核人转 SKIPPED
  *  - 驳回时「意见」与「归因」都必填（服务端二次校验，不只靠前端禁用按钮）
  */
@@ -13,6 +14,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AppModal from '@/components/AppModal.vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
 import NiceSelect, { type NiceOption } from '@/components/NiceSelect.vue'
+import SqlBlock from '@/components/SqlBlock.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import ticketApi, {
@@ -71,7 +73,10 @@ const myApprover = computed(() => {
 const canApprove = computed(
   () => !!t.value && t.value.status === 'PENDING' && myApprover.value?.status === 'PENDING',
 )
-const canExecute = computed(() => !!t.value && t.value.status === 'APPROVED' && isSubmitter.value)
+/** 待执行（APPROVED）可执行；执行失败（FAILED）允许提交人直接重试，无需重新审批 */
+const canExecute = computed(
+  () => !!t.value && ['APPROVED', 'FAILED'].includes(t.value.status) && isSubmitter.value,
+)
 const canCancel = computed(
   () => !!t.value && ['PENDING', 'APPROVED'].includes(t.value.status) && isSubmitter.value,
 )
@@ -207,7 +212,9 @@ async function doRevoke() {
           </div>
           <div class="actions">
             <button v-if="canApprove" class="btn btn-primary" :disabled="busy" @click="openApprove">审批</button>
-            <button v-if="canExecute" class="btn btn-primary" :disabled="busy" @click="doExecute">▶ 立即执行</button>
+            <button v-if="canExecute" class="btn btn-primary" :disabled="busy" @click="doExecute">
+              {{ t.status === 'FAILED' ? '▶ 重新执行' : '▶ 立即执行' }}
+            </button>
             <button v-if="canResubmit" class="btn" :disabled="busy" @click="doResubmit">重新提审</button>
             <button v-if="canRevoke" class="btn" :disabled="busy" @click="revokeShow = true">撤销放行</button>
             <button v-if="canCancel" class="btn" :disabled="busy" @click="doCancel">取消工单</button>
@@ -232,7 +239,9 @@ async function doRevoke() {
           <span class="ic">!</span>
           <div>
             执行失败：{{ t.errorMsg || '未知原因' }}
-            <template v-if="isSubmitter">　可检查后点击「重新提审」，会签进度将重置。</template>
+            <template v-if="isSubmitter">
+              　执行失败后可直接重试，无需重新审批；如需重新走会签，可点「重新提审」（会签进度将重置）。
+            </template>
           </div>
         </div>
 
@@ -250,7 +259,8 @@ async function doRevoke() {
                     <span class="badge b-blue">{{ s.statementType }}</span>
                     <span class="badge" :class="'b-' + classOf(s.stmtClass).c">{{ classOf(s.stmtClass).t }}</span>
                     <span style="color: var(--text-3)">表 <code>{{ s.targetTable }}</code></span>
-                    <span v-if="!s.hasWhere" class="badge b-red">无 WHERE</span>
+                    <span v-if="!s.hasWhere && !s.whereNotApplicable" class="badge b-red">无 WHERE</span>
+                    <span v-if="s.whereNotApplicable" class="badge b-gray">无需 WHERE</span>
                     <span v-if="s.isTautology" class="badge b-red">恒真谓词</span>
                     <span v-for="r in s.dangerRuleCodes" :key="r" class="badge b-amber" :title="ruleText(r)">{{ r }}</span>
                     <span class="badge" :class="'b-' + execOf(s.execStatus).c">
@@ -259,7 +269,13 @@ async function doRevoke() {
                       <template v-if="s.durationMs != null"> · {{ s.durationMs }}ms</template>
                     </span>
                   </div>
-                  <pre>{{ s.sqlText }}</pre>
+                  <!-- 长 SQL 折叠到 260px，超高时出现「查看完整 SQL（N 行）」按钮，点击弹窗看全文 -->
+                  <SqlBlock
+                    :sql="s.sqlText"
+                    :max-height="260"
+                    :title="`完整 SQL · 第 ${s.seqNo} 条`"
+                    :meta="`${s.statementType} · 表 ${s.targetTable || '—'} · ${execOf(s.execStatus).t}`"
+                  />
                   <div v-if="s.stmtTemplate" style="font-size: 11.5px; color: var(--text-3); margin-top: 4px">
                     模板：<code>{{ s.stmtTemplate }}</code>
                   </div>

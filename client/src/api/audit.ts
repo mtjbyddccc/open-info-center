@@ -75,6 +75,23 @@ export interface QueryLogItem {
   ip?: string | null
 }
 
+/** 工单类变更日志附带的语句明细（审计页回看「具体做了哪几条 SQL」） */
+export interface AuditTicketSqlItem {
+  seqNo: number
+  sqlText: string
+  /** SELECT / INSERT / UPDATE / DELETE / DDL / OTHER */
+  statementType: string | null
+  /** READ_ONLY / NORMAL / HIGH_RISK */
+  stmtClass: string | null
+  targetTable: string | null
+  /** PENDING / SUCCESS / FAILED / SKIPPED */
+  execStatus: string | null
+  affectedRows: number | null
+  errorCode: string | null
+  errorMsg: string | null
+  durationMs: number | null
+}
+
 export interface ChangeLogItem {
   id: number
   eventTime: string
@@ -97,6 +114,13 @@ export interface ChangeLogItem {
   toValue?: string | null
   detail?: string | null
   extra?: string | null
+  /**
+   * 工单类（category=TICKET）日志附带的工单语句明细。
+   *
+   * <p>其它分类（授权 / 角色 / 数据源配置）没有语句，字段缺失；
+   * 导出工单同样没有 ticket_sql 行，也是缺失。
+   */
+  sqls?: AuditTicketSqlItem[]
   ip?: string | null
   clientVersion?: string | null
   source?: string | null

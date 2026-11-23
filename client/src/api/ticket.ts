@@ -25,6 +25,8 @@ export interface StmtAssessItem {
   readTables: string[]
   hasWhere: boolean
   isTautology: boolean
+  /** INSERT 等本无 WHERE 子句的语句：true 时「无 WHERE」不构成危险提示 */
+  whereNotApplicable: boolean
   estAffectedRows: number | null
   /** R1~R8 */
   dangerRuleCodes: string[]
@@ -111,6 +113,8 @@ export interface TicketSqlItem {
   targetTable: string
   hasWhere: boolean
   isTautology: boolean
+  /** INSERT 等本无 WHERE 子句的语句：true 时「无 WHERE」不构成危险提示 */
+  whereNotApplicable: boolean
   estAffectedRows: number | null
   estScanRows: number | null
   dangerRuleCodes: string[]

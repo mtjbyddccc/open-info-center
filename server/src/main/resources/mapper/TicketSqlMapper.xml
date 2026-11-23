@@ -23,6 +23,14 @@
         SELECT <include refid="cols"/> FROM `ticket_sql` WHERE `ticket_id` = #{ticketId} ORDER BY `seq_no`
     </select>
 
+    <!-- 审计页批量取语句：一页多条 TICKET 日志时一次查完，避免逐行 N+1 -->
+    <select id="selectByTicketIds" resultType="cn.infocenter.domain.entity.TicketSql">
+        SELECT <include refid="cols"/> FROM `ticket_sql`
+        WHERE `ticket_id` IN
+        <foreach collection="ticketIds" item="tid" open="(" separator="," close=")">#{tid}</foreach>
+        ORDER BY `ticket_id`, `seq_no`
+    </select>
+
     <insert id="insert" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO `ticket_sql`
           (`ticket_id`, `seq_no`, `sql_text`, `stmt_template`, `stmt_hash`, `statement_type`, `stmt_class`,
