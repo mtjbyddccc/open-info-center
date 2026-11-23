@@ -15,6 +15,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import AppModal from '@/components/AppModal.vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
 import DsSelect from '@/components/DsSelect.vue'
+import MultiSelect, { type MultiSelectOption } from '@/components/MultiSelect.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import { TIER_CLASS, TIER_LABEL } from '@/api/ds'
@@ -371,68 +372,74 @@ const grantLoading = ref(false)
 /**
  * 授权页签的用户选择器。
  *
- * <p><b>为什么要单独一套选项</b>：`userRows` 只是「用户与角色」页签当前页的 20 条，
- * 而 `sys_user` 有 2162 人（OA 同步）。直接拿 `userRows` 做下拉，管理员只能给前 20 个人授权。
- * 这里默认列出「已有角色的 3 个人」+ 搜索结果，并把已选中的人始终保留在列表里。
+ * <p><b>为什么不能复用 `userRows`</b>：那只是「用户与角色」页签当前页的 20 条，
+ * 而 `sys_user` 有 2162 人（OA 同步），`raphael`(36)、`fuxiaobo`(915) 根本不在第一页。
+ *
+ * <p><b>为什么改成下拉而不是搜索框</b>：业务上「能被授权的人」本来就有限 ——
+ * 没有角色的账号登进来什么都看不见，授权给他毫无意义。所以直接列出
+ * 「所有已分配角色的人」，管理员点选即可，不用先猜名字再搜。
  */
-const grantUserKeyword = ref('')
-const grantUserSearching = ref(false)
 const grantUserOptions = ref<AdminUserItem[]>([])
+const grantUserLoading = ref(false)
+
+/** 下拉选项：已分配角色的人（姓名 + 登录名·部门 + 角色名） */
+const grantUserSelectOptions = computed<MultiSelectOption[]>(() =>
+  grantUserOptions.value.map((u) => ({
+    value: u.userId,
+    label: u.name,
+    // 只显示登录名：部门对「认人」没帮助，反而把名字挤窄
+    sub: u.username,
+    badge: u.roleTxt || undefined,
+  })),
+)
+
+/** MultiSelect 用数组 v-model，这里做单值适配 */
+const grantUserPick = computed<(string | number)[]>({
+  get: () => (grantUserId.value == null ? [] : [grantUserId.value]),
+  set: (v) => {
+    grantUserId.value = v.length ? Number(v[0]) : null
+  },
+})
 
 /**
- * 拉「所有已分配角色的人」作为默认选项。
+ * 拉「所有已分配角色的人」。
  *
- * <p>为什么不复用 {@code userRows}：那只是「用户与角色」页签当前页的 20 条，
- * 而 `sys_user` 有 2162 人。`raphael`(id=36)、`fuxiaobo`(id=915) 根本不在第一页，
- * 管理员想给审核人开权限却在下拉里找不到人。
- *
- * <p>按 {@code roleId} 逐角色查（角色只有 3 个，每个角色下的人很少），
+ * <p>按 {@code roleId} 逐角色查（角色很少，每个角色下的人也不多），
  * 这样能拿到**全部**有角色的人，与实际需要授权的对象一致。
+ * 超过单页上限（200）时在提示里说明，不静默截断。
  */
 async function loadGrantUserOptions() {
-  const map = new Map<number, AdminUserItem>()
-  const roleIds = roles.value.map((r) => r.roleId).filter((x): x is number => typeof x === 'number')
-  if (!roleIds.length) {
-    // 角色还没加载出来：退化为当前页里筛有角色的人
-    for (const u of userRows.value) {
-      if (u.roleCodes && u.roleCodes.length) map.set(u.userId, u)
-    }
-  } else {
-    const results = await Promise.all(
-      roleIds.map((roleId) =>
-        adminApi.listUsers({ roleId, page: 1, size: 200 }).catch(() => ({ records: [] as AdminUserItem[] })),
-      ),
-    )
-    for (const r of results) {
-      for (const u of r.records) map.set(u.userId, u)
-    }
-  }
-  // 保留已选中的人与搜索结果，避免下拉项在刷新后消失
-  for (const u of grantUserOptions.value) map.set(u.userId, u)
-  if (grantUserId.value != null && !map.has(grantUserId.value)) {
-    const cur = userRows.value.find((u) => u.userId === grantUserId.value)
-    if (cur) map.set(cur.userId, cur)
-  }
-  grantUserOptions.value = [...map.values()].sort((a, b) => a.userId - b.userId)
-}
-
-async function searchGrantUsers() {
-  const kw = grantUserKeyword.value.trim()
-  if (!kw) {
-    await loadGrantUserOptions()
-    return
-  }
-  grantUserSearching.value = true
+  grantUserLoading.value = true
   try {
-    const r = await adminApi.listUsers({ keyword: kw, page: 1, size: 20 })
-    const map = new Map(grantUserOptions.value.map((u) => [u.userId, u]))
-    for (const u of r.records) map.set(u.userId, u)
-    grantUserOptions.value = [...map.values()]
-    if (!r.records.length) toast(`没有匹配「${kw}」的用户`, 'warn')
-  } catch (e) {
-    toast(e instanceof Error ? e.message : '用户检索失败', 'warn')
+    const map = new Map<number, AdminUserItem>()
+    const roleIds = roles.value.map((r) => r.roleId).filter((x): x is number => typeof x === 'number')
+    if (!roleIds.length) {
+      // 角色还没加载出来：退化为当前页里筛有角色的人
+      for (const u of userRows.value) {
+        if (u.roleCodes && u.roleCodes.length) map.set(u.userId, u)
+      }
+    } else {
+      const results = await Promise.all(
+        roleIds.map((roleId) =>
+          adminApi
+            .listUsers({ roleId, page: 1, size: 200 })
+            .catch(() => ({ records: [] as AdminUserItem[], total: 0 })),
+        ),
+      )
+      let truncated = false
+      for (const r of results) {
+        if (r.total > r.records.length) truncated = true
+        for (const u of r.records) {
+          if (u.status === 'ACTIVE') map.set(u.userId, u)
+        }
+      }
+      if (truncated) {
+        toast('有角色的人超过 200，仅列出前 200 位；请用「用户与角色」页签确认名单', 'warn')
+      }
+    }
+    grantUserOptions.value = [...map.values()].sort((a, b) => a.userId - b.userId)
   } finally {
-    grantUserSearching.value = false
+    grantUserLoading.value = false
   }
 }
 
@@ -676,16 +683,22 @@ function grantGoPage(delta: number) {
 const audDsId = ref<string | number>('')
 const audList = ref<DsAuditorItem[]>([])
 const audLoading = ref(false)
-const audKeyword = ref('')
-const audCandidates = ref<AdminUserItem[]>([])
 const audKind = ref<'AUDITOR' | 'OWNER'>('AUDITOR')
 /** 添加审核人弹窗 */
 const audAddShow = ref(false)
-const audSearching = ref(false)
-const audSearched = ref(false)
 const audAdding = ref(false)
-/** userId → 是否勾选（仅弹窗内有效） */
-const audPicked = ref<Record<number, boolean>>({})
+/**
+ * 「有审核权限的人」全集。
+ *
+ * <p>审核人候选池只该从**真正能审批**的人里选：持有 `approve` 权限点的角色
+ * （`AUDITOR` + `ADMIN`）。在一堆没有审批权的人里搜名字，搜到了也加不进去 ——
+ * 那才是真正的坑。
+ */
+const audCapable = ref<AdminUserItem[]>([])
+const audCapableLoading = ref(false)
+const audCapableError = ref('')
+/** 弹窗内已勾选的人（userId） */
+const audPickedIds = ref<(string | number)[]>([])
 
 const audDsName = computed(() => {
   const d = dsList.value.find((x) => x.dsId === Number(audDsId.value))
@@ -701,9 +714,22 @@ function audInPool(userId: number): boolean {
   return audList.value.some((a) => a.userId === userId && a.isActive)
 }
 
-const audPickedCount = computed(
-  () => audCandidates.value.filter((u) => audPicked.value[u.userId] && !audInPool(u.userId)).length,
+/** 弹窗下拉的选项：有审核权限的人；已在池的置灰但保留（否则会以为「这个人不存在」） */
+const audOptions = computed<MultiSelectOption[]>(() =>
+  audCapable.value.map((u) => {
+    const already = audInPool(u.userId)
+    return {
+      value: u.userId,
+      label: u.name,
+      // 只显示登录名：部门对「认人」没帮助，反而把名字挤窄
+      sub: u.username,
+      disabled: already,
+      badge: already ? '已在池' : u.roleTxt || undefined,
+    }
+  }),
 )
+
+const audPickedCount = computed(() => audPickedIds.value.length)
 
 async function loadAuditors() {
   if (audDsId.value === '') {
@@ -720,37 +746,62 @@ async function loadAuditors() {
   }
 }
 
-function openAudAdd() {
-  if (audDsId.value === '') return toast('请先选择数据源', 'warn')
-  audKeyword.value = ''
-  audCandidates.value = []
-  audPicked.value = {}
-  audSearched.value = false
-  audKind.value = 'AUDITOR'
-  audAddShow.value = true
-}
-
-async function searchAudCandidates() {
-  const kw = audKeyword.value.trim()
-  if (!kw) return toast('请输入姓名或登录名关键词', 'warn')
-  audSearching.value = true
-  audSearched.value = false
+/**
+ * 加载「有审核权限的人」：持有 AUDITOR / ADMIN 角色的用户。
+ *
+ * <p>为什么按角色查两次再合并：`GET /admin/users` 只支持单 roleId 过滤，
+ * 没有「按权限点反查」的接口。审核权来自 `RolePerms` 里 AUDITOR/ADMIN 两个角色，
+ * 因此这里按 code 找到 roleId 后逐个拉取去重。
+ *
+ * <p>注意分页上限 `size=200`（服务端 MAX_SIZE）—— 审核类角色人数通常很少，
+ * 真超了会在提示里说明，而不是静默截断。
+ */
+async function loadAudCapable() {
+  if (audCapableLoading.value) return
+  audCapableLoading.value = true
+  audCapableError.value = ''
   try {
-    const r = await adminApi.listUsers({ keyword: kw, page: 1, size: 20 })
-    audCandidates.value = r.records
-    audSearched.value = true
-    audPicked.value = {}
-    if (!r.records.length) toast('没有匹配的用户', 'warn')
+    // 权限点 → 角色：approve 只有 AUDITOR / ADMIN 有（见服务端 RolePerms）
+    const roleIds = roles.value
+      .filter((r) => r.roleCode === 'AUDITOR' || r.roleCode === 'ADMIN')
+      .map((r) => r.roleId)
+
+    if (!roleIds.length) {
+      audCapableError.value = '角色清单未就绪，请稍后重试'
+      return
+    }
+
+    const results = await Promise.all(
+      roleIds.map((roleId) =>
+        adminApi.listUsers({ roleId, page: 1, size: 200 }).catch(() => ({ records: [] as AdminUserItem[], total: 0 })),
+      ),
+    )
+    const map = new Map<number, AdminUserItem>()
+    let truncated = false
+    for (const r of results) {
+      if (r.total > r.records.length) truncated = true
+      for (const u of r.records) {
+        // 离职/禁用的不能当审核人（禁用账号登录不了，选进池子等于这张单永远批不了）
+        if (u.status === 'ACTIVE') map.set(u.userId, u)
+      }
+    }
+    audCapable.value = [...map.values()].sort((a, b) => a.userId - b.userId)
+    if (truncated) {
+      toast('有审核权限的人超过 200，仅列出前 200 位；请联系管理员确认名单', 'warn')
+    }
   } catch (e) {
-    toast(e instanceof Error ? e.message : '用户检索失败', 'warn')
+    audCapableError.value = e instanceof Error ? e.message : '审核人候选加载失败'
   } finally {
-    audSearching.value = false
+    audCapableLoading.value = false
   }
 }
 
-function toggleAudPick(u: AdminUserItem) {
-  if (audInPool(u.userId)) return
-  audPicked.value = { ...audPicked.value, [u.userId]: !audPicked.value[u.userId] }
+async function openAudAdd() {
+  if (audDsId.value === '') return toast('请先选择数据源', 'warn')
+  audPickedIds.value = []
+  audKind.value = 'AUDITOR'
+  audAddShow.value = true
+  void loadAudCapable()
 }
 
 /** 全量替换式保存：未在列表中的会被置停用（不物理删除，保留审计追溯） */
@@ -776,9 +827,11 @@ async function saveAuditors(next: DsAuditorItem[], tip: string): Promise<boolean
 }
 
 async function submitAudAdd() {
-  if (!audPickedCount.value) return toast('请至少勾选 1 位用户', 'warn')
+  if (!audPickedCount.value) return toast('请至少选择 1 位审核人', 'warn')
   if (!opReason.value.trim()) return toast('请填写变更原因（审计留痕）', 'warn')
-  const picks = audCandidates.value.filter((u) => audPicked.value[u.userId] && !audInPool(u.userId))
+  const pickedSet = new Set(audPickedIds.value.map(Number))
+  const picks = audCapable.value.filter((u) => pickedSet.has(u.userId) && !audInPool(u.userId))
+  if (!picks.length) return toast('所选用户已在候选池中', 'warn')
   audAdding.value = true
   try {
     const next = audList.value.filter((a) => !picks.some((u) => u.userId === a.userId))
@@ -1405,23 +1458,16 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
         <div v-else-if="tab === 'grant'" class="list-scroll">
           <div class="filters">
             <span style="font-size: 12.5px; color: var(--text-2)">用户</span>
-            <select v-model="grantUserId" style="min-width: 190px">
-              <option v-if="!grantUserOptions.length" :value="null">（请先搜索用户）</option>
-              <option v-for="u in grantUserOptions" :key="u.userId" :value="u.userId">
-                {{ u.name }}（{{ u.username }}）{{ u.roleTxt ? ' · ' + u.roleTxt : ' · 无角色' }}
-              </option>
-            </select>
-
-            <input
-              v-model="grantUserKeyword"
-              class="input"
-              style="width: 180px"
-              placeholder="搜索姓名 / 登录名后回车"
-              @keyup.enter="searchGrantUsers"
+            <!-- 只列「已分配角色的人」：没有角色的账号登进来什么都看不见，授权给他没有意义 -->
+            <MultiSelect
+              v-model="grantUserPick"
+              :options="grantUserSelectOptions"
+              :multiple="false"
+              :disabled="grantUserLoading"
+              placeholder="选择用户（已分配角色的人）"
+              empty-text="还没有人分配角色，请到「用户与角色」页签配置"
+              style="width: 280px; flex: none"
             />
-            <button class="btn btn-sm" :disabled="grantUserSearching" @click="searchGrantUsers">
-              {{ grantUserSearching ? '搜索中…' : '搜索' }}
-            </button>
 
             <div class="divider" style="width: 1px; height: 18px; background: var(--border)"></div>
 
@@ -1891,53 +1937,39 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
         <span>
           数据源 <b>{{ audDsName }}</b>
           <DsTierBadge :tier="audDsTier" short style="margin-left: 6px" />
-          · 搜索并勾选要加入候选池的用户（可多选）
+          · 仅列出<b>有审核权限</b>的人（持有审核人或管理员角色）
         </span>
         <span class="grant-add-cnt">已选 <b>{{ audPickedCount }}</b></span>
       </div>
 
-      <div class="filters" style="margin-bottom: 10px">
-        <input
-          v-model="audKeyword"
-          class="input"
-          style="flex: 1; width: auto"
-          placeholder="输入姓名 / 登录名 / 部门关键词，回车检索"
-          @keyup.enter="searchAudCandidates"
-        />
-        <select v-model="audKind">
-          <option value="AUDITOR">作为审核人</option>
-          <option value="OWNER">作为责任人</option>
-        </select>
-        <button class="btn btn-sm" @click="searchAudCandidates">查找</button>
+      <div class="aud-pick-row">
+        <div class="field" style="margin-bottom: 0; flex: 1; min-width: 0">
+          <label>审核人 <span class="req">*</span></label>
+          <MultiSelect
+            v-model="audPickedIds"
+            :options="audOptions"
+            :disabled="audCapableLoading"
+            placeholder="从有审核权限的人中选择（可多选）"
+            empty-text="没有找到有审核权限的人"
+          />
+        </div>
+        <div class="field" style="margin-bottom: 0; width: 132px; flex: none">
+          <label>加入身份</label>
+          <select v-model="audKind">
+            <option value="AUDITOR">审核人</option>
+            <option value="OWNER">责任人</option>
+          </select>
+        </div>
       </div>
 
-      <div v-if="audSearching" class="loading-cell">检索中…</div>
-      <div v-else-if="!audCandidates.length" class="loading-cell">
-        {{ audSearched ? '没有匹配的用户' : '输入关键词后回车或点「查找」' }}
+      <div v-if="audCapableLoading" class="loading-cell">
+        <span class="spinner"></span>正在加载有审核权限的人…
       </div>
-      <div v-else class="grant-add-list">
-        <div
-          v-for="u in audCandidates"
-          :key="u.userId"
-          class="grant-add-item"
-          :class="{ picked: !!audPicked[u.userId] }"
-          :style="audInPool(u.userId) ? 'opacity:.5;cursor:default' : ''"
-          @click="toggleAudPick(u)"
-        >
-          <input
-            type="checkbox"
-            :checked="!!audPicked[u.userId]"
-            :disabled="audInPool(u.userId)"
-            @click.stop="toggleAudPick(u)"
-          />
-          <div class="gi-main">
-            <b>{{ u.name }} <span style="font-weight: 400; color: var(--text-3)">{{ u.username }}</span></b>
-            <span style="font-size: 12px; color: var(--text-2)">
-              {{ u.deptName || '无部门' }} · {{ u.roleTxt || '无角色' }}
-            </span>
-          </div>
-          <span v-if="audInPool(u.userId)" class="badge b-gray">已在池中</span>
-        </div>
+      <div v-else-if="audCapableError" class="loading-cell" style="color: var(--red)">
+        {{ audCapableError }}
+      </div>
+      <div v-else-if="!audCapable.length" class="loading-cell">
+        没有找到持有「审核人 / 管理员」角色的人 —— 请先到「用户与角色」给他们分配角色
       </div>
 
       <div class="field" style="margin-top: 12px; margin-bottom: 0">

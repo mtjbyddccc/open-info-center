@@ -56,8 +56,13 @@ svg.ic{width:16px;height:16px;flex:none;vertical-align:-3px}
 .input,.select,.textarea{width:100%;padding:6px 10px;border:1px solid var(--border-2);border-radius:var(--radius);background-color:#fff}
 .input:focus,.select:focus,.textarea:focus{border-color:var(--primary);box-shadow:0 0 0 2px rgba(43,95,217,.12)}
 /* 原生 select：各系统默认箭头差异大且显旧，统一换成细线 chevron。
-   注意 background 简写会重置 background-image，所以各容器只能写 background-color。 */
+   注意 background 简写会重置 background-image，所以各容器只能写 background-color。
+   ⚠️ 边框/圆角/内边距必须写在全局 select 上：原来只有 `.input/.select/.textarea`
+   带边框，弹窗里直接写 `<select>`（如「加入身份」）就会露出浏览器默认的方框边框。
+   `.select` / `.filters select` 等更具体的选择器仍会覆盖这里的值。 */
 select{appearance:none;-webkit-appearance:none;-moz-appearance:none;cursor:pointer;
+  padding:5px 26px 5px 9px;
+  border:1px solid var(--border-2);border-radius:var(--radius);background-color:#fff;
   background-image:url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 4.5 6 8.5 10 4.5' fill='none' stroke='%238a9099' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat:no-repeat;background-position:right 8px center;background-size:10px;
   transition:border-color .12s,box-shadow .12s}
@@ -91,9 +96,10 @@ select,.select{padding-right:26px}
 .btn-revoke{padding:1px 9px;font-size:11.5px;color:var(--red);border-color:#f0c8c8;background:#fff}
 .btn-revoke:hover{background:var(--red-bg);border-color:var(--red);color:var(--red)}
 
-/* 添加授权弹窗：候选列表 */
-.grant-add-head{display:flex;align-items:center;justify-content:space-between;gap:10px;
+/* 添加授权弹窗：候选列表 */.grant-add-head{display:flex;align-items:center;justify-content:space-between;gap:10px;
   font-size:12.5px;color:var(--text-2);margin-bottom:8px}
+/* 添加审核人弹窗：「选人」与「加入身份」并排，两者都是必填，放一行更省对话框高度 */
+.aud-pick-row{display:flex;gap:12px;align-items:flex-end;margin-bottom:10px}
 .grant-add-cnt{flex:none;color:var(--text-3)}
 .grant-add-cnt b{color:var(--primary);font-family:var(--mono)}
 .grant-add-list{max-height:46vh;overflow:auto;border:1px solid var(--border);border-radius:var(--radius)}

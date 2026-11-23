@@ -13,6 +13,7 @@ import SqlEditor from '@/components/SqlEditor.vue'
 import AppModal from '@/components/AppModal.vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
 import DsSelect from '@/components/DsSelect.vue'
+import MultiSelect, { type MultiSelectOption } from '@/components/MultiSelect.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import { useColumnHints } from '@/composables/useColumnHints'
@@ -37,6 +38,27 @@ const sql = ref('')
 
 const pool = ref<AuditorPool | null>(null)
 const pickedAuditors = ref<number[]>([])
+
+/**
+ * 审核人选项：只来自该数据源配置的候选池（业务上限定好了，不需要再让用户找）。
+ * OWNER 用右侧标记区分，避免「谁必须含 Owner」这个硬约束看不出来。
+ */
+const auditorOptions = computed<MultiSelectOption[]>(() =>
+  (pool.value?.auditors || []).map((a) => ({
+    value: a.userId,
+    label: a.name,
+    // 部门不显示：审核人池已经很小，认人靠姓名；部门只会把行撑长
+    badge: a.auditorKind === 'OWNER' ? 'Owner' : undefined,
+  })),
+)
+
+/** MultiSelect 用数组 v-model，直接绑 pickedAuditors */
+const pickedAuditorPick = computed<(string | number)[]>({
+  get: () => pickedAuditors.value,
+  set: (v) => {
+    pickedAuditors.value = v.map(Number)
+  },
+})
 
 const precheck = ref<Assessment | null>(null)
 const checking = ref(false)
@@ -119,12 +141,6 @@ async function loadPool() {
     pool.value = null
     toast(e instanceof Error ? e.message : '候选审核人加载失败', 'warn')
   }
-}
-
-function toggleAuditor(uid: number) {
-  const i = pickedAuditors.value.indexOf(uid)
-  if (i >= 0) pickedAuditors.value.splice(i, 1)
-  else pickedAuditors.value.push(uid)
 }
 
 watch(dsId, () => {
@@ -292,29 +308,13 @@ onMounted(async () => {
                   </div>
                 </div>
 
-                <div v-else style="display: flex; flex-wrap: wrap; gap: 8px">
-                  <label
-                    v-for="a in pool?.auditors || []"
-                    :key="a.userId"
-                    style="display: flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--border-2); border-radius: 5px; cursor: pointer; font-size: 12.5px"
-                    :style="
-                      pickedAuditors.includes(a.userId)
-                        ? { borderColor: 'var(--primary)', background: 'var(--primary-bg)', color: 'var(--primary)' }
-                        : undefined
-                    "
-                  >
-                    <input
-                      type="checkbox"
-                      :checked="pickedAuditors.includes(a.userId)"
-                      @change="toggleAuditor(a.userId)"
-                    />
-                    {{ a.name }}
-                    <span v-if="a.auditorKind === 'OWNER'" class="badge b-purple" style="font-size: 10px">Owner</span>
-                  </label>
-                  <span v-if="pool && !pool.auditors.length" style="color: var(--text-3); font-size: 12.5px">
-                    该数据源未配置审核人，请先联系管理员
-                  </span>
-                </div>
+                <MultiSelect
+                  v-else
+                  v-model="pickedAuditorPick"
+                  :options="auditorOptions"
+                  placeholder="从该数据源的候选审核人中选择（可多选 = 会签）"
+                  empty-text="该数据源未配置审核人，请联系管理员"
+                />
 
                 <div v-if="pool && !exempt" style="margin-top: 6px; font-size: 12px; color: var(--text-2)">
                   需要 {{ pool.minApprovers }} 人{{ pool.requireOwner ? '（须含 1 名 Owner）' : '' }} ·
