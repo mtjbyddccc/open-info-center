@@ -61,4 +61,16 @@ public class InfocenterProperties {
      * {@code file://} / {@code null}，需显式放行；生产环境应只填客户端实际使用的来源。
      */
     private List<String> corsAllowedOrigins = List.of();
+
+    /**
+     * D14 语句放行名单<b>平台级总开关</b>（{@code infocenter.ticket.stmt-whitelist-enabled}）。
+     *
+     * <p><b>默认关闭（false）</b>：所有拦截语句（变更）一律走审批，不做「相似模板免审」。
+     * 开关关闭时判定链路直接跳过放行名单查询 —— 历史已产生的放行资格是「算」出来的
+     * （按已通过工单实时查表），不是存出来的，因此无需清理数据，关掉即刻全部失效。
+     *
+     * <p>将来要启用该机制，把配置改为 {@code true} 即可（还需配合各数据源的
+     * {@code ds_datasource.is_stmt_whitelist_enabled} 库级开关）。
+     */
+    private boolean ticketStmtWhitelistEnabled = false;
 }

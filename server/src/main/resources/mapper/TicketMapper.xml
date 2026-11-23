@@ -165,11 +165,12 @@
         WHERE `id` = #{id} AND `status` = 'PENDING'
     </update>
 
-    <!-- 开始执行：守卫 APPROVED → EXECUTING + 批次自增 -->
+    <!-- 开始执行：守卫 APPROVED/FAILED → EXECUTING + 批次自增
+         （FAILED 允许直接重试：环境类失败修复后提交人重跑即可，不必重走会签） -->
     <update id="markExecuting">
         UPDATE `ticket`
         SET `status` = 'EXECUTING', `exec_batch_no` = `exec_batch_no` + 1
-        WHERE `id` = #{id} AND `status` = 'APPROVED'
+        WHERE `id` = #{id} AND `status` IN ('APPROVED', 'FAILED')
     </update>
 
     <!-- 执行收尾：守卫 EXECUTING → SUCCESS/FAILED + executed_at + error_msg -->

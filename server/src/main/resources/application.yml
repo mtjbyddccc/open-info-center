@@ -103,6 +103,12 @@ infocenter:
   credential:
     key: ${INFOCENTER_CREDENTIAL_KEY:}
 
+  ticket:
+    # D14 语句放行名单平台级总开关。
+    # 默认 false：所有变更语句一律走审批（「相似申请免审批」功能关闭）。
+    # 历史放行资格是查表算出来的，关掉即刻失效，无需清数据。
+    stmt-whitelist-enabled: ${INFOCENTER_STMT_WHITELIST:false}
+
   # 审计保留策略（对齐 doc/db_design/README.md §6 常量）
   audit:
     query-retention-months: 6

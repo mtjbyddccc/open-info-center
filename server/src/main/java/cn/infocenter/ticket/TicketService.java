@@ -4,6 +4,7 @@ import cn.infocenter.audit.AuditService;
 import cn.infocenter.common.api.PageResult;
 import cn.infocenter.common.error.BizException;
 import cn.infocenter.common.error.ErrorCode;
+import cn.infocenter.config.InfocenterProperties;
 import cn.infocenter.domain.entity.*;
 import cn.infocenter.domain.enums.*;
 import cn.infocenter.mapper.*;
@@ -63,6 +64,7 @@ public class TicketService {
     private final AuditService auditService;
     private final TicketExecutor executor;
     private final ObjectMapper objectMapper;
+    private final InfocenterProperties infocenterProps;
 
     /** 重复提交冷却：userId|dsId|hash → 上次提交时间戳 */
     private final Map<String, Long> lastSubmitAt = new java.util.concurrent.ConcurrentHashMap<>();
@@ -78,7 +80,8 @@ public class TicketService {
                          AuditChangeLogMapper changeLogMapper,
                          AuditService auditService,
                          TicketExecutor executor,
-                         ObjectMapper objectMapper) {
+                         ObjectMapper objectMapper,
+                         InfocenterProperties infocenterProps) {
         this.ticketMapper = ticketMapper;
         this.ticketSqlMapper = ticketSqlMapper;
         this.approverMapper = approverMapper;
@@ -91,6 +94,7 @@ public class TicketService {
         this.auditService = auditService;
         this.executor = executor;
         this.objectMapper = objectMapper;
+        this.infocenterProps = infocenterProps;
     }
 
     // ==================================================================
@@ -123,16 +127,21 @@ public class TicketService {
         if (sql == null || sql.isBlank()) {
             throw new BizException(ErrorCode.INVALID_PARAM, "SQL 不能为空");
         }
-        boolean whitelistEnabled = Boolean.TRUE.equals(ds.getIsStmtWhitelistEnabled());
+        // D14 放行名单 = 平台级总开关 && 库级开关。总开关默认关闭（所有变更语句一律审批），
+        // 关闭时连查库动作都不发生，历史放行资格即刻失效。
+        boolean whitelistEnabled = infocenterProps.isTicketStmtWhitelistEnabled()
+                && Boolean.TRUE.equals(ds.getIsStmtWhitelistEnabled());
 
-        // 放行名单判定器：仅当该库开启放行时才真正查库
-        SqlAssessor.WhitelistMatcher matcher = (targetTable, hash) -> {
-            if (targetTable == null || hash == null) {
-                return false;
-            }
-            TicketSql hit = ticketSqlMapper.selectWhitelistHit(user.userId(), ds.getId(), targetTable, hash);
-            return hit != null;
-        };
+        // 放行名单判定器：仅当总开关与库级开关都开启时才真正查库
+        SqlAssessor.WhitelistMatcher matcher = whitelistEnabled
+                ? (targetTable, hash) -> {
+                    if (targetTable == null || hash == null) {
+                        return false;
+                    }
+                    TicketSql hit = ticketSqlMapper.selectWhitelistHit(user.userId(), ds.getId(), targetTable, hash);
+                    return hit != null;
+                }
+                : null;
 
         List<SqlParseItem> items = SqlAssessor.parse(sql, matcher, whitelistEnabled);
         if (items.isEmpty()) {
@@ -194,7 +203,7 @@ public class TicketService {
             requireOwner = Boolean.TRUE.equals(row.getRequireOwner());
         }
 
-        // 放行命中 ⇒ 免审
+        // 放行命中 ⇒ 免审（whitelistEnabled=false 时 matcher 为 null，item.whitelistHit 恒 false，此分支不触发）
         boolean whitelistHit = writeCount > 0 && allWhitelistHit && whitelistEnabled;
         if (whitelistHit) {
             minApprovers = 0;
@@ -203,11 +212,12 @@ public class TicketService {
 
         List<StmtAssessItem> stmtViews = new ArrayList<>();
         for (SqlParseItem it : items) {
+            boolean whereNotApplicable = Boolean.TRUE.equals(it.judgeDetail.get("whereNotApplicable"));
             stmtViews.add(new StmtAssessItem(
                     it.seqNo, it.sqlText,
                     it.statementType.name(), it.stmtClass.name(),
                     it.targetTable, it.readTables,
-                    it.hasWhere, it.isTautology, null,
+                    it.hasWhere, it.isTautology, whereNotApplicable, null,
                     List.copyOf(it.dangerRuleCodes), it.whitelistHit, it.judgeDetail));
         }
         Assessment assessment = new Assessment(stmtViews, items.size(), whole.name(), minApprovers, requireOwner,
@@ -260,8 +270,10 @@ public class TicketService {
         PolicyApprovalMatrix row = matrixMapper.selectByTierAndClass(ds.getTier(), StmtClass.NORMAL);
         int minApprovers = row == null ? 1 : (row.getMinApprovers() == null ? 1 : row.getMinApprovers());
         boolean requireOwner = row != null && Boolean.TRUE.equals(row.getRequireOwner());
-        return new AuditorPool(minApprovers, requireOwner,
-                Boolean.TRUE.equals(ds.getIsStmtWhitelistEnabled()), options);
+        // 与 doAssess 同口径：平台总开关关闭时，库级开关形同虚设（前端提示「全部语句需审批」）
+        boolean whitelistEnabled = infocenterProps.isTicketStmtWhitelistEnabled()
+                && Boolean.TRUE.equals(ds.getIsStmtWhitelistEnabled());
+        return new AuditorPool(minApprovers, requireOwner, whitelistEnabled, options);
     }
 
     // ==================================================================
@@ -785,6 +797,10 @@ public class TicketService {
      *
      * <p>先置 {@code EXECUTING}（状态守卫），再执行目标库；无论成功失败都必须落终态 + 审计，
      * 不允许工单卡在 {@code EXECUTING}。
+     *
+     * <p><b>失败重试</b>：APPROVED 之外也允许 FAILED 直接触发执行 —— 凭证未配置、
+     * 目标库临时不可达这类环境问题导致的失败，修好后提交人直接重试即可，
+     * 不需要再麻烦一轮会签（重新提审 {@link #resubmit} 仍保留，作为想重走审批的可选路径）。
      */
     public TicketView execute(LoginUser user, String ticketNo, String ip, String clientVersion) {
         Ticket t = requireTicket(ticketNo);
@@ -797,19 +813,26 @@ public class TicketService {
             throw new BizException(ErrorCode.STATE_CONFLICT,
                     "这是导出审批工单，审批通过后请在本机执行导出，再用「记录导出事件」上报结果");
         }
-        if (t.getStatus() != TicketStatus.APPROVED) {
+        TicketStatus from = t.getStatus();
+        if (from != TicketStatus.APPROVED && from != TicketStatus.FAILED) {
             throw new BizException(ErrorCode.STATE_CONFLICT,
-                    "工单当前状态为「" + t.getStatus().getDesc() + "」，只有待执行可以执行");
+                    "工单当前状态为「" + t.getStatus().getDesc() + "」，只有待执行 / 执行失败可以执行");
         }
         int updated = ticketMapper.markExecuting(t.getId());
         if (updated == 0) {
             throw new BizException(ErrorCode.STATE_CONFLICT, "工单状态已变更，请刷新后重试");
         }
+        // 失败重试：清空上一轮逐条执行结果（与重新提审同款处理），避免新旧结果混在详情页
+        if (from == TicketStatus.FAILED) {
+            ticketSqlMapper.resetExecResult(t.getId());
+        }
         Ticket executing = ticketMapper.selectById(t.getId());
         auditService.recordTicket(executing, AuditAction.EXECUTE,
-                TicketStatus.APPROVED, TicketStatus.EXECUTING,
+                from, TicketStatus.EXECUTING,
                 user.userId(), user.name(), user.deptName(), operatorRoleOf(user),
-                "提交人触发执行，批次 " + nn(executing.getExecBatchNo()));
+                from == TicketStatus.FAILED
+                        ? "失败后重试执行（无需重新审批），批次 " + nn(executing.getExecBatchNo())
+                        : "提交人触发执行，批次 " + nn(executing.getExecBatchNo()));
 
         DsDatasource ds = dsMapper.selectById(t.getDsId());
         List<TicketSql> sqls = ticketSqlMapper.selectByTicketId(t.getId());
@@ -1111,6 +1134,7 @@ public class TicketService {
                     s.getStmtClass() == null ? null : s.getStmtClass().name(),
                     s.getTargetTable(),
                     Boolean.TRUE.equals(s.getHasWhere()), Boolean.TRUE.equals(s.getIsTautology()),
+                    judgeDetailFlag(s.getJudgeDetail(), "whereNotApplicable"),
                     s.getEstAffectedRows(), s.getEstScanRows(),
                     toStringList(s.getDangerRuleCodes()),
                     s.getExecStatus() == null ? null : s.getExecStatus().name(),
@@ -1243,6 +1267,21 @@ public class TicketService {
         } catch (Exception e) {
             // 历史数据可能是非 JSON 文本：原样返回，不要丢信息
             return json;
+        }
+    }
+
+    /** 从 judge_detail JSON 中取布尔标记（不存在 / 解析失败返回 false） */
+    private boolean judgeDetailFlag(String judgeDetailJson, String key) {
+        if (judgeDetailJson == null || judgeDetailJson.isBlank()) {
+            return false;
+        }
+        try {
+            Map<String, Object> m = objectMapper.readValue(judgeDetailJson,
+                    new TypeReference<Map<String, Object>>() {
+                    });
+            return Boolean.TRUE.equals(m.get(key));
+        } catch (Exception e) {
+            return false;
         }
     }
 

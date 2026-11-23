@@ -213,6 +213,9 @@ public final class SqlAssessor {
     private static void extractInsert(net.sf.jsqlparser.statement.insert.Insert ins, SqlParseItem item) {
         item.targetTable = ins.getTable().getName().toLowerCase(Locale.ROOT);
         item.hasWhere = false;
+        // INSERT 本来就没有 WHERE 子句，「无 WHERE」是正常形态而非危险特征：
+        // 显式标记 whereNotApplicable，让前端把它和 UPDATE/DELETE 的「无 WHERE（R1 危险）」区分开
+        item.judgeDetail.put("whereNotApplicable", true);
         // R8 只针对 INSERT...SELECT（从别的表读数据写入本表），普通 INSERT...VALUES 不算跨表写。
         // 注意：jsqlparser 4.6 里 isUseValues() 已废弃且对两种写法都返回 false，getSelect() 也恒非 null，
         // 唯一可靠的区分是 selectBody 的具体类型 —— PlainSelect 才是 SELECT，ValuesStatement 是 VALUES。
