@@ -5,9 +5,9 @@ package cn.infocenter.domain.enums;
  *
  * <pre>
  * DRAFT ──提交──► PENDING ──全部通过──► APPROVED ──提交人执行──► EXECUTING ──► SUCCESS / FAILED
- *                    │                                                  ▲
- *                    ├──驳回──► REJECTED（终态）                          │
- *                    └──取消──► CANCELED（终态）      FAILED ──重新提审──┘
+ *                    │                                                  ▲ ▲
+ *                    ├──驳回──► REJECTED（终态）                          │ │
+ *                    └──取消──► CANCELED（终态）      FAILED ──重新提审──┘ └──失败重试（无需重新审批）
  * </pre>
  *
  * <p>非法流转一律拒绝并留痕（需求 §11 测试要点第 3 条）。

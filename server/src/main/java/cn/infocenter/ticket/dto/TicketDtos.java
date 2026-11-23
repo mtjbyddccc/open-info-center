@@ -30,6 +30,7 @@ public final class TicketDtos {
      * @param readTables     涉及的其它表（JOIN）
      * @param hasWhere       是否有 WHERE
      * @param isTautology    谓词是否恒真
+     * @param whereNotApplicable 该语句类型本就没有 WHERE 子句（INSERT）——「无 WHERE」不是危险
      * @param estAffectedRows 预估影响行数（本期恒 null，EXPLAIN 依赖目标库连通性）
      * @param dangerRuleCodes 命中的规则码 R1~R8
      * @param whitelistHit   本条模板是否已放行
@@ -44,6 +45,7 @@ public final class TicketDtos {
             List<String> readTables,
             boolean hasWhere,
             boolean isTautology,
+            boolean whereNotApplicable,
             Long estAffectedRows,
             List<String> dangerRuleCodes,
             boolean whitelistHit,
@@ -165,6 +167,8 @@ public final class TicketDtos {
             String targetTable,
             boolean hasWhere,
             boolean isTautology,
+            /** INSERT 等本无 WHERE 子句的语句：true 时「无 WHERE」不构成危险提示 */
+            boolean whereNotApplicable,
             Long estAffectedRows,
             Long estScanRows,
             List<String> dangerRuleCodes,
