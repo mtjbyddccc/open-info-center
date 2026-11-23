@@ -9,6 +9,7 @@
  */
 export const DEMOS: Record<string, string> = {
   select: `-- 只读语句：判定为 READ_ONLY，不触发审批
+-- 表名仅为示例，请从左侧「对象浏览」点表名生成真实可执行的查询
 SELECT TOP 100 *
 FROM dbo.sys_users
 ORDER BY 1 DESC;`,

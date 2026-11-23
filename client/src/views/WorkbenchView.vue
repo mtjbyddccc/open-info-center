@@ -54,9 +54,66 @@ interface DsNode {
   host: string
 }
 
+/* ---------------- 编辑器多标签 ----------------
+   ⚠️ 这段必须放在 `curDs` 之前：curDs 是「读取 activeTab.ds」的 computed，
+   而 `watch(curDs)` 在 setup 阶段就会立即求值一次做依赖收集，
+   放到后面会 `Cannot access 'activeTab' before initialization`（实测踩过）。 */
+
+/** 结果区当前展示哪一页（结果表格 / 消息 / 历史） */
+type ResultTab = 'result' | 'msg' | 'hist'
+
+interface EditorTab {
+  id: number
+  title: string
+  sql: string
+  /**
+   * 本标签页绑定的数据源（dsCode）。
+   *
+   * <p>对齐 SSMS / DBeaver 的模型：<b>一个查询标签页就是一条独立连接</b>。
+   * 「查询 1」绑 A 库、「查询 2」绑 B 库，切标签页时顶部数据源跟着切，
+   * 执行 / 导出 / 表清单都走该标签页自己的库 —— 否则「正在操作哪个库」只能靠记。
+   */
+  ds: string
+  /** 内容由「点表名」自动生成（仅作记录；新开/复用规则见 openTableQuery） */
+  autoGen?: boolean
+  /** 该标签页对应的表名（`null`/空 = 手写查询），用于「同表不重复开」去重 */
+  tableName?: string | null
+  /** 本标签页的结果（懒初始化，见 curResult） */
+  result?: TabResult
+  /**
+   * 本标签页结果区停在哪一页。
+   *
+   * <p>必须按标签页存：A 标签页执行失败会 `pushMsg` 把结果区切到「消息」页，
+   * 若这个状态全页共用，切回 B 标签页时会停在消息页 —— B 明明查成功了，
+   * 用户看到的却是「暂无消息」，以为结果丢了。
+   */
+  resTab?: ResultTab
+}
+let tabSeq = 1
+const tabs = reactive<EditorTab[]>([{ id: tabSeq, title: '查询 1', sql: DEMOS.select, ds: '' }])
+const activeTabId = ref(1)
+
+const activeTab = computed(() => tabs.find((t) => t.id === activeTabId.value) || tabs[0])
+
 /* ---------------- 数据源 / 对象树 ---------------- */
 const dsList = ref<DsNode[]>([])
-const curDs = ref('')
+/**
+ * 当前生效的数据源 = **当前标签页绑定的数据源**。
+ *
+ * <p>不再是一个全局独立的 ref：改成读写 `activeTab.ds` 之后，
+ * 切标签页就自动切连接（SSMS 的模型），顶部下拉改值也只影响当前标签页，
+ * 不会把别的标签页悄悄改到另一个库上。
+ *
+ * <p>用一个 computed 做唯一真相，避免「curDs 与 activeTab.ds 双向 watch」——
+ * 那种写法两个值来回同步，很容易出现无限循环或中间态闪烁。
+ */
+const curDs = computed({
+  get: () => activeTab.value?.ds || '',
+  set: (v: string) => {
+    const t = tabs.find((x) => x.id === activeTabId.value)
+    if (t) t.ds = v
+  },
+})
 /** 真实数据源视图（与 dsList 同序，按 dsCode 对应），用于取 canSubmit / 阈值等闸门字段 */
 const dsGrants = ref<Record<string, { canQuery: boolean; canSubmit: boolean; exportRowThreshold: number }>>({})
 /** dsCode → 真实 dsId（调用 /query/run、/exports/* 都要用 id 而不是编码） */
@@ -120,6 +177,11 @@ watch(curDs, (code) => {
   tableFilter.value = ''
   // 不同库同名表的列完全不同，切库必须清空补全缓存，再让编辑器重新上报表名
   resetHintColumns()
+  /*
+   * 切标签页 / 切数据源时，把对象树展开到对应库 —— 这是「让用户知道自己在操作哪个库」
+   * 的关键一环：左上角树会跟着跳，而不是停在上一页展开的那个库上。
+   */
+  expandedDs.value = new Set(code ? [code] : [])
   if (id != null) void loadTables(id)
   else tables.value = []
   void nextTick(() => editorRef.value?.redetect())
@@ -132,14 +194,33 @@ const expandedDs = ref<Set<string>>(new Set())
 function toggleDs(name: string) {
   // 切换数据源 = 选中它并展开（保持「当前数据源一定展开」的直觉）
   if (curDs.value !== name) {
-    curDs.value = name
-    expandedDs.value = new Set([name])
+    pickDs(name)
     return
   }
   const next = new Set(expandedDs.value)
   if (next.has(name)) next.delete(name)
   else next.add(name)
   expandedDs.value = next
+}
+
+/**
+ * 切换当前标签页绑定的数据源（页顶下拉与左侧对象树共用）。
+ *
+ * <p><b>只换连接，不动编辑器内容</b>：SSMS / DBeaver 都是这个语义 ——
+ * 切库不应该把写了一半的 SQL 清掉。但代价是「SQL 属于 A 库，现在连接已经是 B 库」，
+ * 用户在 B 上按 F5 就会报方言 / 表不存在。所以只要有内容就弹一句提示，
+ * 把「库换了、SQL 没换」这件事说破。
+ */
+function pickDs(v: string | number | null) {
+  const code = v == null ? '' : String(v)
+  if (!code || code === curDs.value) return
+  const hadSql = !!activeTab.value?.sql.trim()
+  curDs.value = code
+  expandedDs.value = new Set([code])
+  if (hadSql) {
+    const label = dsList.value.find((d) => d.name === code)?.dsName || code
+    showTreeTip(`已切到 ${label} · 编辑器里的 SQL 未改动，确认语句属于该库再执行`)
+  }
 }
 
 const editorRef = ref<InstanceType<typeof SqlEditor> | null>(null)
@@ -226,10 +307,10 @@ function openTableQuery(t: DsTableItem) {
     cur.tableName = t.table
     cur.autoGen = true
   } else {
-    // ③ 新开一个标签页
+    // ③ 新开一个标签页（继承当前数据源连接，与 SSMS 在哪个连接下新建查询一致）
     tabSeq++
     const id = tabSeq
-    tabs.push({ id, title: t.table, sql, tableName: t.table, autoGen: true })
+    tabs.push({ id, title: t.table, sql, ds: curDs.value, tableName: t.table, autoGen: true })
     activeTabId.value = id
   }
 
@@ -248,21 +329,7 @@ function onTableClick(t: DsTableItem, e: MouseEvent) {
   openTableQuery(t)
 }
 
-/* ---------------- 编辑器多标签 ---------------- */
-interface EditorTab {
-  id: number
-  title: string
-  sql: string
-  /** 内容由「点表名」自动生成（仅作记录；新开/复用规则见 openTableQuery） */
-  autoGen?: boolean
-  /** 该标签页对应的表名（`null`/空 = 手写查询），用于「同表不重复开」去重 */
-  tableName?: string | null
-}
-let tabSeq = 1
-const tabs = reactive<EditorTab[]>([{ id: tabSeq, title: '查询 1', sql: DEMOS.select }])
-const activeTabId = ref(1)
-
-const activeTab = computed(() => tabs.find((t) => t.id === activeTabId.value) || tabs[0])
+/* ---------------- 编辑器多标签（状态定义已提前到数据源之前） ---------------- */
 const sqlText = computed({
   get: () => activeTab.value?.sql ?? '',
   set: (v: string) => {
@@ -274,8 +341,36 @@ const sqlText = computed({
 function addTab() {
   tabSeq++
   const id = tabSeq
-  tabs.push({ id, title: `查询 ${id}`, sql: '', tableName: null })
+  // 新标签页沿用当前连接：在 A 库下点「＋ 新建查询」，预期还是 A，不是清空成未绑定
+  tabs.push({ id, title: `查询 ${id}`, sql: '', ds: curDs.value, tableName: null })
   activeTabId.value = id
+}
+
+/* ---------------- 标签页上的「这是哪个库」标识 ---------------- */
+
+/**
+ * 标签页绑定的数据源信息（找不到 = 授权已收回或未加载完）。
+ *
+ * <p>把库信息印在标签上，是为了回答用户最常问的一句话：<b>「我现在在操作哪个库？」</b>
+ * 顶部下拉只看得到当前页的库，切回别的标签页时就不知道那条 SQL 是连在哪了 ——
+ * 一旦在错误的库上按 F5，后果不可逆（L1 走审批还能拦，L3 直通）。
+ */
+function tabDs(t: EditorTab): DsNode | undefined {
+  return dsList.value.find((d) => d.name === t.ds)
+}
+
+/** 标签上的库短名：去掉 `-db` 之类的尾巴太主观，这里只做长度兜底 */
+function tabDsLabel(t: EditorTab): string {
+  const d = tabDs(t)
+  if (!d) return t.ds ? '库已失效' : '未选库'
+  return d.dsName || d.name
+}
+
+function tabTitle(t: EditorTab): string {
+  const d = tabDs(t)
+  const dbPart = d ? `${d.dsName || d.name}（${d.type} · ${d.db}）` : t.ds ? '绑定的库已不可用' : '未选择数据源'
+  const tbl = t.tableName ? `表 ${t.tableName} · ` : ''
+  return `${tbl}${dbPart} · 中键可关闭`
 }
 
 function closeTab(id: number) {
@@ -447,19 +542,80 @@ onBeforeUnmount(() => {
 })
 
 /* ---------------- 结果区 ---------------- */
-type ResultTab = 'result' | 'msg' | 'hist'
-const resTab = ref<ResultTab>('result')
 
-const cols = ref<string[]>([])
-const rows = ref<(string | number | null)[][]>([])
 /**
- * 最近一次执行的结局 —— <b>不能用 `rows.length` 判断「有没有执行过」</b>：
- * 查询成功但命中 0 行时 `rows` 也是空的，按空数组判会误报「尚未执行查询」。
+ * 每个标签页自己的结果。
+ *
+ * <p><b>必须按标签页隔离</b>：结果区如果全页共用，切到另一个库的标签页时
+ * 下面还挂着上一个库的数据 —— 用户会以为「这条 SQL 在 B 库查出了这些行」，
+ * 比没有结果更危险（据此做判断就会做错）。
+ *
+ * <p>按标签页缓存而不是切页清空：切回来还能看到上次结果，
+ * 这是数据库客户端的常规体验，频繁重跑很烦。
  */
-const runState = ref<'idle' | 'ok' | 'fail'>('idle')
-const msgs = ref<string[]>([])
+interface TabResult {
+  cols: string[]
+  rows: (string | number | null)[][]
+  /** 最近一次执行的结局 —— 不能用 `rows.length` 判断「有没有执行过」：
+   *  查询成功但命中 0 行时 `rows` 也是空的，按空数组判会误报「尚未执行查询」。 */
+  runState: 'idle' | 'ok' | 'fail'
+  statusText: string
+  msgs: string[]
+}
+
+function emptyResult(): TabResult {
+  return { cols: [], rows: [], runState: 'idle', statusText: '就绪 · 查询将由服务端用只读账号代执行', msgs: [] }
+}
+
+/** 当前标签页的结果（所有读写都落在这个 tab 上） */
+const curResult = computed<TabResult>(() => {
+  const t = activeTab.value
+  if (!t) return emptyResult()
+  if (!t.result) t.result = emptyResult()
+  return t.result
+})
+
+const cols = computed({
+  get: () => curResult.value.cols,
+  set: (v: string[]) => {
+    curResult.value.cols = v
+  },
+})
+const rows = computed({
+  get: () => curResult.value.rows,
+  set: (v: (string | number | null)[][]) => {
+    curResult.value.rows = v
+  },
+})
+const runState = computed({
+  get: () => curResult.value.runState,
+  set: (v: 'idle' | 'ok' | 'fail') => {
+    curResult.value.runState = v
+  },
+})
+const statusText = computed({
+  get: () => curResult.value.statusText,
+  set: (v: string) => {
+    curResult.value.statusText = v
+  },
+})
+const msgs = computed({
+  get: () => curResult.value.msgs,
+  set: (v: string[]) => {
+    curResult.value.msgs = v
+  },
+})
+
+/** 结果区停在「结果 / 消息 / 历史」哪一页 —— 与 cols/rows 一样按标签页隔离 */
+const resTab = computed<ResultTab>({
+  get: () => activeTab.value?.resTab || 'result',
+  set: (v: ResultTab) => {
+    const t = tabs.find((x) => x.id === activeTabId.value)
+    if (t) t.resTab = v
+  },
+})
+
 const history = ref<QueryHistoryItem[]>([])
-const statusText = ref('就绪 · 查询将由服务端用只读账号代执行')
 const running = ref(false)
 
 /**
@@ -996,9 +1152,19 @@ async function loadDatasources(keepUi = false) {
     })
     dsGrants.value = grants
     dsIdByCode.value = ids
-    if (dsList.value.length && !dsList.value.some((d) => d.name === curDs.value)) {
-      curDs.value = dsList.value[0].name
+
+    /*
+     * 修所有标签页的绑定，而不只是当前页：
+     * 授权是可能在管理台被收回的（本页 keep-alive，切走再回来不会自动重拉）。
+     * 若某标签页绑的库已不可见，它的 ds 就成了死值 —— 执行会报「数据源未加载完成」，
+     * 而用户完全不知道为什么。这里统一回落到第一个可用库。
+     */
+    const alive = new Set(dsList.value.map((d) => d.name))
+    const fallback = dsList.value[0]?.name || ''
+    for (const t of tabs) {
+      if (!alive.has(t.ds)) t.ds = fallback
     }
+
     // 首屏默认展开当前数据源，否则进来只看到一排折叠行，还得再点一下。
     // 手动刷新时不动它 —— 用户特意展开的数据源不该因为点一下刷新就收回去。
     if (!keepUi && curDs.value) expandedDs.value = new Set([curDs.value])
@@ -1126,12 +1292,13 @@ async function reloadDatasources() {
       <div class="wb-topbar">
         <span style="color: var(--text-3); font-size: 12px">数据源</span>
         <DsSelect
-          v-model="curDs"
+          :model-value="curDs"
           :options="dsOptions"
           :disabled="!dsList.length"
           placeholder="请选择数据源"
           empty-text="（无已授权数据源）"
           style="width: 250px; flex: none"
+          @update:model-value="pickDs"
         />
         <span style="color: var(--text-3); font-size: 12px">库</span>
         <select :disabled="!dsList.length">
@@ -1161,13 +1328,15 @@ async function reloadDatasources() {
               :key="t.id"
               class="ed-tab"
               :class="{ on: t.id === activeTabId, tbl: !!t.tableName }"
-              :title="t.tableName ? `表 ${t.tableName}（中键可关闭）` : `${t.title}（中键可关闭）`"
+              :title="tabTitle(t)"
               @click="activeTabId = t.id"
               @mousedown="onTabMouseDown($event, t.id)"
             >
               <!-- 表标签页加个小图标，和手写查询区分开 -->
               <span v-if="t.tableName" class="tbl-ic" aria-hidden="true">▤</span>
               <span class="t-name">{{ t.title }}</span>
+              <!-- 每个标签页绑定的库都印在标签上：切回来时一眼知道这条 SQL 连的是哪个库 -->
+              <span class="t-ds" :class="'dot-' + (tabDs(t)?.tier || 'none')">{{ tabDsLabel(t) }}</span>
               <span v-if="tabs.length > 1" class="x" title="关闭" @click.stop="closeTab(t.id)">✕</span>
             </div>
           </div>
