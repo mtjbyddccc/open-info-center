@@ -10,6 +10,21 @@
   font-size:14px;line-height:1;padding:2px 4px;border-radius:4px;cursor:pointer;transition:color .12s,background .12s}
 .wb-left .hd-refresh:hover:not(:disabled){color:var(--primary);background:var(--primary-bg)}
 .wb-left .hd-refresh:disabled{opacity:.5;cursor:default}
+
+/* ---------- 对象树 / 主区 竖直拖动分隔条 ----------
+   原来两块面板紧贴在一起，两条 1px 边框叠成 2px 的双线，既分不清边界也不能调宽。
+   这里插一条 10px 的透明热区，顺带把两张卡片分开 —— 热区本身就是间距，不多占地方。 */
+.wb-vsplitter{flex:none;width:10px;cursor:col-resize;position:relative;z-index:2;
+  display:flex;align-items:center;justify-content:center;
+  border-radius:4px;transition:background .12s;touch-action:none}
+.wb-vsplitter:hover,.wb-vsplitter.dragging{background:rgba(43,95,217,.07)}
+/* 常显一条淡色竖线，让「这里可以拖」有视觉落点；hover 时变蓝变长 */
+.wb-vsplitter::before{content:"";position:absolute;top:8px;bottom:8px;left:50%;width:1px;
+  transform:translateX(-50%);background:var(--border);transition:background .12s}
+.wb-vsplitter:hover::before,.wb-vsplitter.dragging::before{background:var(--primary)}
+.wb-vsplitter .grip{width:3px;height:40px;border-radius:2px;background:var(--border-2);
+  transition:background .12s,height .12s}
+.wb-vsplitter:hover .grip,.wb-vsplitter.dragging .grip{background:var(--primary);height:64px}
 .tree{flex:1;overflow:auto;padding:6px 4px;font-size:12.5px}
 
 .tree .grp{padding:4px 8px;color:var(--text-2);display:flex;align-items:center;gap:6px;cursor:default}

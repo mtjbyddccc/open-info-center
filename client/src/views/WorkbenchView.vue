@@ -441,6 +441,118 @@ function formatSQL() {
   toast('已格式化（演示级：关键字大写）')
 }
 
+/* ---------------- 对象树 / 主区 竖直分隔条 ---------------- */
+/* ⚠️ 这三个常量必须写在 leftWidth 之前：下面的 ref 初始化会立刻调 loadLeftWidth()，
+   函数体里读 MIN_LEFT_W 时若还在 TDZ 会直接抛 ReferenceError（同文件里踩过一次）。 */
+/** 对象树宽度下限：再窄连「结构」按钮和表名都放不下 */
+const MIN_LEFT_W = 180
+/** 上限按容器比例取，避免把编辑器挤到只剩一条缝 */
+const MAX_LEFT_W = 560
+const LEFT_W_KEY = 'infocenter.workbench.leftWidth'
+
+/**
+ * 左侧对象树宽度（px）。`null` = 用 CSS 默认的 245px。
+ *
+ * <p><b>为什么需要可调</b>：表名长短差别很大 —— 窄了 `arrival_abnormal_deal_photo`
+ * 被截成 `arrival_…`，只能靠猜；宽了又白占 SQL 区的横向空间。默认 245 只是折中值，
+ * 真实需要多宽只有用户自己知道。
+ */
+const leftPaneRef = ref<HTMLElement | null>(null)
+const leftWidth = ref<number | null>(loadLeftWidth())
+const vsplitDragging = ref(false)
+
+const leftPaneStyle = computed(() =>
+  leftWidth.value == null ? undefined : { flex: `0 0 ${leftWidth.value}px`, width: `${leftWidth.value}px` },
+)
+
+function clampLeftWidth(w: number): number {
+  const pg = leftPaneRef.value?.parentElement
+  // 用真实容器宽度算上限：窗口缩小时旧的固定值会把主区挤没
+  const byView = pg ? Math.floor(pg.clientWidth * 0.55) : MAX_LEFT_W
+  const max = Math.max(MIN_LEFT_W, Math.min(MAX_LEFT_W, byView))
+  return Math.min(Math.max(MIN_LEFT_W, w), max)
+}
+
+/**
+ * 读上次拖到的宽度。
+ *
+ * <p>写 localStorage 而不是跟会话走：面板宽度是「这台机器上我习惯的工作区形状」，
+ * 关掉客户端再开还得重新拖一遍会很烦。与侧边栏折起状态用同一套约定。
+ */
+function loadLeftWidth(): number | null {
+  try {
+    const raw = window.localStorage.getItem(LEFT_W_KEY)
+    if (!raw) return null
+    const n = Number(raw)
+    return Number.isFinite(n) && n >= MIN_LEFT_W && n <= MAX_LEFT_W ? n : null
+  } catch {
+    // 隐私模式 / 沙箱里 localStorage 会抛异常，宽度变成不可记忆即可，不该影响页面
+    return null
+  }
+}
+
+function saveLeftWidth(w: number | null) {
+  try {
+    if (w == null) window.localStorage.removeItem(LEFT_W_KEY)
+    else window.localStorage.setItem(LEFT_W_KEY, String(w))
+  } catch {
+    /* 存不下就算了，本次会话仍然生效 */
+  }
+}
+
+let vsplitStartX = 0
+let vsplitStartW = 0
+
+function onVSplitterDown(e: PointerEvent) {
+  const pane = leftPaneRef.value
+  if (!pane) return
+  e.preventDefault()
+  vsplitDragging.value = true
+  vsplitStartX = e.clientX
+  vsplitStartW = pane.getBoundingClientRect().width
+  /*
+   * 先挂监听器、再 setPointerCapture。
+   *
+   * setPointerCapture 在某些环境会抛（pointerId 失效 / 非活跃指针），
+   * 之前写成「先 capture 再挂监听」——一旦抛异常，双方都没了：
+   * dragging 已是 true，但 pointermove 永远不触发，分隔条就卡在拖拽态。
+   */
+  window.addEventListener('pointermove', onVSplitterMove)
+  window.addEventListener('pointerup', onVSplitterUp)
+  window.addEventListener('pointercancel', onVSplitterUp)
+  try {
+    ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
+  } catch {
+    // 捕获失败不影响拖拽：监听器挂在 window 上，鼠标移出元素仍能收到事件
+  }
+  // 拖拽期间禁掉文本选中和光标样式，否则鼠标扫过整片文字会泛蓝
+  document.body.style.userSelect = 'none'
+  document.body.style.cursor = 'col-resize'
+}
+
+function onVSplitterMove(e: PointerEvent) {
+  if (!vsplitDragging.value) return
+  leftWidth.value = clampLeftWidth(vsplitStartW + (e.clientX - vsplitStartX))
+}
+
+function onVSplitterUp() {
+  if (!vsplitDragging.value) return
+  vsplitDragging.value = false
+  window.removeEventListener('pointermove', onVSplitterMove)
+  window.removeEventListener('pointerup', onVSplitterUp)
+  window.removeEventListener('pointercancel', onVSplitterUp)
+  document.body.style.userSelect = ''
+  document.body.style.cursor = ''
+  saveLeftWidth(leftWidth.value)
+}
+
+/** 双击竖直分隔条：回到 CSS 默认宽度 */
+function resetVSplit() {
+  leftWidth.value = null
+  saveLeftWidth(null)
+  toast('已恢复默认宽度')
+}
+
 /* ---------------- 编辑区 / 结果区 分隔条 ---------------- */
 const mainRef = ref<HTMLElement | null>(null)
 const editorPaneRef = ref<HTMLElement | null>(null)
@@ -487,10 +599,15 @@ function onSplitterDown(e: PointerEvent) {
   splitDragging.value = true
   splitStartY = e.clientY
   splitStartH = pane.getBoundingClientRect().height
-  ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
+  // 先挂监听再 capture：capture 抛异常时不会留下「dragging=true 但收不到 move」的卡死态
   window.addEventListener('pointermove', onSplitterMove)
   window.addEventListener('pointerup', onSplitterUp)
   window.addEventListener('pointercancel', onSplitterUp)
+  try {
+    ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
+  } catch {
+    /* 捕获失败不影响拖拽，监听器在 window 上 */
+  }
   // 拖拽期间禁掉文本选中和光标样式，否则鼠标扫过整片文字会泛蓝
   document.body.style.userSelect = 'none'
   document.body.style.cursor = 'row-resize'
@@ -521,6 +638,8 @@ function resetSplit() {
 /** 窗口尺寸变化后，旧的固定高度可能把结果区挤没，重新夹一次 */
 function onWinResize() {
   if (editorHeight.value != null) editorHeight.value = clampEditorHeight(editorHeight.value)
+  // 左右同理：窗口变窄时左侧固定宽会把主区挤到最小宽度以下
+  if (leftWidth.value != null) leftWidth.value = clampLeftWidth(leftWidth.value)
 }
 
 /**
@@ -1215,8 +1334,8 @@ async function reloadDatasources() {
 
 <template>
   <section id="pg-workbench" class="page on">
-    <!-- 左侧对象树 -->
-    <div class="wb-left">
+    <!-- 左侧对象树（宽度可拖，见 .wb-vsplitter） -->
+    <div ref="leftPaneRef" class="wb-left" :style="leftPaneStyle">
       <div class="hd">
         <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
           <ellipse cx="12" cy="5" rx="8" ry="3" />
@@ -1292,6 +1411,20 @@ async function reloadDatasources() {
           L3 开发测试库的写操作走免审批工单，仍会建单留痕。
         </div>
       </div>
+    </div>
+
+    <!-- 竖直分隔条：左右拖动调整对象树宽度，双击恢复默认 -->
+    <div
+      class="wb-vsplitter"
+      :class="{ dragging: vsplitDragging }"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="调整对象树宽度"
+      title="左右拖动调整对象树宽度 · 双击恢复默认"
+      @pointerdown="onVSplitterDown"
+      @dblclick="resetVSplit"
+    >
+      <span class="grip"></span>
     </div>
 
     <!-- 主区 -->
