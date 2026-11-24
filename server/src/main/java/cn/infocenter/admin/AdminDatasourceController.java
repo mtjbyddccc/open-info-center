@@ -8,7 +8,7 @@ import cn.infocenter.admin.dto.AdminRequests.DsUpsertRequest;
 import cn.infocenter.admin.dto.AdminRequests.RotateCredentialRequest;
 import cn.infocenter.audit.AuditService;
 import cn.infocenter.common.api.ApiResponse;
-import cn.infocenter.common.crypto.AesGcm;
+import cn.infocenter.common.crypto.SecretCodec;
 import cn.infocenter.common.error.BizException;
 import cn.infocenter.common.error.ErrorCode;
 import cn.infocenter.config.CredentialProperties;
@@ -67,7 +67,7 @@ public class AdminDatasourceController {
     private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     /** 当前密钥版本标识；轮换主密钥时递增（旧记录保留原值） */
-    private static final String SECRET_KEY_ID = "v1";
+    private static final String SECRET_KEY_ID = SecretCodec.KEY_ID_PLAIN;
 
     private final DsDatasourceMapper dsMapper;
     private final DsCredentialMapper credMapper;
@@ -337,7 +337,7 @@ public class AdminDatasourceController {
                     "该数据源尚未配置 " + type.name() + " 账号，请先通过修改数据源补齐");
         }
 
-        AesGcm.Result enc = encryptPassword(req.newPassword());
+        SecretCodec.Encoded enc = encryptPassword(req.newPassword());
         credMapper.updateSecret(existing.getId(), existing.getUsername(),
                 enc.cipher(), enc.iv(), SECRET_KEY_ID, me.userId());
 
@@ -360,7 +360,7 @@ public class AdminDatasourceController {
 
     /** 新建或原地更新某类型凭证 */
     private void upsertCredential(Long dsId, CredType type, String username, String password, Long operatorId) {
-        AesGcm.Result enc = encryptPassword(password);
+        SecretCodec.Encoded enc = encryptPassword(password);
         DsCredential existing = credMapper.selectByDsIdAndType(dsId, type);
         if (existing == null) {
             DsCredential fresh = DsCredential.builder()
@@ -382,21 +382,12 @@ public class AdminDatasourceController {
         }
     }
 
-    /** 口令 → AES-256-GCM 密文；主密钥缺失时明确报错而不是写入不可用凭证 */
-    private AesGcm.Result encryptPassword(String plain) {
+    /** 口令 → 可逆存储（V14 起不再加密，详见 {@link SecretCodec}） */
+    private SecretCodec.Encoded encryptPassword(String plain) {
         if (plain == null || plain.isEmpty()) {
             throw new BizException(ErrorCode.INVALID_PARAM, "口令不能为空");
         }
-        String key = credentialProperties == null ? null : credentialProperties.getKey();
-        if (key == null || key.isBlank()) {
-            throw new BizException(ErrorCode.INTERNAL_ERROR,
-                    "服务端未配置凭证主密钥（INFOCENTER_CREDENTIAL_KEY），无法加密口令");
-        }
-        try {
-            return AesGcm.encrypt(AesGcm.decodeKey(key), plain.getBytes(StandardCharsets.UTF_8));
-        } catch (AesGcm.AesGcmException e) {
-            throw new BizException(ErrorCode.INTERNAL_ERROR, "凭证加密失败：" + e.getMessage());
-        }
+        return SecretCodec.encode(plain);
     }
 
     private DsDatasource requireDs(Long dsId) {

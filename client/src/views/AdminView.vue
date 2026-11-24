@@ -1916,7 +1916,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
           <div class="filters">
             <button class="btn btn-primary btn-sm" @click="openDsCreate">＋ 登记数据源</button>
             <span style="font-size: 12px; color: var(--text-2)">
-              密码只在本页出现一次，AES-256-GCM 加密落库后不可再读取 —— 忘记只能轮换
+              密码可随时在「编辑」里重填覆盖（V14 起不再加密存储，不会再出现「解密失败」）
             </span>
           </div>
           <div class="tbl-scroll">
@@ -1958,7 +1958,12 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
                 </td>
                 <td class="nowrap">
                   <button class="btn btn-sm" style="margin-right: 4px" @click="openDsEdit(d)">编辑</button>
-                  <button class="btn btn-sm" @click="openRotate(d)">凭证</button>
+                  <!--
+                    「凭证」按钮已按需求下线（V14：凭证不再加密，改密码直接在「编辑」里填即可，
+                    不必再走「选类型 → 输密码 → 确认轮换」这一套）。
+                    保留代码便于以后恢复：
+                    <button class="btn btn-sm" @click="openRotate(d)">凭证</button>
+                  -->
                 </td>
               </tr>
               <tr v-if="!dsList.length && !dsLoading">
@@ -2936,8 +2941,8 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
       <div class="risk-line risk-MID" style="margin-top: 10px">
         <b style="flex: none">安全</b>
         <span>
-          密码只在本请求中出现一次，服务端 AES-256-GCM 加密后落库，之后<b>任何人（含管理员）都无法读回</b>。
-          忘记密码的唯一处理方式是「凭证 → 轮换」。
+          密码保存后可随时在「编辑」里重填覆盖（不再有「加密后读不回、只能轮换」的限制）。
+          请仅授予必要的库权限，并注意：<b>能读平台数据库的人即可读到这些密码</b>。
         </span>
       </div>
 
@@ -2949,55 +2954,18 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
       </template>
     </AppModal>
 
-    <!-- 凭证轮换弹窗 -->
+    <!--
+      凭证轮换弹窗已按需求下线（V14）：
+      凭证不再加密，改密码直接在「编辑数据源」的账号密码处填即可，
+      不必再走「选类型 → 输密码 → 确认轮换」这套流程。整段保留便于以后恢复。
+
     <AppModal
       :show="rotateShow"
       :title="`凭证管理 · ${rotateDsName}${rotateDsTier ? '（' + rotateDsTier + ' ' + (TIER_LABEL[rotateDsTier] || '') + '）' : ''}`"
       @close="rotateShow = false"
     >
-      <div class="card-title">已配置账号<span class="sub">只显示账号类型与轮换时间，不含密码</span></div>
-      <table class="table" style="margin-bottom: 12px">
-        <thead>
-          <tr><th>类型</th><th>账号名</th><th>状态</th><th>上次轮换</th></tr>
-        </thead>
-        <tbody>
-          <tr v-for="c in credList" :key="c.credId">
-            <td>
-              <span class="badge" :class="c.credType === 'RO_READONLY' ? 'b-blue' : 'b-purple'">
-                {{ credLabel(c.credType) }}
-              </span>
-            </td>
-            <td class="num">{{ c.username }}</td>
-            <td>
-              <span class="badge" :class="c.status === 'ACTIVE' ? 'b-green' : 'b-gray'">{{ credStatus(c.status) }}</span>
-            </td>
-            <td class="num nowrap">{{ c.lastRotatedAt || '—' }}</td>
-          </tr>
-          <tr v-if="!credList.length && !credLoading">
-            <td colspan="4" class="loading-cell">该数据源还没有任何凭证</td>
-          </tr>
-        </tbody>
-      </table>
-
-      <div class="field">
-        <label>要改哪个账号的密码</label>
-        <NiceSelect v-model="rotateType" :options="rotateTypeOptions" placeholder="请选择" />
-      </div>
-      <div class="field">
-        <label>新密码 <span class="req">*</span></label>
-        <input v-model="rotatePass" class="input" type="password" autocomplete="new-password" />
-      </div>
-      <div class="risk-line risk-HIGH">
-        <b style="flex: none">注意</b>
-        <span>轮换后<b>旧密码立即失效</b>。如果目标库里这个账号的密码没同步改成新的，下一次查询/执行就会失败。</span>
-      </div>
-
-      <template #footer>
-        <button class="btn" @click="rotateShow = false">关闭</button>
-        <button class="btn btn-primary" :disabled="rotateSaving" @click="doRotate">
-          {{ rotateSaving ? '处理中…' : '确认轮换' }}
-        </button>
-      </template>
+      ...
     </AppModal>
+    -->
   </section>
 </template>

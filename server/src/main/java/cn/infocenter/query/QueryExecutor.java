@@ -1,6 +1,6 @@
 package cn.infocenter.query;
 
-import cn.infocenter.common.crypto.AesGcm;
+import cn.infocenter.common.crypto.SecretCodec;
 import cn.infocenter.config.CredentialProperties;
 import cn.infocenter.domain.entity.DsCredential;
 import cn.infocenter.domain.entity.DsDatasource;
@@ -93,16 +93,12 @@ public class QueryExecutor {
             return fail("CRED_DISABLED", "该数据源的只读账号已停用，请联系管理员", 0);
         }
         String key = credentialProperties == null ? null : credentialProperties.getKey();
-        if (key == null || key.isBlank()) {
-            return fail("KEY_MISSING",
-                    "服务端未配置凭证主密钥（INFOCENTER_CREDENTIAL_KEY），无法解密只读账号", 0);
-        }
         String password;
         try {
-            password = new String(AesGcm.decrypt(AesGcm.decodeKey(key), cred.getSecretIv(), cred.getSecretCipher()),
-                    StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            return fail("CRED_DECRYPT_FAILED", "只读账号凭证解密失败：" + brief(e), 0);
+            password = SecretCodec.decode(cred.getSecretKeyId(), cred.getSecretIv(), cred.getSecretCipher(), key);
+        } catch (SecretCodec.SecretUnavailableException e) {
+            // 直接告诉用户断在哪里、该怎么自救（重新录入密码），不要甩底层异常
+            return fail("CRED_DECRYPT_FAILED", e.getMessage(), 0);
         }
 
         long start = System.currentTimeMillis();
@@ -193,15 +189,11 @@ public class QueryExecutor {
             return fail("CRED_DISABLED", "该数据源的只读账号已停用", 0);
         }
         String key = credentialProperties == null ? null : credentialProperties.getKey();
-        if (key == null || key.isBlank()) {
-            return fail("KEY_MISSING", "服务端未配置凭证主密钥（INFOCENTER_CREDENTIAL_KEY）", 0);
-        }
         String password;
         try {
-            password = new String(AesGcm.decrypt(AesGcm.decodeKey(key), cred.getSecretIv(), cred.getSecretCipher()),
-                    StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            return fail("CRED_DECRYPT_FAILED", "只读账号凭证解密失败：" + brief(e), 0);
+            password = SecretCodec.decode(cred.getSecretKeyId(), cred.getSecretIv(), cred.getSecretCipher(), key);
+        } catch (SecretCodec.SecretUnavailableException e) {
+            return fail("CRED_DECRYPT_FAILED", e.getMessage(), 0);
         }
 
         long start = System.currentTimeMillis();

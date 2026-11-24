@@ -344,6 +344,25 @@ export const RULE_LABEL: Record<string, string> = {
   SEC_LEVEL_RISK: '命中敏感表分级，审批要求按表级就严提升',
 }
 
+/**
+ * 判断整单是否「一条能识别的语句都没有」。
+ *
+ * <p><b>为什么需要</b>：服务端解析失败的语句会被 fail-safe 当成 OTHER + 高危
+ * （保守设计，避免解析不了就放行）。但这类内容（例如只写了 `*`、半截 SQL）
+ * 根本不是可提交的变更 —— 若前端照单全收，会把「高危及需 N 人审批」这种
+ * 莫名其妙的结论带到提单页，用户完全不知道自己哪里做错了。
+ *
+ * <p>只要还有一条能被识别（SELECT/UPDATE/DELETE/INSERT/DDL），就照常走判定；
+ * 只有<b>全部</b>都解析失败时才认定是语法问题。
+ */
+export function isUnparsableStmts(a: { stmts: StmtAssessItem[] } | null | undefined): boolean {
+  if (!a || !a.stmts.length) return false
+  return a.stmts.every((s) => {
+    const d = s.judgeDetail as Record<string, unknown> | null
+    return !!d && d.parseFailed === true
+  })
+}
+
 /** 时间线条目的动作中文 */
 export const FLOW_ACTION: Record<string, string> = {
   SUBMIT: '提交工单',

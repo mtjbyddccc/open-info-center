@@ -25,6 +25,7 @@ import queryApi, { sha256Hex, type CostConfirmPayload, type QueryHistoryItem } f
 import ticketApi, {
   RULE_LABEL,
   STMT_CLASS,
+  isUnparsableStmts,
   type Assessment as SrvAssessment,
 } from '@/api/ticket'
 import { assess } from '@/core/assess'
@@ -409,11 +410,49 @@ function onTabMouseDown(e: MouseEvent, id: number) {
  */
 const selText = ref('')
 
-/** 实际要执行/判定的 SQL：有选中就用选中，否则用全文 */
-const runText = computed(() => (selText.value.trim() ? selText.value : sqlText.value))
+/**
+ * 选区内容是否「看起来是一条完整的 SQL」。
+ *
+ * <p><b>为什么需要</b>：CodeMirror 的选区在编辑器<b>失焦后依然保留</b>
+ * （只是视觉上不再高亮）。而「点表名→生成查询」会把 `*` 选中当作占位符，
+ * 用户点「执行」时编辑器失焦、选区看不见了，但内部选区还是 `*` ——
+ * 结果执行的是 `*`：既跑不出东西，又会被服务端判成「OTHER 高危」，
+ * 弹出一个莫名其妙的拦截窗。用户的主观感受就是「我没选中，怎么就执行了 `*`」。
+ *
+ * <p>这里只用「是否以 SQL 主干关键字开头」做粗筛：<b>不是等级判定</b>
+ * （判定仍然全部在服务端），只用来决定「这个残留选区该不该忽略」。
+ */
+function looksLikeCompleteSql(s: string): boolean {
+  const t = s.trim()
+  if (!t) return false
+  return /^(select|with|insert|update|delete|merge|alter|drop|create|truncate|declare|exec|execute|call|show|desc|describe|explain|use|set|begin|commit|rollback)\b/i.test(
+    t,
+  )
+}
 
-/** 当前是否有选中片段（模板据此提示「只执行选中部分」） */
-const hasSelection = computed(() => !!selText.value.trim())
+/**
+ * 实际要执行 / 判定的 SQL。
+ *
+ * <p>有「有效选区」就用选区，否则用全文。两个刻意的取舍：
+ * <ol>
+ *   <li><b>选区必须是完整语句</b>：残留占位符（`*`）、半截语句一律忽略并回退全文。
+ *       否则「点表名 → 直接点执行」会跑 `*`，用户完全无法理解发生了什么；</li>
+ *   <li><b>收在此处统一定义</b>：语句识别（`stmts`）、变更条数（`writeCount`）、
+ *       执行、拦截弹窗全部读它，保证「看到什么就执行什么」不会各说各话。</li>
+ * </ol>
+ */
+const runText = computed(() => {
+  const sel = selText.value
+  return sel.trim() && looksLikeCompleteSql(sel) ? sel : sqlText.value
+})
+
+/** 当前是否有「有效」选中片段（模板据此提示「只执行选中部分」） */
+const hasSelection = computed(() => !!selText.value.trim() && looksLikeCompleteSql(selText.value))
+
+/** 是否有被忽略的残留选区（用于在页面上提示，而不是悄悄忽略） */
+const staleSelection = computed(
+  () => !!selText.value.trim() && !looksLikeCompleteSql(selText.value) && !!sqlText.value.trim(),
+)
 
 /** 编辑器选区变化（含光标移动清空选区） */
 function onSelectionChange(t: string) {
@@ -825,21 +864,43 @@ let pendingSql = ''
 
 async function runSQL() {
   if (running.value) return
+
+  /*
+   * 残留选区处理（必须先做，否则后面全错）。
+   *
+   * 场景：点表名生成 `SELECT TOP 100 * FROM ...` 并自动选中 `*`；
+   * 用户点「执行」时编辑器失焦、选区看不见，但选区内容仍是 `*`。
+   * 若不处理，就会「执行 `*`」→ 服务端判 OTHER 高危 → 弹出误导性的拦截窗。
+   *
+   * 处理：选区不像完整 SQL（如 `*`、单个词、半截语句）时忽略选区、执行全文，
+   * 并明确告知用户「刚才那个不是有效选区」。
+   */
+  let usedSelection = hasSelection.value
+  if (usedSelection && !looksLikeCompleteSql(selText.value)) {
+    const brief = selText.value.trim().slice(0, 30)
+    pushMsg(
+      `[忽略选区] 「${brief}」不是完整语句（多半是点表名后自动选中的占位符 *），` +
+        `本次改为执行编辑器全文`,
+    )
+    toast('编辑器里残留的选区不是完整语句，已改为执行全文', 'warn')
+    usedSelection = false
+  }
+
   // 有选中就只执行选中部分（数据库客户端通行语义：选中一句 F5 只跑那一句）
-  const text = runText.value.trim()
+  const text = (usedSelection ? selText.value : sqlText.value).trim()
   if (!text) {
-    return toast(selText.value ? '选中的内容为空' : '请输入 SQL', 'warn')
+    return toast(usedSelection ? '选中的内容为空' : '请输入 SQL', 'warn')
   }
 
   // 有选区时交代一句，避免用户以为整篇都跑了
-  if (selText.value.trim()) {
+  if (usedSelection) {
     pushMsg(`[选中执行] 本次只执行选中的 ${stmts.value.length} 条语句，其余内容不动`)
   }
 
   const dsId = dsIdByCode.value[curDs.value]
   if (dsId == null) return toast('数据源未加载完成，请稍后重试', 'warn')
 
-  const writes = writeCount.value
+  const writes = usedSelection ? classify(text).filter((s) => !s.readonly).length : writeCount.value
 
   /*
    * 路径 ③：L1 开发测试库 + 含变更
@@ -856,6 +917,32 @@ async function runSQL() {
     statusText.value = '判定中…'
     try {
       const a = await ticketApi.assess(dsId, text)
+
+      /*
+       * 语法就没解析出来（例如只写了 `*`、半截 SQL）：
+       * 服务端为保守会把这类内容 fail-safe 成「高危变更」，但直接拿它去提单
+       * 只会让用户看到「高危及需 1 人审批」这种莫名其妙的结论。
+       * 这里明确告知是 SQL 不完整，并停在原地。
+       */
+      if (isUnparsableStmts(a)) {
+        const brief = text.length > 60 ? text.slice(0, 60) + '…' : text
+        pushMsg(`[语法错误] 无法解析：${brief}（需是完整可执行的 SQL）`)
+        /*
+         * 最常见的情况：点表名生成的模板会自动选中 `*`，用户没注意就按了执行，
+         * 于是跑的是「`*`」而不是整条 SELECT。这里把出路直接讲清楚，
+         * 否则用户只会看到一句「无法解析」，不知道该改哪里。
+         */
+        if (hasSelection.value) {
+          toast(
+            `当前只执行了选中的「${brief}」，它不是一个完整语句。若要执行整篇 SQL，请先取消编辑器选区（点一下空白处）再执行。`,
+            'warn',
+          )
+        } else {
+          toast('SQL 无法解析，请补全成完整可执行的语句再执行（如 SELECT / UPDATE / DELETE / INSERT）', 'warn')
+        }
+        statusText.value = '就绪'
+        return
+      }
 
       // 需要审批：不在工作台硬提，直接带去新建工单页（那里能选审核人）
       if (a.minApprovers > 0) {
@@ -993,6 +1080,9 @@ const srvAssess = ref<SrvAssessment | null>(null)
 const srvAssessLoading = ref(false)
 const srvAssessError = ref('')
 
+/** 拦截弹窗里服务端预检的「无法解析」状态（用于禁用「转为工单」） */
+const srvUnparsable = computed(() => isUnparsableStmts(srvAssess.value))
+
 /** 打开拦截弹窗时向服务端要真实判定 */
 async function openBlock() {
   blockShow.value = true
@@ -1000,6 +1090,7 @@ async function openBlock() {
   srvAssessError.value = ''
 
   const dsId = dsIdByCode.value[curDs.value]
+  // runText 已经是「有效选区或全文」，弹窗与「转为工单」必须用同一份
   const sql = runText.value.trim()
   if (dsId == null || !sql) {
     srvAssessError.value = '数据源或 SQL 为空，无法预检'
@@ -1009,6 +1100,20 @@ async function openBlock() {
   srvAssessLoading.value = true
   try {
     srvAssess.value = await ticketApi.assess(dsId, sql)
+    /*
+     * 整单都解析不出来（典型是只写了 `*`、半截 SQL）：
+     * 这时候弹「已拦截：包含变更语句 / 2 名审核人」完全是误导 ——
+     * 用户写的并不是一个变更，而是根本没写完。关掉弹窗、直说问题在哪。
+     */
+    if (isUnparsableStmts(srvAssess.value)) {
+      blockShow.value = false
+      const brief = sql.length > 60 ? sql.slice(0, 60) + '…' : sql
+      pushMsg(`[语法错误] 无法解析：${brief}（需是完整可执行的 SQL）`)
+      toast(
+        '当前内容不是完整可执行的 SQL，无法判定也无法提工单；请补全后再执行（如 SELECT / UPDATE / DELETE / INSERT）',
+        'warn',
+      )
+    }
   } catch (e) {
     srvAssessError.value = e instanceof Error ? e.message : '服务端预检失败'
   } finally {
@@ -1033,7 +1138,7 @@ const srvApprovalText = computed(() => {
 
 function blockToTicket() {
   blockShow.value = false
-  // 带上「实际要执行的那段」—— 有选区就是选区，否则是全文
+  // 带上「实际要执行的那段」：runText 已排除残留占位符选区（如 `*`）
   router.push({ name: 'ticket-new', query: { sql: runText.value, ds: curDs.value } })
 }
 
@@ -1762,7 +1867,12 @@ async function reloadDatasources() {
       <template #footer>
         <button class="btn" @click="blockShow = false">返回修改</button>
         <button class="btn" @click="blockToGrant">申请此范围权限</button>
-        <button class="btn btn-primary" :disabled="srvAssessLoading" @click="blockToTicket">
+        <button
+          class="btn btn-primary"
+          :disabled="srvAssessLoading || srvUnparsable"
+          :title="srvUnparsable ? 'SQL 无法解析，请先补全语句' : ''"
+          @click="blockToTicket"
+        >
           转为工单，提交审核 →
         </button>
       </template>

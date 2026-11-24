@@ -1,6 +1,6 @@
 package cn.infocenter.ticket;
 
-import cn.infocenter.common.crypto.AesGcm;
+import cn.infocenter.common.crypto.SecretCodec;
 import cn.infocenter.config.CredentialProperties;
 import cn.infocenter.domain.entity.DsCredential;
 import cn.infocenter.domain.entity.DsDatasource;
@@ -94,16 +94,10 @@ public class TicketExecutor {
                     "该数据源的变更账号已停用，请管理员处理");
         }
         String key = credentialProperties == null ? null : credentialProperties.getKey();
-        if (key == null || key.isBlank()) {
-            return failAll(sqls, "KEY_MISSING",
-                    "服务端未配置凭证主密钥（INFOCENTER_CREDENTIAL_KEY），无法解密变更账号");
-        }
         try {
-            byte[] raw = AesGcm.decrypt(
-                    AesGcm.decodeKey(key), cred.getSecretIv(), cred.getSecretCipher());
-            password = new String(raw, StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            return failAll(sqls, "CRED_DECRYPT_FAILED", "变更账号凭证解密失败：" + brief(e));
+            password = SecretCodec.decode(cred.getSecretKeyId(), cred.getSecretIv(), cred.getSecretCipher(), key);
+        } catch (SecretCodec.SecretUnavailableException e) {
+            return failAll(sqls, "CRED_DECRYPT_FAILED", e.getMessage());
         }
 
         // ② 连接目标库

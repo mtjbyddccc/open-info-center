@@ -22,6 +22,7 @@ import dsApi, { type DsView } from '@/api/ds'
 import ticketApi, {
   RULE_LABEL,
   STMT_CLASS,
+  isUnparsableStmts,
   type Assessment,
   type AuditorPool,
 } from '@/api/ticket'
@@ -115,6 +116,14 @@ const exempt = computed(
   () => !!precheck.value && (precheck.value.minApprovers === 0 || precheck.value.whitelistHit),
 )
 
+/**
+ * 预检结果里一条能识别的语句都没有（比如从工作台误带过来的 `*`）。
+ *
+ * 这种内容服务端会 fail-safe 判成「高危变更 + 需 N 人审批」，但实际是不可执行的东西，
+ * 不能让它提交出去 —— 必须在预检结果里就把原因说清楚，并拦住提交按钮。
+ */
+const unparsable = computed(() => isUnparsableStmts(precheck.value))
+
 const classOf = (s?: string | null) => (s && STMT_CLASS[s]) || { t: s || '—', c: 'gray' }
 const ruleText = (code: string) => RULE_LABEL[code] || code
 
@@ -162,7 +171,9 @@ async function runPrecheck() {
   checking.value = true
   try {
     precheck.value = await ticketApi.assess(dsId.value, sql.value)
-    if (precheck.value.writeCount === 0) {
+    if (isUnparsableStmts(precheck.value)) {
+      toast('SQL 无法解析：请填写完整可执行的语句（如 SELECT / UPDATE / DELETE / INSERT）', 'warn')
+    } else if (precheck.value.writeCount === 0) {
       toast('当前 SQL 全是只读语句，工单至少需要 1 条变更语句', 'warn')
     } else {
       toast('预检完成')
@@ -183,6 +194,9 @@ function submit() {
   if (!reason.value.trim()) return toast('请填写变更原因', 'warn')
   if (!sql.value.trim()) return toast('请填写变更 SQL', 'warn')
   if (!precheck.value) return toast('请先运行预检', 'warn')
+  if (unparsable.value) {
+    return toast('SQL 无法解析，请先补全成完整可执行的语句（如 SELECT / UPDATE / DELETE / INSERT）', 'warn')
+  }
   if (precheck.value.writeCount === 0) return toast('工单内至少需要 1 条变更语句', 'warn')
 
   // 免审批时无需选人；需要审批时按服务端给出的下限校验（服务端会再校验一次）
@@ -368,6 +382,23 @@ onMounted(async () => {
                 <span style="font-size: 12px">服务端将独立解析 SQL（不信任客户端结论）</span>
               </div>
               <template v-else>
+                <!--
+                  整单一条能识别的语句都没有：服务端会保守判成「OTHER 高危」，
+                  那是 fail-safe 的结果，不是真的高危变更。这里必须把真正原因讲清楚，
+                  否则用户会以为自己写了什么危险的东西。
+                -->
+                <div v-if="unparsable" class="item err" style="margin-bottom: 8px">
+                  <b style="flex: none">语法</b>
+                  <span>
+                    <b>SQL 无法解析</b>，请补全成完整可执行的语句
+                    （如 <code>SELECT …</code> / <code>UPDATE 表 SET … WHERE …</code>）后再预检。
+                    <br />
+                    <span style="font-size: 11.5px; color: var(--text-3)">
+                      当前提交已被禁用 —— 一条语句都识别不出来时，判定结果不可信
+                    </span>
+                  </span>
+                </div>
+
                 <div class="blast" :class="precheck.stmtClass === 'HIGH_RISK' ? 'L1' : precheck.stmtClass === 'NORMAL' ? 'L2' : 'L3'">
                   <div class="bh">判定结论</div>
                   <div class="bm">
@@ -445,7 +476,12 @@ onMounted(async () => {
           <div class="card">
             <div class="card-body" style="display: flex; gap: 8px; justify-content: flex-end">
               <button class="btn" @click="router.push({ name: 'tickets' })">取消</button>
-              <button class="btn btn-primary" :disabled="submitting || checking" @click="submit">
+              <button
+                class="btn btn-primary"
+                :disabled="submitting || checking || unparsable"
+                :title="unparsable ? 'SQL 无法解析，请先补全语句' : ''"
+                @click="submit"
+              >
                 {{ submitting ? '提交中…' : '提交审核' }}
               </button>
             </div>
