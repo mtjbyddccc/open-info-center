@@ -12,6 +12,7 @@ import cn.infocenter.security.LoginUser;
 import cn.infocenter.ticket.TicketExecutor.ExecOutcome;
 import cn.infocenter.ticket.TicketExecutor.StmtResult;
 import cn.infocenter.ticket.assess.DangerRules;
+import cn.infocenter.ticket.assess.SecLevelRule;
 import cn.infocenter.ticket.assess.SqlAssessor;
 import cn.infocenter.ticket.assess.SqlParseItem;
 import cn.infocenter.ticket.dto.TicketDtos.*;
@@ -65,6 +66,7 @@ public class TicketService {
     private final TicketExecutor executor;
     private final ObjectMapper objectMapper;
     private final InfocenterProperties infocenterProps;
+    private final SecLevelRule secLevelRule;
 
     /** 重复提交冷却：userId|dsId|hash → 上次提交时间戳 */
     private final Map<String, Long> lastSubmitAt = new java.util.concurrent.ConcurrentHashMap<>();
@@ -81,7 +83,8 @@ public class TicketService {
                          AuditService auditService,
                          TicketExecutor executor,
                          ObjectMapper objectMapper,
-                         InfocenterProperties infocenterProps) {
+                         InfocenterProperties infocenterProps,
+                         SecLevelRule secLevelRule) {
         this.ticketMapper = ticketMapper;
         this.ticketSqlMapper = ticketSqlMapper;
         this.approverMapper = approverMapper;
@@ -95,6 +98,7 @@ public class TicketService {
         this.executor = executor;
         this.objectMapper = objectMapper;
         this.infocenterProps = infocenterProps;
+        this.secLevelRule = secLevelRule;
     }
 
     // ==================================================================
@@ -168,11 +172,13 @@ public class TicketService {
             }
         }
 
-        // 写语句的表级授权闸门（具体表行优先于 * 行）
+        // 写语句的表级授权闸门（具体表行优先于 * 行）+ 敏感表匹配
         int writeCount = 0;
         boolean allWhitelistHit = true;
         Set<String> ruleCodes = new LinkedHashSet<>();
         boolean fullTable = false;
+        // 敏感表：逐条写语句匹配表级分级（表级为主，无记录按库）
+        SecurityLevel wholeSecLevel = null;
         for (SqlParseItem it : items) {
             ruleCodes.addAll(it.dangerRuleCodes);
             if (it.statementType == StatementType.SELECT) {
@@ -186,6 +192,15 @@ public class TicketService {
             if ((it.statementType == StatementType.UPDATE || it.statementType == StatementType.DELETE)
                     && (!it.hasWhere || it.isTautology)) {
                 fullTable = true;
+            }
+            // 敏感表匹配：命中即记录等级（整单取最严），判定依据进 judgeDetail
+            SecTableLevel secRow = secLevelRule.find(ds.getId(), ds.getDbName(), it.targetTable);
+            if (secRow != null && secRow.getSecurityLevel() != null) {
+                it.judgeDetail.put("securityLevel", secRow.getSecurityLevel().name());
+                it.judgeDetail.put("secCrossCenter", !SecLevelRule.isInternalUser(secRow, user.centerName()));
+                if (wholeSecLevel == null || secRow.getSecurityLevel().rank() > wholeSecLevel.rank()) {
+                    wholeSecLevel = secRow.getSecurityLevel();
+                }
             }
         }
 
@@ -203,6 +218,32 @@ public class TicketService {
             requireOwner = Boolean.TRUE.equals(row.getRequireOwner());
         }
 
+        // 敏感表就高提升（表级为主：有记录以表级为准，只升不降）。
+        // 逐条命中行取最严提升档：任一语句是 L4 → 整单 ≥2 人 + Owner；
+        // L3 → ≥1 人。跨中心成员命中 L2 也提到 L3 档（工单必经）。
+        if (wholeSecLevel != null) {
+            int secMinApprovers = 0;
+            boolean secRequireOwner = false;
+            for (SqlParseItem it : items) {
+                if (it.statementType == StatementType.SELECT
+                        || !it.judgeDetail.containsKey("securityLevel")) {
+                    continue;
+                }
+                SecTableLevel secRow = secLevelRule.find(ds.getId(), ds.getDbName(), it.targetTable);
+                boolean internal = SecLevelRule.isInternalUser(secRow, user.centerName());
+                SecLevelRule.Upgrade one = SecLevelRule.judgeChangeUpgrade(secRow, internal);
+                if (one != null) {
+                    secMinApprovers = Math.max(secMinApprovers, one.minApprovers());
+                    secRequireOwner = secRequireOwner || one.requireOwner();
+                }
+            }
+            if (secMinApprovers > 0) {
+                minApprovers = Math.max(minApprovers, secMinApprovers);
+                requireOwner = requireOwner || secRequireOwner;
+                ruleCodes.add("SEC_LEVEL_RISK");
+            }
+        }
+
         // 放行命中 ⇒ 免审（whitelistEnabled=false 时 matcher 为 null，item.whitelistHit 恒 false，此分支不触发）
         boolean whitelistHit = writeCount > 0 && allWhitelistHit && whitelistEnabled;
         if (whitelistHit) {
@@ -213,15 +254,17 @@ public class TicketService {
         List<StmtAssessItem> stmtViews = new ArrayList<>();
         for (SqlParseItem it : items) {
             boolean whereNotApplicable = Boolean.TRUE.equals(it.judgeDetail.get("whereNotApplicable"));
+            Object secLevel = it.judgeDetail.get("securityLevel");
             stmtViews.add(new StmtAssessItem(
                     it.seqNo, it.sqlText,
                     it.statementType.name(), it.stmtClass.name(),
                     it.targetTable, it.readTables,
-                    it.hasWhere, it.isTautology, whereNotApplicable, null,
+                    it.hasWhere, it.isTautology, whereNotApplicable,
+                    secLevel == null ? null : String.valueOf(secLevel), null,
                     List.copyOf(it.dangerRuleCodes), it.whitelistHit, it.judgeDetail));
         }
         Assessment assessment = new Assessment(stmtViews, items.size(), whole.name(), minApprovers, requireOwner,
-                null, null, fullTable, List.copyOf(ruleCodes), whitelistHit, writeCount);
+                null, null, fullTable, List.copyOf(ruleCodes), whitelistHit, writeCount, wholeSecLevel == null ? null : wholeSecLevel.name());
         return new AssessResult(assessment, items);
     }
 
@@ -1135,6 +1178,7 @@ public class TicketService {
                     s.getTargetTable(),
                     Boolean.TRUE.equals(s.getHasWhere()), Boolean.TRUE.equals(s.getIsTautology()),
                     judgeDetailFlag(s.getJudgeDetail(), "whereNotApplicable"),
+                    judgeDetailText(s.getJudgeDetail(), "securityLevel"),
                     s.getEstAffectedRows(), s.getEstScanRows(),
                     toStringList(s.getDangerRuleCodes()),
                     s.getExecStatus() == null ? null : s.getExecStatus().name(),
@@ -1270,18 +1314,29 @@ public class TicketService {
         }
     }
 
-    /** 从 judge_detail JSON 中取布尔标记（不存在 / 解析失败返回 false） */
+    /** 从 judge_detail JSON 取布尔标记（不存在 / 解析失败返回 false） */
     private boolean judgeDetailFlag(String judgeDetailJson, String key) {
-        if (judgeDetailJson == null || judgeDetailJson.isBlank()) {
-            return false;
+        Map<String, Object> m = judgeDetailMap(judgeDetailJson);
+        return m != null && Boolean.TRUE.equals(m.get(key));
+    }
+
+    /** 从 judge_detail JSON 取字符串标记（如 securityLevel） */
+    private String judgeDetailText(String json, String key) {
+        Map<String, Object> m = judgeDetailMap(json);
+        Object v = m == null ? null : m.get(key);
+        return v == null ? null : String.valueOf(v);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> judgeDetailMap(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
         }
         try {
-            Map<String, Object> m = objectMapper.readValue(judgeDetailJson,
-                    new TypeReference<Map<String, Object>>() {
-                    });
-            return Boolean.TRUE.equals(m.get(key));
+            return objectMapper.readValue(json, new TypeReference<Map<String, Object>>() {
+            });
         } catch (Exception e) {
-            return false;
+            return null;
         }
     }
 

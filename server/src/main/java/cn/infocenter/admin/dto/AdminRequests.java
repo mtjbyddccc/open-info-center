@@ -5,6 +5,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.util.List;
@@ -217,5 +218,94 @@ public final class AdminRequests {
             Boolean notifyAuditors,
             Boolean enabled,
             @NotBlank(message = "缺少调整原因") String reason) {
+    }
+
+    /**
+     * 新增 / 编辑敏感表分级（V12）。
+     *
+     * <p>等级与分项依据都是 L1~L4 字面值；分项为空 = 无该部分（原文档「否」）。
+     *
+     * @param dsId         数据源 id（库未纳管时 null，仅作台账）
+     * @param dbName       库名（dsId 为空时必填）
+     * @param tableName    表名（保存前归一为小写）
+     * @param securityLevel 最终安全等级 L1~L4（须 ≥ 三个分项就高）
+     */
+    public static class SecLevelUpsertRequest {
+        @Min(value = 1, message = "dsId 非法")
+        private Long dsId;
+        @Size(max = 128, message = "dbName 超长")
+        private String dbName;
+        @NotBlank(message = "缺少表名")
+        @Size(max = 128, message = "tableName 超长")
+        private String tableName;
+        @Size(max = 255, message = "tableComment 超长")
+        private String tableComment;
+        @Size(max = 64, message = "systemName 超长")
+        private String systemName;
+        @NotBlank(message = "缺少安全等级")
+        @Pattern(regexp = "L[1-4]", message = "securityLevel 只能是 L1~L4")
+        private String securityLevel;
+        @Pattern(regexp = "L[2-4]", message = "分项依据只能是 L2/L3/L4 或空")
+        private String hasPersonalInfo;
+        @Pattern(regexp = "L[2-4]", message = "分项依据只能是 L2/L3/L4 或空")
+        private String hasSensitiveInfo;
+        @Pattern(regexp = "L[2-4]", message = "分项依据只能是 L2/L3/L4 或空")
+        private String hasTradeSecret;
+        @Size(max = 255, message = "securityRemark 超长")
+        private String securityRemark;
+        @Size(max = 100, message = "centerName 超长")
+        private String centerName;
+        @Size(max = 50, message = "deptCode 超长")
+        private String deptCode;
+        @Size(max = 8, message = "opsLevel 非法")
+        @Pattern(regexp = "L[1-4]", message = "opsLevel 只能是 L1~L4 或空")
+        private String opsLevel;
+        @Size(max = 8, message = "opsImpact 非法")
+        private String opsImpact;
+        @Size(max = 8, message = "opsRecover 非法")
+        private String opsRecover;
+        @Size(max = 255, message = "remark 超长")
+        private String remark;
+
+        public Long dsId() { return dsId; }
+        public void setDsId(Long v) { this.dsId = v; }
+        public String dbName() { return dbName; }
+        public void setDbName(String v) { this.dbName = v; }
+        public String tableName() { return tableName; }
+        public void setTableName(String v) { this.tableName = v; }
+        public String tableComment() { return tableComment; }
+        public void setTableComment(String v) { this.tableComment = v; }
+        public String systemName() { return systemName; }
+        public void setSystemName(String v) { this.systemName = v; }
+        public String securityLevel() { return securityLevel; }
+        public void setSecurityLevel(String v) { this.securityLevel = v; }
+        public String hasPersonalInfo() { return hasPersonalInfo; }
+        public void setHasPersonalInfo(String v) { this.hasPersonalInfo = v; }
+        public String hasSensitiveInfo() { return hasSensitiveInfo; }
+        public void setHasSensitiveInfo(String v) { this.hasSensitiveInfo = v; }
+        public String hasTradeSecret() { return hasTradeSecret; }
+        public void setHasTradeSecret(String v) { this.hasTradeSecret = v; }
+        public String securityRemark() { return securityRemark; }
+        public void setSecurityRemark(String v) { this.securityRemark = v; }
+        public String centerName() { return centerName; }
+        public void setCenterName(String v) { this.centerName = v; }
+        public String deptCode() { return deptCode; }
+        public void setDeptCode(String v) { this.deptCode = v; }
+        public String opsLevel() { return opsLevel; }
+        public void setOpsLevel(String v) { this.opsLevel = v; }
+        public String opsImpact() { return opsImpact; }
+        public void setOpsImpact(String v) { this.opsImpact = v; }
+        public String opsRecover() { return opsRecover; }
+        public void setOpsRecover(String v) { this.opsRecover = v; }
+        public String remark() { return remark; }
+        public void setRemark(String v) { this.remark = v; }
+    }
+
+    /**
+     * 启停敏感表分级行（V12）。
+     */
+    public record SecLevelToggleRequest(
+            @NotBlank(message = "缺少状态") @Pattern(regexp = "ACTIVE|DISABLED", message = "status 只能是 ACTIVE / DISABLED")
+            String status) {
     }
 }

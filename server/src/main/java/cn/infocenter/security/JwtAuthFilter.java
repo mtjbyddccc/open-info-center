@@ -124,12 +124,13 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             return;
         }
 
-        // 用库里的最新姓名 / 部门覆盖令牌快照（改名换部门后立即生效）
+        // 用库里的最新姓名 / 部门 / 中心覆盖令牌快照（改名换部门后立即生效）
         LoginUser user = new LoginUser(
                 dbUser.getId(),
                 dbUser.getWecomUserid(),
                 dbUser.getName(),
                 dbUser.getDeptName(),
+                dbUser.getCenterName(),
                 tokenUser.roles(),
                 tokenUser.perms(),
                 version);

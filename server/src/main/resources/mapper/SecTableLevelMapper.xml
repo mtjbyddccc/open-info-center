@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.infocenter.mapper.SecTableLevelMapper">
+
+    <!-- 列清单（等级分项字段与最终等级都是 VARCHAR，实体侧统一映射为 SecurityLevel 枚举） -->
+    <sql id="cols">
+        `id`, `ds_id`, `db_name`, `table_name`, `table_comment`, `system_name`,
+        `security_level`, `has_personal_info`, `has_sensitive_info`, `has_trade_secret`,
+        `security_remark`, `center_name`, `dept_code`,
+        `ops_level`, `ops_impact`, `ops_recover`, `status`, `remark`,
+        `updated_by`, `created_at`, `updated_at`
+    </sql>
+
+    <!-- SecurityLevel 枚举：默认 EnumTypeHandler 按 name() 映射，DB 字面值即 L1~L4 -->
+    <resultMap id="secMap" type="cn.infocenter.domain.entity.SecTableLevel">
+        <id property="id" column="id"/>
+        <result property="dsId" column="ds_id"/>
+        <result property="dbName" column="db_name"/>
+        <result property="tableName" column="table_name"/>
+        <result property="tableComment" column="table_comment"/>
+        <result property="systemName" column="system_name"/>
+        <result property="securityLevel" column="security_level"/>
+        <result property="hasPersonalInfo" column="has_personal_info"/>
+        <result property="hasSensitiveInfo" column="has_sensitive_info"/>
+        <result property="hasTradeSecret" column="has_trade_secret"/>
+        <result property="securityRemark" column="security_remark"/>
+        <result property="centerName" column="center_name"/>
+        <result property="deptCode" column="dept_code"/>
+        <result property="opsLevel" column="ops_level"/>
+        <result property="opsImpact" column="ops_impact"/>
+        <result property="opsRecover" column="ops_recover"/>
+        <result property="status" column="status"/>
+        <result property="remark" column="remark"/>
+        <result property="updatedBy" column="updated_by"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <!--
+      判定链路匹配：优先 ds_id 精确命中；未命中回退 ds_id IS NULL 的台账行。
+      两段用 UNION ALL + LIMIT 保证最多一行；只取 ACTIVE。
+    -->
+    <!-- 等级分项与最终等级都是 VARCHAR(L1~L4)，EnumTypeHandler 按 name() 直接映射 -->
+    <resultMap id="secMap" type="cn.infocenter.domain.entity.SecTableLevel">
+        <id property="id" column="id"/>
+        <result property="dsId" column="ds_id"/>
+        <result property="dbName" column="db_name"/>
+        <result property="tableName" column="table_name"/>
+        <result property="tableComment" column="table_comment"/>
+        <result property="systemName" column="system_name"/>
+        <result property="securityLevel" column="security_level"/>
+        <result property="hasPersonalInfo" column="has_personal_info"/>
+        <result property="hasSensitiveInfo" column="has_sensitive_info"/>
+        <result property="hasTradeSecret" column="has_trade_secret"/>
+        <result property="securityRemark" column="security_remark"/>
+        <result property="centerName" column="center_name"/>
+        <result property="deptCode" column="dept_code"/>
+        <result property="opsLevel" column="ops_level"/>
+        <result property="opsImpact" column="ops_impact"/>
+        <result property="opsRecover" column="ops_recover"/>
+        <result property="status" column="status"/>
+        <result property="remark" column="remark"/>
+        <result property="updatedBy" column="updated_by"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <!--
+      判定链路匹配：优先 ds_id 精确命中；未命中回退 ds_id IS NULL 的台账行。
+      两段 UNION ALL 保证最多一行；只取 ACTIVE。
+    -->
+    <select id="selectActive" resultMap="secMap">
+        (SELECT <include refid="cols"/>
+         FROM `sec_table_level`
+         WHERE `ds_id` = #{dsId} AND `db_name` = #{dbName} AND `table_name` = #{tableName}
+           AND `status` = 'ACTIVE'
+         LIMIT 1)
+        UNION ALL
+        (SELECT <include refid="cols"/>
+         FROM `sec_table_level`
+         WHERE `ds_id` IS NULL AND `db_name` = #{dbName} AND `table_name` = #{tableName}
+           AND `status` = 'ACTIVE'
+         LIMIT 1)
+        LIMIT 1
+    </select>
+
+    <!-- 管理台分页：dsId=-1 表示只看台账行（ds_id IS NULL） -->
+    <sql id="pageWhere">
+        <where>
+            <if test="dsId != null and dsId == -1">
+                AND `ds_id` IS NULL
+            </if>
+            <if test="dsId != null and dsId != -1">
+                AND `ds_id` = #{dsId}
+            </if>
+            <if test="level != null and level != ''">
+                AND `security_level` = #{level}
+            </if>
+            <if test="keyword != null and keyword != ''">
+                AND (`table_name` LIKE CONCAT('%', #{keyword}, '%')
+                     OR `table_comment` LIKE CONCAT('%', #{keyword}, '%')
+                     OR `system_name` LIKE CONCAT('%', #{keyword}, '%'))
+            </if>
+        </where>
+    </sql>
+
+    <select id="selectPage" resultMap="secMap">
+        SELECT <include refid="cols"/>
+        FROM `sec_table_level`
+        <include refid="pageWhere"/>
+        ORDER BY `db_name`, `table_name`
+        LIMIT #{offset}, #{size}
+    </select>
+
+    <select id="countPage" resultType="long">
+        SELECT COUNT(*) FROM `sec_table_level`
+        <include refid="pageWhere"/>
+    </select>
+
+    <select id="selectById" resultMap="secMap">
+        SELECT <include refid="cols"/> FROM `sec_table_level` WHERE `id` = #{id}
+    </select>
+
+    <select id="selectByUniqueKey" resultMap="secMap">
+        SELECT <include refid="cols"/>
+        FROM `sec_table_level`
+        <where>
+            `db_name` = #{dbName} AND `table_name` = #{tableName}
+            <choose>
+                <when test="dsId != null">AND `ds_id` = #{dsId}</when>
+                <otherwise>AND `ds_id` IS NULL</otherwise>
+            </choose>
+        </where>
+        LIMIT 1
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `sec_table_level`
+          (`ds_id`, `db_name`, `table_name`, `table_comment`, `system_name`,
+           `security_level`, `has_personal_info`, `has_sensitive_info`, `has_trade_secret`,
+           `security_remark`, `center_name`, `dept_code`,
+           `ops_level`, `ops_impact`, `ops_recover`,
+           `status`, `remark`, `updated_by`)
+        VALUES
+          (#{dsId}, #{dbName}, #{tableName}, #{tableComment}, #{systemName},
+           #{securityLevel}, #{hasPersonalInfo}, #{hasSensitiveInfo}, #{hasTradeSecret},
+           #{securityRemark}, #{centerName}, #{deptCode},
+           #{opsLevel}, #{opsImpact}, #{opsRecover},
+           COALESCE(#{status}, 'ACTIVE'), #{remark}, #{updatedBy})
+    </insert>
+
+    <update id="update">
+        UPDATE `sec_table_level`
+        SET `ds_id` = #{dsId},
+            `db_name` = #{dbName},
+            `table_name` = #{tableName},
+            `table_comment` = #{tableComment},
+            `system_name` = #{systemName},
+            `security_level` = #{securityLevel},
+            `has_personal_info` = #{hasPersonalInfo},
+            `has_sensitive_info` = #{hasSensitiveInfo},
+            `has_trade_secret` = #{hasTradeSecret},
+            `security_remark` = #{securityRemark},
+            `center_name` = #{centerName},
+            `dept_code` = #{deptCode},
+            `ops_level` = #{opsLevel},
+            `ops_impact` = #{opsImpact},
+            `ops_recover` = #{opsRecover},
+            `remark` = #{remark},
+            `updated_by` = #{updatedBy}
+        WHERE `id` = #{id}
+    </update>
+
+    <!-- 幂等启停：状态相同时 MySQL 返回 affected=0，语义上仍算成功 -->
+    <update id="updateStatus">
+        UPDATE `sec_table_level`
+        SET `status` = #{status}, `updated_by` = #{updatedBy}
+        WHERE `id` = #{id} AND `status` != #{status}
+    </update>
+
+</mapper>

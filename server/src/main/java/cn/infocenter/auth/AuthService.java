@@ -246,6 +246,7 @@ public class AuthService {
                 user.getUsername(),
                 user.getName(),
                 user.getDeptName(),
+                user.getCenterName(),
                 roleCodes,
                 List.copyOf(perms),
                 clientVersion);

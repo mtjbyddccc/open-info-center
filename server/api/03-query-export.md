@@ -1,9 +1,9 @@
 # 03 · 查询执行与导出管控接口契约
 
-> **版本** V1.1 ｜ **日期** 2026-11-13
+> **版本** V1.2 ｜ **日期** 2026-11-24
 > **覆盖**：工作台查询（服务端代执行）3 + 导出管控 3 = **6 个接口**。
 > **写入落点**：`audit_query_log`（V5）、`audit_export_log`（V5）、`ticket(biz_type='EXPORT')`（V4）。
-> **实现状态（2026-11-13）**：⏳ 本域 6 个接口**全部未实现**（查询代执行引擎与导出事件上报入口缺位；审计检索侧 `query-logs`/`export-logs` 已可查，但写入侧缺位意味着当前库里只有直改产生的记录）。
+> **实现状态（2026-11-24）**：✅ 本域 6 个接口**已全部实现**。V1.2 变更：① `/query/run` 新增**敏感表跨中心拦截**——非本中心成员查询 L2+ 敏感表 → `42203` 引导提工单（[05-admin §7](05-admin.md#7-敏感表分级v13-新增)）；② `/exports/check` **暂未接入**表级校验（见 [§3.1 说明](#31-导出前检查)）。
 
 ---
 
@@ -50,10 +50,11 @@
 
 1. 授权闸门：`can_query=1` 且数据源 `ENABLED`（→ `40302`）
 2. 解析：全部语句必须为 `SELECT`（含写语句 → `42202`，msg 引导「变更语句请走工单」）
-3. 成本熔断：`EXPLAIN` 预估扫描行数超阈值 → 返回 `42202` 并带 `data.confirmToken`（见失败语义）——客户端二次确认后携 token 重发
-4. 用 `RO_READONLY` 账号执行（`SET SESSION transaction_read_only=1`），超时 kill
-5. 写 `audit_query_log`（`source='SERVER'`，Phase 2 服务端代执行所以默认 `SERVER`；`eventTime=NOW(3)`）
-6. 慢查询（>5s）标记 `isSlow=1` 上报
+3. **敏感表跨中心拦截（V1.2）**：逐条语句解析出的目标表查 `sec_table_level`（表级为主，无记录按库 tier 现状）；登录人 `center_name` 与记录 `center_name` 不一致（跨中心成员）且表级等级 ≥ L2 → `42203`，msg 形如「表 xx 为秘密级数据（L3），跨部门获取需提交审批工单」。本中心成员与未命中清单的表不受影响
+4. 成本熔断：`EXPLAIN` 预估扫描行数超阈值 → 返回 `42202` 并带 `data.confirmToken`（见失败语义）——客户端二次确认后携 token 重发
+5. 用 `RO_READONLY` 账号执行（`SET SESSION transaction_read_only=1`），超时 kill
+6. 写 `audit_query_log`（`source='SERVER'`，Phase 2 服务端代执行所以默认 `SERVER`；`eventTime=NOW(3)`）
+7. 慢查询（>5s）标记 `isSlow=1` 上报
 
 **响应 `data`（QueryResult）**
 
@@ -75,7 +76,7 @@
 | 403 | 40302 | 数据源未授权（`can_query=0`）或已停用 |
 | 422 | 42201 | SQL 为空 |
 | 422 | 42202 | 混入写语句 / 超语句数上限 |
-| 422 | 42203 | EXPLAIN 扫描行数超熔断阈值且未带确认 token（`data` = `{confirmRequired: true, estScanRows, confirmToken}`，token 5 分钟有效） |
+| 422 | 42203 | **两种场景**：① EXPLAIN 扫描行数超熔断阈值且未带确认 token（`data` = `{confirmRequired: true, estScanRows, confirmToken}`，token 5 分钟有效）；② **V1.2 跨中心敏感表拦截**——非本中心成员查询 L2+ 敏感表（`data` 省略，msg 说明等级与「需提交审批工单」引导） |
 | 429 | 42901 | 超过单用户并发 1（FR-3.9） |
 | 500 | 50000 | 目标库连接失败（msg 含原因） |
 
@@ -135,6 +136,8 @@
 
 > Phase 1 没有敏感表清单（D15），导出管控**只有行数阈值一道**（`ds_datasource.export_row_threshold`，默认 10000）。
 > 超阈值走 `biz_type='EXPORT'` 工单审批（D10 复用工单表），审批人、状态机、流转日志全部复用 [02-tickets.md](02-tickets.md)。
+>
+> **V1.2 口径**：`sec_table_level` 表级分级清单已上线，但 **`/exports/check` 暂未接入表级跨中心校验**（仅 `/query/run` 已接）。当前导出管控仍只有行数阈值 + 查询授权两道；表级导出拦截（FR-EX-3）待后续版本补齐——客户端请勿预先按「导出会被 42203 拦截」做交互。
 
 ### 3.1 导出前检查
 
@@ -216,7 +219,7 @@
 
 | 接口 | 需求编号 |
 |---|---|
-| `POST /query/run` | FR-3.3（查询执行）、FR-3.9/3.10（熔断：并发 1 / 超时 30s / 行数上限 / 大扫描拦截）、FR-5.2（查询留痕） |
+| `POST /query/run` | FR-3.3（查询执行）、FR-3.9/3.10（熔断：并发 1 / 超时 30s / 行数上限 / 大扫描拦截）、FR-5.2（查询留痕）、分级机制（V1.2 跨中心 L2+ 拦截） |
 | `GET /query/history` | FR-3.7（查询历史；Phase 2 服务端持久化，本地 SQLite 为客户端优化项） |
 | `POST /query/audit` | FR-5.2（上报）、FR-3.8/FR-5.13（断网排队补报的落点） |
 | `POST /exports/check` | FR-EX-2（行数阈值管控） |

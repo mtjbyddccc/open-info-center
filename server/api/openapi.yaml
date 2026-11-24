@@ -298,6 +298,7 @@ paths:
                   key: george
                   name: 吴威
                   dept: 总裁室
+                  centerName: 信息管理中心
                   roleTxt: 普通用户
                   role: USER
                   roles: [USER]
@@ -515,6 +516,13 @@ components:
           type: string
           description: 部门名称（旧表 deptname 列）
           example: 总裁室
+        centerName:
+          type: string
+          description: |
+            所属中心名（旧表 center_name 列）—— 敏感表跨中心判定维度：
+            与 `sec_table_level.center_name` 一致即「本中心成员」（查询/导出不受限），
+            不一致则查询/导出 L2+ 敏感表被 42203 拦截。旧表无值的账号该字段整个缺失（non_null 序列化）。
+          example: 信息管理中心
         roleTxt:
           type: string
           description: 角色显示名（多角色时用「、」连接）

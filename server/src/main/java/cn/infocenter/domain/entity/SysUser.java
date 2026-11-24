@@ -46,6 +46,9 @@ public class SysUser {
     /** 部门名称（映射旧列 deptname）—— 纯属性，不参与权限计算 */
     private String deptName;
 
+    /** 所属中心名（映射旧列 center_name）—— 纯属性；敏感表跨中心判定按本字段比对 */
+    private String centerName;
+
     /** 旧表无此列，恒 null，保留字段位 */
     private String email;
 

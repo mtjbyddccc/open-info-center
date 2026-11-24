@@ -140,6 +140,7 @@ public class JwtService {
                 null,
                 claims.get(CLAIM_NAME, String.class),
                 claims.get(CLAIM_DEPT, String.class),
+                null,
                 roles,
                 perms,
                 claims.get(CLAIM_CV, String.class));

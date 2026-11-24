@@ -1,8 +1,8 @@
 # 05 · 管理台接口契约
 
-> **版本** V1.2 ｜ **日期** 2026-11-20
-> **覆盖**：管理台 **18 个接口**。全部为 ADMIN 专属，逐接口 `@RequiresPerm` 二次校验（客户端菜单显隐仅为体验层）。
-> **实现状态（2026-11-20，`AdminController`）**：✅ 已实现 18 个——§2.0 建档、§2.1 用户列表、§2.2 调角色、§2.3 启停、§2.4 角色清单、§2.5 角色增删改、§3.1 数据源清单、§3.2/§3.3 登记/修改数据源、§3.4 凭证轮换与查询、§4.1 授权清单、§4.2 批量授权、§5.1/§5.2 候选池查改、§6.1/§6.2 策略矩阵查改。
+> **版本** V1.3 ｜ **日期** 2026-11-24
+> **覆盖**：管理台 **22 个接口**。全部为 ADMIN 专属，逐接口 `@RequiresPerm` 二次校验（客户端菜单显隐仅为体验层）。
+> **实现状态（2026-11-24）**：✅ 已实现 22 个——§2.0 建档、§2.1 用户列表、§2.2 调角色、§2.3 启停、§2.4 角色清单、§2.5 角色增删改、§3.1 数据源清单、§3.2/§3.3 登记/修改数据源、§3.4 凭证轮换与查询、§4.1 授权清单、§4.2 批量授权、§5.1/§5.2 候选池查改、§6.1/§6.2 策略矩阵查改、**§7.1~§7.4 敏感表分级查改（V1.3 新增，`AdminSecLevelController`）**。
 > **与契约的实现差异**：① §5.2 审核人调整响应为 `{changed: n}` 而非全量 `DsAuditorItem[]`；② 移除候选池成员为**置停用**（`is_active=0`）而非删行；③ 状态变更审计按枚举缺口声明落 `PERMISSION/ROLE_UPDATE`；④ §3.1 管理视图暂无 `credentials` 聚合与 `auditorCount` 字段。
 > **核心原则**：**权限跟随人，不跟随部门**（D13）——本域所有授权 / 角色接口的主体都是 `userId`，没有任何按部门的参数。
 > **审计要求**：本域**每个写动作**都要写 `audit_change_log`，`category` / `action` 取值严格按 [05 域 §2 枚举字典](../../doc/db_design/05-审计域.md)，不自造值。
@@ -17,7 +17,8 @@
 - [4. 用户数据源授权](#4-用户数据源授权)（权限点 `grant`）
 - [5. 审核人配置](#5-审核人配置)（权限点 `auditor`）
 - [6. 审批策略矩阵](#6-审批策略矩阵)（权限点 `cfg`）
-- [7. FR 对照](#7-fr-对照)
+- [7. 敏感表分级](#7-敏感表分级)（权限点 `cfg`，V1.3 新增）
+- [8. FR 对照](#8-fr-对照)
 
 ---
 
@@ -425,7 +426,102 @@
 
 ---
 
-## 7. FR 对照
+## 7. 敏感表分级（V1.3 新增）
+
+> **表级安全分级 L1~L4**（公开 / 内部 / 秘密 / 机密，依据《数据安全项目分级机制》），落在 `sec_table_level` 表（V12 迁移）。
+> **与库级 `ds_datasource.tier` 是两套独立体系**：tier 是库的运维风险维度，本清单是表的数据敏感度维度，判定按「表级为主、无记录按库」叠加。
+
+### 7.0 判定规则（服务端强制，前端仅展示）
+
+| 维度 | 规则 |
+|---|---|
+| 优先级 | 有表级记录（ACTIVE）→ 以表级为准；未命中 → 按库 tier 现状运作 |
+| 匹配顺序 | 优先 `ds_id` 精确命中；回退 `ds_id IS NULL AND db_name` 的台账行（库未纳管也能判定） |
+| 本中心成员（登录人 `center_name` = 记录 `center_name`，默认「信息管理中心」） | 查询/导出不受限；变更按表级提升：L3 → ≥1 审核人（不强制 Owner）、L4 → ≥2 人 + 必含 Owner |
+| 跨中心成员 | L1 放行；**L2/L3/L4 查询/导出被拦截**（42203 引导提工单）；变更按同档提升 |
+| 快照 | 提交时等级写入 `ticket_sql.judge_detail`（含 `securityLevel` / `secCrossCenter`），之后不重算 |
+
+### 7.1 分页查询
+
+#### GET `/api/v1/admin/sec-table-levels`
+
+权限点：`cfg`。
+
+**查询参数**
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|:-:|---|
+| `dsId` | integer | — | 按数据源过滤；**-1 表示只看台账行**（`ds_id IS NULL`）；不传不过滤 |
+| `level` | string | — | `L1`/`L2`/`L3`/`L4` |
+| `keyword` | string | — | 表名 / 中文名 / 系统名模糊匹配 |
+| `page` / `size` | integer | — | 默认 `page=1, size=20` |
+
+**响应 `data`（PageResult）**，`records[]` 字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` / `dsId` / `dbName` / `tableName` | | 定位字段（tableName 恒小写） |
+| `tableComment` / `systemName` | string\|null | 表中文名 / 所属系统 |
+| `securityLevel` | string | `L1`~`L4`（最终等级） |
+| `securityLevelDesc` | string | 等级中文（公开级 / 内部级 / 秘密级 / 机密级） |
+| `hasPersonalInfo` / `hasSensitiveInfo` / `hasTradeSecret` | string\|null | 分项依据：null=无，`L2`/`L3`/`L4`=该部分敏感度 |
+| `securityRemark` | string\|null | 判定备注 |
+| `centerName` / `deptCode` | string\|null | 适用范围：中心名（判定维度）/ 部门编码（预留） |
+| `opsLevel` / `opsImpact` / `opsRecover` | string\|null | 运维等级三件套（**预留，不参与判定**） |
+| `status` | string | `ACTIVE` / `DISABLED` |
+| `remark` / `updatedBy` / `createdAt` / `updatedAt` | | |
+
+### 7.2 新增
+
+#### POST `/api/v1/admin/sec-table-levels`
+
+权限点：`cfg`。
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|:-:|---|
+| `dsId` | integer | △ | 数据源 id；与 dbName 至少一个（台账行也需 db_name） |
+| `dbName` | string(128) | △ | dsId 为空时必填 |
+| `tableName` | string(128) | ✔ | 保存前归一为小写 |
+| `tableComment` / `systemName` | string | — | 描述类 |
+| `securityLevel` | string | ✔ | `L1`~`L4` |
+| `hasPersonalInfo` / `hasSensitiveInfo` / `hasTradeSecret` | string\|null | — | `L2`~`L4` 或空；分项就高不得高于 securityLevel |
+| `securityRemark` / `centerName` / `deptCode` | string | — | centerName 缺省「信息管理中心」 |
+| `opsLevel` / `opsImpact` / `opsRecover` | string | — | 运维预留字段，仅存储 |
+| `remark` | string(255) | — | |
+
+**约束**：唯一键 `uk_ds_table(ds_id, db_name, table_name)` 冲突 → `42202`；`securityLevel < 分项就高` → `42202`；新增即 `ACTIVE`。
+
+**响应 `data`**：新增后的清单项（含 `securityLevelDesc`）。
+
+### 7.3 编辑
+
+#### PUT `/api/v1/admin/sec-table-levels/{id}`
+
+权限点：`cfg`。请求体同 [7.2](#72-新增)。
+
+**约束（在 7.2 之上追加）**：**等级只能上调不能下调**——新等级低于当前等级 → `42202`（防止人为降级绕过规则；放宽需安全负责人评估后走清单调整）。
+
+**服务端动作**：更新 + 写 `audit_change_log(category='DATASOURCE', action='TIER_CHANGE', bizNo='dbName.tableName', extra={from:{securityLevel,status}, to:{securityLevel,status}})`。
+
+**响应 `data`**：编辑后的清单项。
+
+### 7.4 启停
+
+#### PUT `/api/v1/admin/sec-table-levels/{id}/status`
+
+权限点：`cfg`。幂等（状态相同返回 0 行，语义上仍成功）。
+
+**请求体**：`{ "status": "ACTIVE" | "DISABLED" }`。
+
+**响应 `data`**：调整后的清单项。停用行不参与判定（等同该表未配置，回退库 tier）。
+
+> **写后缓存**：判定入口带 5 分钟进程内缓存，本域写路径已主动失效；多实例部署时最迟 5 分钟收敛。
+
+---
+
+## 8. FR 对照
 
 | 接口 | 需求编号 |
 |---|---|
@@ -442,3 +538,4 @@
 | `GET /admin/grants` / `PUT /admin/grants` | §7.8.2（用户×数据源授权：可查询/可提单、联动规则、三处生效） |
 | `GET/PUT /admin/datasources/{dsId}/auditors` | FR-6.3（候选池 ≥1 人 + Owner） |
 | `GET /admin/policy-matrix` / `PUT /admin/policy-matrix/{id}` | D1/D6（矩阵即策略）、FR-6.4（阈值类参数 Phase 1 为代码常量，矩阵是唯一可配策略） |
+| `GET/POST/PUT /admin/sec-table-levels`、`PUT .../status` | FR-6.6（敏感表清单维护，表级打标）；FR-EX-3（敏感表禁导出的数据基础）；《数据安全项目分级机制》审查措施映射 |

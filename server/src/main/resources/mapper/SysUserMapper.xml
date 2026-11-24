@@ -8,7 +8,7 @@
          不出现在列表 / 详情 / 序列化响应里。 -->
     <sql id="cols">
         id, username, wecom_userid, nickname AS name, dept_code AS dept_id, deptname AS dept_name,
-        phone AS mobile, icon AS avatar_url,
+        center_name, phone AS mobile, icon AS avatar_url,
         create_time AS created_at, update_time AS updated_at
     </sql>
 
@@ -28,6 +28,7 @@
         <result property="name" column="name"/>
         <result property="deptId" column="dept_id"/>
         <result property="deptName" column="dept_name"/>
+        <result property="centerName" column="center_name"/>
         <result property="email" column="email"/>
         <result property="mobile" column="mobile"/>
         <result property="avatarUrl" column="avatar_url"/>

@@ -1,9 +1,9 @@
 # 02 · 工单域接口契约
 
-> **版本** V1.1 ｜ **日期** 2026-11-13
+> **版本** V1.3 ｜ **日期** 2026-11-24
 > **覆盖**：判定预检 1 + 工单 10 = **11 个接口**（`GET /tickets?scope=pending` 承载待审列表，不单设接口）。字段名以 `db/migration/V4__ticket_domain.sql` 为准（camelCase 为响应键名）。
-> **状态机**：`DRAFT→PENDING→APPROVED→EXECUTING→SUCCESS/FAILED`，`PENDING→REJECTED/CANCELED`、`APPROVED→CANCELED`、`FAILED→PENDING`。非法流转一律 `40902`。
-> **实现状态（2026-11-13）**：⏳ 本域 11 个接口**全部未实现**（`TicketController` 缺位；DDL V4 已就绪）。判定内核（jsqlparser 解析 / 危险规则 / 放行名单）也未接入，契约先行状态。
+> **状态机**：`DRAFT→PENDING→APPROVED→EXECUTING→SUCCESS/FAILED`，`PENDING→REJECTED/CANCELED`、`APPROVED→CANCELED`、`FAILED→PENDING`（重新提审）、**`FAILED→EXECUTING`（失败重试，V1.2 新增，无需重新审批）**。非法流转一律 `40902`。
+> **实现状态（2026-11-24）**：✅ 本域 11 个接口**已全部实现**。V1.2 变更：① D14 语句放行名单增加平台级总开关（**默认关闭，所有变更语句一律走审批**）；② 执行失败（FAILED）后提交人可直接重试，无需重新审批；③ 语句判定新增 `whereNotApplicable`（INSERT 本无 WHERE 子句，属正常形态）。**V1.3 变更：新增表级安全分级集成 —— 语句判定与工单详情下发 `securityLevel`；命中敏感表 L3/L4 时审批要求就高提升；跨中心成员查询 L2+ 敏感表被拦截（见 [05-admin §7](05-admin.md#7-敏感表分级v13-新增)）。**
 
 ---
 
@@ -66,8 +66,9 @@
 | `estScanRows` | integer\|null | 预估扫描行数 |
 | `isFullTable` | boolean | 是否全表变更 |
 | `dangerRuleCodes` | string[] | 命中的规则码（R1~R8） |
-| `whitelistHit` | boolean | **整单是否命中放行名单**（全部语句的 `stmtHash` 都命中 → true） |
+| `whitelistHit` | boolean | **整单是否命中放行名单**。**V1.2 起放行名单平台级开关默认关闭，本字段恒为 false** |
 | `writeCount` | integer | 变更语句条数（0 = 全部只读，提交接口会拒绝） |
+| `securityLevel` | string\|null | **V1.3 新增**：整单命中的最高表级安全分级（`L1`~`L4`；未命中敏感表为 null） |
 
 **StmtAssessItem**
 
@@ -81,9 +82,11 @@
 | `readTables` | string[] | 涉及的其它表（JOIN） |
 | `hasWhere` | boolean | 是否有 WHERE |
 | `isTautology` | boolean | 谓词是否恒真 |
+| `whereNotApplicable` | boolean | **V1.2 新增**：该语句类型本就没有 WHERE 子句（INSERT）——此时「无 WHERE」不构成危险提示，前端不应渲染「（无 WHERE 条件）」 |
+| `securityLevel` | string\|null | **V1.3 新增**：本条命中的表级安全分级（`L1`~`L4`；未命中敏感表为 null）。前端在语句行旁展示等级徽章 |
 | `estAffectedRows` | integer\|null | 本条预估影响行数 |
-| `dangerRuleCodes` | string[] | 本条命中的规则码 |
-| `whitelistHit` | boolean | 本条模板是否已放行 |
+| `dangerRuleCodes` | string[] | 本条命中的规则码。**V1.3 起命中敏感表提升审批时整单会追加 `SEC_LEVEL_RISK`** |
+| `whitelistHit` | boolean | 本条模板是否已放行。**V1.2 起恒为 false（放行名单总开关默认关闭）** |
 
 **失败语义**
 
@@ -93,7 +96,11 @@
 | 422 | 42203 | 命中 BLOCK 类规则（R7 存储过程 / 动态 SQL）——**提示改写，不进工单** |
 | 403 | 40302 | 对该数据源无 `can_submit` 授权 |
 
-**判定链路顺序**（服务端内部，与 [03-审批策略域.md §2](../../doc/db_design/03-审批策略域.md) 一致）：授权闸门 → 解析 → 高危判定 → **放行名单** → 查矩阵。解析失败 / `sp_` / 动态 SQL 一律 fail-safe 判 `HIGH_RISK`。
+**判定链路顺序**（服务端内部，与 [03-审批策略域.md §2](../../doc/db_design/03-审批策略域.md) 一致）：授权闸门 → 解析 → 高危判定 → **放行名单（受平台级总开关控制，默认跳过）** → 查矩阵 → **敏感表就高提升（V1.3）**。解析失败 / `sp_` / 动态 SQL 一律 fail-safe 判 `HIGH_RISK`。
+
+> **V1.2 放行名单口径**：D14 放行机制代码保留，但受平台级配置（默认 `false`）与库级 `ds_datasource.is_stmt_whitelist_enabled` 双开关控制；总开关关闭时判定链路直接跳过放行查询，所有变更语句按矩阵走审批。历史已产生的放行资格是查表实时计算的，关闭即刻失效。
+>
+> **V1.3 敏感表提升口径**（《数据安全项目分级机制》）：逐条写语句查 `sec_table_level`（表级为主，未命中按库）；**本中心成员**（登录人 `center_name` 与记录一致）命中 L3 → 整单 `minApprovers = max(矩阵值, 1)`（不强制 Owner）、L4 → `max(矩阵值, 2)` 且 `requireOwner=true`；**跨中心成员**命中 L2 视同 L3（工单必经）。表级只升不降。详见 [05-admin §7.0](05-admin.md#71-分页查询)。
 
 ---
 
@@ -121,7 +128,7 @@
 3. 审批人数校验：`auditorUserIds.length ≥ minApprovers`；`requireOwner=1` 时至少 1 名 `OWNER`（不过 → `42202`，msg 指明缺人还是缺 Owner）
 4. 写 `ticket`（判定快照 + `submittedAt=NOW(3)`）+ `ticket_sql`（逐条：`stmtTemplate / stmtHash / targetTable / judgeDetail / dangerRuleCodes`）
 5. 写 `ticket_approver`（每人 `PENDING`，`auditorKind` 从 `ds_auditor` 带出）
-6. `whitelistHit=true` 或 `minApprovers=0` → 状态直接 `APPROVED`（`approvedAt=NOW(3)`）
+6. `whitelistHit=true` 或 `minApprovers=0` → 状态直接 `APPROVED`（`approvedAt=NOW(3)`）。**V1.2 起 `whitelistHit` 恒为 false，仅矩阵 `minApprovers=0`（L3 普通语句）触发免审批直批；V1.3 起命中敏感表 L3/L4 时 `minApprovers` 已就高提升**
 7. 写 `audit_change_log(category='TICKET', action='SUBMIT')`；企微通知审核人（`notify_auditors=1` 时）
 
 **响应 `data`（TicketView）**：见 [§5 工单详情](#5-工单详情)。
@@ -152,7 +159,7 @@
 |---|---|---|
 | `minApprovers` | integer | 该库 `tier × stmtClass` 对应的下限（按当前登录人预选的语句类别给出；语句未定时返回 `NORMAL` 行的值） |
 | `requireOwner` | boolean | 是否必须含 Owner |
-| `whitelistEnabled` | boolean | 该库 `is_stmt_whitelist_enabled`（false 时前端提示「本库已关停放行，全部语句需审批」） |
+| `whitelistEnabled` | boolean | **V1.2 起实际口径为「平台总开关 && 该库 `is_stmt_whitelist_enabled`」**；总开关默认关闭，本字段恒为 false（前端提示「本库已关停放行，全部语句需审批」） |
 | `auditors` | [AuditorOption](#auditoroption)[] | 候选池 |
 
 **AuditorOption**
@@ -256,6 +263,8 @@
 | `statementType` / `stmtClass` | string | 判定快照 |
 | `targetTable` | string | 与授权表名对齐 |
 | `hasWhere` / `isTautology` | boolean | |
+| `whereNotApplicable` | boolean | **V1.2 新增**：INSERT 等本无 WHERE 子句的语句为 true，此时「无 WHERE」不构成危险提示 |
+| `securityLevel` | string\|null | **V1.3 新增**：提交时命中的表级安全分级快照（`L1`~`L4`；未命中敏感表为 null），从 `ticket_sql.judge_detail` 还原 |
 | `estAffectedRows` / `estScanRows` | integer\|null | |
 | `dangerRuleCodes` | string[] | 如 `["R1","R3"]` |
 | `execStatus` | string | `ExecStatus` |
@@ -286,7 +295,7 @@
 2. 行级守卫更新 `ticket_approver`（`opinion / rejectReasonCode / actedAt=NOW(3)`）
 3. 计数回写 `ticket.approvedCount / rejectedCount`
 4. `decision=REJECTED`：工单 `PENDING→REJECTED` + 其余审批人 `SKIPPED`
-5. `decision=APPROVED` 且 `approvedCount == approverCount`：工单 `PENDING→APPROVED`（此时该单全部 `ticketSql` 自动进入提交人的放行名单，D14）
+5. `decision=APPROVED` 且 `approvedCount == approverCount`：工单 `PENDING→APPROVED`（该单全部 `ticketSql` 即构成提交人的放行条目，D14；**V1.2 起放行名单总开关默认关闭，条目仍随工单记录但不产生免审效果**）
 6. 写 `audit_change_log(category='TICKET', action='APPROVE'/'REJECT'/'SKIP')`；企微通知剩余审核人与提交人
 
 **响应 `data`**：最新 `TicketView`。
@@ -325,23 +334,25 @@
 
 #### POST `/api/v1/tickets/{ticketNo}/execute`
 
-权限点：`submit`。**仅提交人本人**，且工单处于 `APPROVED`。
+权限点：`submit`。**仅提交人本人**，且工单处于 `APPROVED` **或 `FAILED`**。
+
+**V1.2 失败重试语义**：工单处于 `FAILED` 时提交人可直接再次执行——凭证未配置、目标库临时不可达等环境问题修复后重跑即可，**无需重新走一轮会签**。重试前服务端自动清空上一轮逐条执行结果（`ticket_sql.exec_*` 复位），`execBatchNo` 继续递增（重试次数可审计）。重新提审（[8.2](#82-重新提审)）仍保留，作为想重走会签的可选路径。
 
 **服务端动作**（Executor）
 
-1. 状态守卫 `APPROVED→EXECUTING`，`execBatchNo++`
+1. 状态守卫 `APPROVED→EXECUTING`（或 `FAILED→EXECUTING`，V1.2），`execBatchNo++`；来自 `FAILED` 时先清空上轮 `ticket_sql` 执行结果
 2. 同数据源 FIFO 串行（`idx_ds_status` 取队列，锁该 ds 执行槽）；已有工单在执行 → 本单排队，接口同步返回 `EXECUTING` 态即可（排队进度走轮询，见下）
 3. 纯 DML → 单事务，任一失败整体回滚、其余 `SKIPPED`；含 DDL → 逐条执行、失败即停、后续 `SKIPPED`、断点记 `ticket.errorMsg`
 4. 逐条回写 `ticket_sql.exec_status / affected_rows / error_code / error_msg / executed_at / duration_ms`
 5. 终态：全部成功 → `SUCCESS`；有失败 → `FAILED`
-6. 写 `audit_change_log(action='EXECUTE'/'EXEC_SUCCESS'/'EXEC_FAIL')`；企微通知提交人与审核人
+6. 写 `audit_change_log(action='EXECUTE'/'EXEC_SUCCESS'/'EXEC_FAIL')`（来自 FAILED 时 detail 注明「失败后重试执行（无需重新审批）」）；企微通知提交人与审核人
 
 **响应 `data`**：最新 `TicketView`。工单**不会在本次 HTTP 响应里等待执行完成**——若同步执行很快（毫秒级 DML）则直接返回终态，否则返回 `EXECUTING`，客户端轮询 `GET /tickets/{ticketNo}`。
 
 | HTTP | code | 场景 |
 |---|---|---|
 | 403 | 40301 | 非提交人 |
-| 409 | 40902 | 不在 `APPROVED` 态 |
+| 409 | 40902 | 不在 `APPROVED` / `FAILED` 态（`EXECUTING/SUCCESS/REJECTED/CANCELED/PENDING/DRAFT` 均不可执行） |
 
 ### 8.2 重新提审
 
@@ -350,6 +361,8 @@
 权限点：`submit`。仅提交人，且工单处于 `FAILED`。
 
 **服务端动作**：`FAILED→PENDING`，`approvedCount/rejectedCount` 清零，全部 `ticket_approver` 重置 `PENDING`；`ticket_sql` 的 `exec_*` 清空；写 `audit_change_log(action='RESUBMIT')`。**`execBatchNo` 保留累计值。**
+
+> **V1.2 定位变化**：8.1 已支持 FAILED 直接重试（无需重新审批），本接口降级为「想重走一轮完整会签」的可选路径（例如语句本身要改、审批人要求重新确认时使用）。前端两个按钮并存：「重新执行」走 8.1，「重新提审」走本接口。
 
 **响应 `data`**：最新 `TicketView`。
 
@@ -370,6 +383,8 @@
 **响应 `data`**：最新 `TicketView`（重点字段 `revokedAt / revokedBy`）。
 
 > **语义**：撤销后，该提交人再提交同模板语句时放行名单查不到 → 重新走审批。已 `SUCCESS` 的工单同样可撤（防止「批过一次长期能跑」失控），撤销的是**放行资格**而非工单本身。
+>
+> **V1.2 说明**：放行名单总开关默认关闭期间，不存在生效的放行条目，本接口调用为幂等空操作（仍写审计留痕）。接口保留，将来重新启用 D14 时恢复原有语义。
 
 ---
 
@@ -407,7 +422,7 @@
 | `GET /tickets/{ticketNo}` | FR-4.2（判定快照展示）、FR-4.17（会签进度）、执行结果逐条影响行数 |
 | `POST /tickets/{ticketNo}/approve` | FR-4.9（分级审批下限）、FR-4.10（意见必填）、FR-4.17（会签全通过/任一驳回终态）、FR-4.8（驳回归因） |
 | `POST /tickets/{ticketNo}/cancel` | FR-4.18（执行前取消） |
-| `POST /tickets/{ticketNo}/execute` | FR-4.12（提交人点击执行）、FR-4.14（同库串行）、FR-4.15（失败记断点） |
+| `POST /tickets/{ticketNo}/execute` | FR-4.12（提交人点击执行）、FR-4.14（同库串行）、FR-4.15（失败记断点）；V1.2 起支持 FAILED 直接重试 |
 | `POST /tickets/{ticketNo}/resubmit` | FR-4.15（修正后重新提审，会签重置） |
 | `POST /tickets/{ticketNo}/revoke-whitelist` | D14 撤销放行（[db_design README §4.2 第 1 条](../../doc/db_design/README.md)） |
 | `GET /tickets/{ticketNo}/flow` | FR-5.1（工单全生命周期留痕）、D15（流转日志并入审计表） |

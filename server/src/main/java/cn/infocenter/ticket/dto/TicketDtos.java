@@ -31,6 +31,7 @@ public final class TicketDtos {
      * @param hasWhere       是否有 WHERE
      * @param isTautology    谓词是否恒真
      * @param whereNotApplicable 该语句类型本就没有 WHERE 子句（INSERT）——「无 WHERE」不是危险
+     * @param securityLevel  命中的表级安全分级（L1~L4；未命中敏感表为 null）
      * @param estAffectedRows 预估影响行数（本期恒 null，EXPLAIN 依赖目标库连通性）
      * @param dangerRuleCodes 命中的规则码 R1~R8
      * @param whitelistHit   本条模板是否已放行
@@ -46,6 +47,7 @@ public final class TicketDtos {
             boolean hasWhere,
             boolean isTautology,
             boolean whereNotApplicable,
+            String securityLevel,
             Long estAffectedRows,
             List<String> dangerRuleCodes,
             boolean whitelistHit,
@@ -66,6 +68,7 @@ public final class TicketDtos {
      * @param dangerRuleCodes 整单命中的规则码（去重）
      * @param whitelistHit   整单是否命中放行名单（全部写语句都命中才为 true）
      * @param writeCount     变更语句条数（0 = 全部只读，提交会被拒）
+     * @param securityLevel  整单命中的最高表级安全分级（L1~L4；未命中敏感表为 null）
      */
     public record Assessment(
             List<StmtAssessItem> stmts,
@@ -78,7 +81,8 @@ public final class TicketDtos {
             boolean isFullTable,
             List<String> dangerRuleCodes,
             boolean whitelistHit,
-            int writeCount) {
+            int writeCount,
+            String securityLevel) {
     }
 
     // ==================================================================
@@ -169,6 +173,8 @@ public final class TicketDtos {
             boolean isTautology,
             /** INSERT 等本无 WHERE 子句的语句：true 时「无 WHERE」不构成危险提示 */
             boolean whereNotApplicable,
+            /** 命中的表级安全分级（L1~L4；提交时快照，未命中敏感表为 null） */
+            String securityLevel,
             Long estAffectedRows,
             Long estScanRows,
             List<String> dangerRuleCodes,

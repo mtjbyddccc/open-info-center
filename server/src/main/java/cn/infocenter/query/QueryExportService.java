@@ -106,7 +106,8 @@ public class QueryExportService {
                               TicketMapper ticketMapper,
                               TicketService ticketService,
                               AuditService auditService,
-                              ObjectMapper objectMapper) {
+                              ObjectMapper objectMapper,
+                              cn.infocenter.ticket.assess.SecLevelRule secLevelRule) {
         this.queryExecutor = queryExecutor;
         this.dsMapper = dsMapper;
         this.grantMapper = grantMapper;
@@ -116,7 +117,11 @@ public class QueryExportService {
         this.ticketService = ticketService;
         this.auditService = auditService;
         this.objectMapper = objectMapper;
+        this.secLevelRule = secLevelRule;
     }
+
+    /** 表级安全分级判定入口（敏感表跨中心查询/导出拦截用） */
+    private final cn.infocenter.ticket.assess.SecLevelRule secLevelRule;
 
     // ==================================================================
     // §2.1 执行查询
@@ -175,6 +180,17 @@ public class QueryExportService {
             // 每条 SELECT 也要有该表的查询授权（表级收紧优先于 * 行）
             if (it.targetTable != null && !"unknown".equals(it.targetTable)) {
                 requireQueryGrant(user.userId(), req.dsId(), it.targetTable);
+            }
+            // 敏感表跨中心拦截：非本中心成员查询 L2+ 表 → 42203 引导提工单（V12）
+            cn.infocenter.domain.entity.SecTableLevel secRow =
+                    secLevelRule.find(req.dsId(), ds.getDbName(), it.targetTable);
+            if (secRow != null
+                    && !cn.infocenter.ticket.assess.SecLevelRule.isInternalUser(secRow, user.centerName())
+                    && secRow.getSecurityLevel() != null
+                    && secRow.getSecurityLevel().rank() >= cn.infocenter.domain.enums.SecurityLevel.L2.rank()) {
+                throw new BizException(ErrorCode.HIGH_RISK_BLOCKED,
+                        "表 " + it.targetTable + " 为" + secRow.getSecurityLevel().getDesc()
+                                + "数据（" + secRow.getSecurityLevel() + "），跨部门获取需提交审批工单");
             }
         }
 
