@@ -142,15 +142,35 @@ public class QueryExportService {
                     "单次查询不能超过 " + MAX_STMT_COUNT + " 条语句，当前 " + items.size() + " 条");
         }
         for (SqlParseItem it : items) {
+            // R7 必须先判：CALL / EXEC 可能是「解析失败 + 文本层识别」得到的 OTHER，
+            // 先判语法错误会把它说成「SQL 写错了」，掩盖「存储过程不允许」这个真正原因。
+            if (it.callLike || it.dangerRuleCodes.contains("R7")) {
+                throw new BizException(ErrorCode.RULE_VIOLATION,
+                        "第 " + it.seqNo + " 条为存储过程或动态 SQL，查询通道不允许执行");
+            }
+            /*
+             * 语法错误要单独提示。
+             *
+             * 解析失败时 statementType 兜底为 OTHER，若沿用下面「变更语句请走工单」，
+             * 用户会以为自己写的是写操作 —— 实际是 SQL 写得不对（如 `SELECT 100 *` 缺操作数），
+             * 往「去提工单」引导完全是错方向。
+             */
+            if (it.parseFailed) {
+                // 按目标库给出「取前 N 行」的写法差异提示：这是最常见的踩坑点
+                // （SQL Server 用 TOP、MySQL 用 LIMIT，写成 `SELECT 100 *` 一律是语法错误）
+                String hint = ds.getDbType() == DbType.SQLSERVER
+                        ? "SQL Server 取前 N 行请写 SELECT TOP 100 * FROM 表名"
+                        : "MySQL 取前 N 行请写 SELECT * FROM 表名 LIMIT 100";
+                // 解析器原始异常是多行英文，只取首行关键片段附在末尾，主要信息在 hint
+                throw new BizException(ErrorCode.INVALID_PARAM,
+                        "第 " + it.seqNo + " 条 SQL 语法无法解析，请检查后重试（" + hint + "）"
+                                + firstLine(it.judgeDetail.get("reason")));
+            }
             if (it.statementType != StatementType.SELECT) {
                 // 混入任何非 SELECT 都整批拒绝 —— 不做「过滤掉写语句、只执行 SELECT」的静默降级
                 throw new BizException(ErrorCode.RULE_VIOLATION,
                         "查询通道只接受 SELECT 语句，第 " + it.seqNo + " 条是 "
                                 + it.statementType + "；变更语句请走工单（提交变更工单）");
-            }
-            if (it.dangerRuleCodes.contains("R7")) {
-                throw new BizException(ErrorCode.RULE_VIOLATION,
-                        "第 " + it.seqNo + " 条为存储过程或动态 SQL，查询通道不允许执行");
             }
             // 每条 SELECT 也要有该表的查询授权（表级收紧优先于 * 行）
             if (it.targetTable != null && !"unknown".equals(it.targetTable)) {
@@ -660,6 +680,31 @@ public class QueryExportService {
             return defaultValue;
         }
         return Math.min(Math.max(value, min), max);
+    }
+
+    /**
+     * 取异常描述的首行（去掉换行与堆栈），用于拼接给用户看的错误提示。
+     *
+     * <p>jsqlparser 的 ParseException 原文是多行带 "at line 1, column 12" 的英文，
+     * 整段贴进 toast 只会变成一坨噪音，这里只保留第一行的关键片段。
+     */
+    private static String firstLine(Object reason) {
+        if (reason == null) {
+            return "";
+        }
+        String s = String.valueOf(reason).replace("\r", "\n");
+        int nl = s.indexOf('\n');
+        if (nl >= 0) {
+            s = s.substring(0, nl);
+        }
+        s = s.trim();
+        if (s.isEmpty()) {
+            return "";
+        }
+        if (s.length() > 80) {
+            s = s.substring(0, 80) + "…";
+        }
+        return "；解析器：" + s;
     }
 
     private LocalDateTime parseDateTime(String text, String field) {

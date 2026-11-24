@@ -52,7 +52,12 @@ const categoryOptions = computed<NiceOption[]>(() => [
 
 /* ---------------- 检索条件 ---------------- */
 const fUserId = ref<string | number>('')
-const fCategory = ref('')
+/**
+ * 分类筛选默认值：「变更与授权」日常主要看工单流转，
+ * 登录会话 / 角色权限 / 数据源配置这些事件少，需要时手选「全部分类」即可。
+ */
+const defaultCategory = () => (tab.value === 'change' ? 'TICKET' : '')
+const fCategory = ref(defaultCategory())
 const fKeyword = ref('')
 const timeFrom = ref('')
 const timeTo = ref('')
@@ -221,7 +226,8 @@ onMounted(() => {
 
 watch(tab, () => {
   page.value = 1
-  fCategory.value = ''
+  // 「变更与授权」回到工单流转（该页签的默认分类），其余页签分类不适用
+  fCategory.value = defaultCategory()
   fKeyword.value = ''
   fTable.value = ''
   void load()
@@ -234,7 +240,8 @@ function search() {
 
 function reset() {
   fUserId.value = ''
-  fCategory.value = ''
+  // 重置回到该页签的默认分类（变更与授权 = 工单流转），而不是空成「全部分类」
+  fCategory.value = defaultCategory()
   fKeyword.value = ''
   fDsId.value = ''
   fTable.value = ''
@@ -455,6 +462,7 @@ const execStatusOf = (s?: string | null) => (s && EXEC_STATUS[s]) || { t: s || '
               <th>变更前 → 变更后</th>
               <th>详情</th>
               <th>IP</th>
+              <th style="width: 110px">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -480,21 +488,18 @@ const execStatusOf = (s?: string | null) => (s && EXEC_STATUS[s]) || { t: s || '
                 <span style="color: var(--text-2)"> → </span>
                 <span style="color: var(--green)">{{ l.toValue || '∅' }}</span>
               </td>
-              <td class="wrap" style="font-size: 12px; color: var(--text-2); max-width: 320px">
-                {{ l.detail || '—' }}
-                <button
-                  v-if="l.sqls && l.sqls.length"
-                  class="btn btn-sm sql-text-btn"
-                  style="margin-left: 6px"
-                  @click="openSql(l)"
-                >
+              <td class="wrap" style="font-size: 12px; color: var(--text-2); max-width: 320px">{{ l.detail || '—' }}</td>
+              <td class="num nowrap">{{ l.ip || '—' }}</td>
+              <!-- 操作列固定在最右：只有工单类日志才有语句明细（导出工单 / 非工单事件没有） -->
+              <td class="nowrap">
+                <button v-if="l.sqls && l.sqls.length" class="btn btn-sm sql-text-btn" @click="openSql(l)">
                   查看 SQL（{{ l.sqls.length }}）
                 </button>
+                <span v-else style="color: var(--text-3)">—</span>
               </td>
-              <td class="num nowrap">{{ l.ip || '—' }}</td>
             </tr>
             <tr v-if="!changeRows.length && !loading">
-              <td colspan="9" class="loading-cell">没有符合条件的变更日志</td>
+              <td colspan="10" class="loading-cell">没有符合条件的变更日志</td>
             </tr>
           </tbody>
         </table>
