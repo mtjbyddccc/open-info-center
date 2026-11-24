@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useCounterStore } from '@/stores/counter'
 import { toast } from '@/composables/useToast'
+import WorkbenchGuide from '@/components/WorkbenchGuide.vue'
+import AppTour from '@/components/AppTour.vue'
+import { WORKBENCH_TOUR_STEPS } from '@/core/tour'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -52,6 +55,40 @@ async function onSwitchAccount() {
   await router.push({ name: 'login' })
 }
 
+/**
+ * SQL 工作台操作手册（弹窗）。
+ *
+ * <p>入口放在**全局 topbar**而不是工作台自己的工具条：
+ * 手册是给人查东西用的，用户在工单页、审计页想到「刚才那个快捷键是什么」时
+ * 也应该能直接翻到，而不是先切回工作台。
+ */
+const guideShow = ref(false)
+
+/** 新手演示（引导层） */
+const tourShow = ref(false)
+
+/**
+ * 启动演示。
+ *
+ * <p>引导的每一步都是「指着工作台的某块区域说话」，所以：
+ * <ol>
+ *   <li>先关掉手册弹窗 —— 它的遮罩会把所有目标挡住；</li>
+ *   <li>不在工作台就跳过去（工作台是 keep-alive 的，回来会保留现场）；</li>
+ *   <li>等一帧再启动，否则 `.wb-left` 等目标可能还没渲染出来，第一步会走「居中卡片」分支。</li>
+ * </ol>
+ */
+async function startTour() {
+  guideShow.value = false
+  if (router.currentRoute.value.name !== 'workbench') {
+    await router.push({ name: 'workbench' })
+  }
+  await nextTick()
+  // 300ms：给路由切换后的首屏渲染 + 对象树布局一点时间，避免量到 0 尺寸
+  window.setTimeout(() => {
+    tourShow.value = true
+  }, 300)
+}
+
 onMounted(() => {
   void counter.refresh()
   void auth.checkServer()
@@ -71,6 +108,14 @@ watch(() => auth.role, () => counter.refresh())
         中心服务 · {{ auth.online === false ? '离线' : auth.online ? '在线' : '检测中' }}
       </div>
       <button class="btn btn-sm" title="销毁本地凭证并回到登录页" @click="onSwitchAccount">切换账号</button>
+      <button
+        class="btn btn-sm"
+        type="button"
+        title="SQL 工作台操作手册（含快捷键、结果集操作、导出与变更流程）"
+        @click="guideShow = true"
+      >
+        操作手册
+      </button>
       <div class="user-chip" @click="go('settings')">
         <div class="avatar">{{ auth.currentUser?.name.slice(0, 1) }}</div>
         <div class="info">
@@ -168,6 +213,12 @@ watch(() => auth.role, () => counter.refresh())
       </router-view>
     </div>
   </div>
+
+  <!-- 操作手册弹窗（topbar 入口打开，全站可用） -->
+  <WorkbenchGuide :show="guideShow" @close="guideShow = false" @tour="startTour" />
+
+  <!-- 新手演示：高亮工作台各区域逐步解说 -->
+  <AppTour :show="tourShow" :steps="WORKBENCH_TOUR_STEPS" @close="tourShow = false" />
 </template>
 
 <style scoped>

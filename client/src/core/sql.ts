@@ -68,7 +68,6 @@ export function highlightSQL(sql: string): string {
 }
 
 const READONLY_TYPES = ['SELECT', 'SHOW', 'EXPLAIN', 'DESC', 'DESCRIBE', 'USE']
-
 /**
  * 语句分类（本地 SqlGuard）
  * - 白名单只读：SELECT / SHOW / EXPLAIN / DESC / DESCRIBE / USE
@@ -90,6 +89,174 @@ export function classify(sql: string): Statement[] {
       if (type === 'UNKNOWN') readonly = false
       return { sql: s, type, readonly }
     })
+}
+
+/* ---------------- 轻量格式化 ----------------
+ *
+ * 为什么自己写而不引 `sql-formatter`：
+ *  - 客户端是 Electron 打包分发的，多一个运行时依赖就多一份体积与供应链面；
+ *  - 这里只需要「关键字大写 + 主子句换行」，不是完整的排版引擎，
+ *    几十行正则足够覆盖九成场景，且行为完全可预期。
+ *
+ * 铁律：<b>只改大小写和空白，绝不改语法结构</b>。
+ * 因此字符串字面量、注释、带引号标识符必须整体跳过 ——
+ * 否则 `'select'` 会被改成 `'SELECT'`，`[select]` 这种大小写敏感的列名会被改坏。
+ */
+
+/** 主子句：前面换行。长短语必须排在短词之前，否则 `LEFT JOIN` 会被 `JOIN` 抢走 */
+const BREAK_CLAUSES = [
+  'LEFT OUTER JOIN',
+  'RIGHT OUTER JOIN',
+  'FULL OUTER JOIN',
+  'INNER JOIN',
+  'CROSS JOIN',
+  'LEFT JOIN',
+  'RIGHT JOIN',
+  'OUTER JOIN',
+  'GROUP BY',
+  'ORDER BY',
+  'UNION ALL',
+  'INSERT INTO',
+  'SELECT',
+  'FROM',
+  'WHERE',
+  'HAVING',
+  'LIMIT',
+  'OFFSET',
+  'VALUES',
+  'UPDATE',
+  'DELETE',
+  'SET',
+  'JOIN',
+  'UNION',
+]
+
+/** 只做大写、不换行的常用关键字（JOIN 系列已在 BREAK_CLAUSES，不要重复） */
+const PLAIN_KEYWORDS = [
+  'DISTINCT',
+  'AS',
+  'AND',
+  'OR',
+  'ON',
+  'NOT',
+  'NULL',
+  'LIKE',
+  'IN',
+  'BETWEEN',
+  'IS',
+  'EXISTS',
+  'CASE',
+  'WHEN',
+  'THEN',
+  'ELSE',
+  'END',
+  'ASC',
+  'DESC',
+  'CREATE',
+  'ALTER',
+  'DROP',
+  'TRUNCATE',
+  'TABLE',
+  'INTO',
+  'COUNT',
+  'SUM',
+  'AVG',
+  'MIN',
+  'MAX',
+]
+
+/** 把 SQL 切成「参与格式化 / 原样保留」两类片段 */
+function splitSqlSegments(input: string): { code: boolean; text: string }[] {
+  const parts: { code: boolean; text: string }[] = []
+  let buf = ''
+  const flush = () => {
+    if (buf) {
+      parts.push({ code: true, text: buf })
+      buf = ''
+    }
+  }
+  let i = 0
+  while (i < input.length) {
+    const c = input[i]
+    const n = input[i + 1]
+    if (c === '-' && n === '-') {
+      flush()
+      let j = input.indexOf('\n', i)
+      if (j < 0) j = input.length
+      parts.push({ code: false, text: input.slice(i, j) })
+      i = j
+    } else if (c === '/' && n === '*') {
+      flush()
+      const j = input.indexOf('*/', i + 2)
+      const end = j < 0 ? input.length : j + 2
+      parts.push({ code: false, text: input.slice(i, end) })
+      i = end
+    } else if (c === "'" || c === '"' || c === '`') {
+      flush()
+      let j = i + 1
+      while (j < input.length) {
+        // 两个连续引号是转义（'' 表示一个单引号），不能当成结束
+        if (input[j] === c && input[j + 1] === c) {
+          j += 2
+          continue
+        }
+        if (input[j] === c) {
+          j++
+          break
+        }
+        j++
+      }
+      parts.push({ code: false, text: input.slice(i, j) })
+      i = j
+    } else if (c === '[') {
+      // SQL Server 方括号标识符：内容可能就是关键字，绝不能大写
+      flush()
+      const j = input.indexOf(']', i)
+      const end = j < 0 ? input.length : j + 1
+      parts.push({ code: false, text: input.slice(i, end) })
+      i = end
+    } else {
+      buf += c
+      i++
+    }
+  }
+  flush()
+  return parts
+}
+
+/** 只处理代码片段：关键字大写 + 主子句换行 */
+function formatCodeSegment(seg: string): string {
+  let s = seg
+  for (const k of BREAK_CLAUSES) {
+    s = s.replace(new RegExp(`\\b${k.replace(/ /g, '\\s+')}\\b`, 'gi'), k)
+  }
+  for (const k of PLAIN_KEYWORDS) {
+    s = s.replace(new RegExp(`\\b${k}\\b`, 'gi'), k)
+  }
+  // 主子句前换行（连同它前面的空白一起去掉，避免留下尾随空格）
+  for (const k of BREAK_CLAUSES) {
+    s = s.replace(new RegExp(`[ \\t]*\\b${k.replace(/ /g, '\\s+')}\\b`, 'g'), `\n${k}`)
+  }
+  // AND / OR 另起一行并缩进两格：这是读 WHERE 条件最容易扫的排版
+  s = s.replace(/[ \t]*\b(AND|OR)\b/g, '\n  $1')
+  // 收拾上面制造出来的空行与行首空白；段首的换行丢掉（拼接处已有上下文）
+  s = s.replace(/\n[ \t]*/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '')
+  return s
+}
+
+/**
+ * SQL 轻量格式化。
+ *
+ * <p>只做三件事：关键字大写、主子句换行、AND/OR 缩进换行。
+ * <b>不重排括号内的嵌套、不动字符串/注释/引号标识符的原样内容</b>，
+ * 保证格式化前后语义完全一致。
+ */
+export function formatSql(input: string): string {
+  const parts = splitSqlSegments(input)
+  let out = ''
+  for (const p of parts) out += p.code ? formatCodeSegment(p.text) : p.text
+  // 语句之间留一个空行（`;` 之后），多条 SQL 放在一起时可读性最好
+  return out.replace(/;[ \t]*\n(?!\n)/g, ';\n\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 
 /** 生成 mm-dd hh:mm 演示时间戳 */

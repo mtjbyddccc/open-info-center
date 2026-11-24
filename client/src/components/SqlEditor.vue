@@ -29,7 +29,7 @@ import {
   crosshairCursor,
   placeholder,
 } from '@codemirror/view'
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment } from '@codemirror/commands'
 import {
   autocompletion,
   closeBrackets,
@@ -73,7 +73,16 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'update:modelValue', v: string): void
-  (e: 'run'): void
+  /**
+   * 请求执行。
+   *
+   * @param mode `stmt` = 光标所在那一句，`all` = 全文，省略 = 老语义（有选中部选中、否则全文）
+   *
+   * <p>为什么要把 mode 传出去而不是编辑器自己算好 SQL：
+   * 父组件才是「哪份 SQL 真的要发给服务端」的唯一决定方（选中残留、变更语句拦截都靠它），
+   * 编辑器只负责说「用户按的是哪种执行」。
+   */
+  (e: 'run', mode?: 'stmt' | 'all'): void
   /** 当前 SQL 里值得补全的表名（父组件据此按需拉列） */
   (e: 'tables-detected', names: string[]): void
   /**
@@ -83,6 +92,8 @@ const emit = defineEmits<{
    * 也切到这段上 —— 否则会出现「选中执行的是只读语句，却按全文的变更语句拦截」。
    */
   (e: 'selection-change', text: string): void
+  /** 光标位置（1 起的行 / 列），用于状态条显示 */
+  (e: 'cursor-change', line: number, col: number): void
 }>()
 
 const host = ref<HTMLDivElement | null>(null)
@@ -388,6 +399,7 @@ function selectedText(): string {
 }
 
 let lastSel = ''
+let lastCursor = ''
 
 /** 只在选中内容真的变了时上报，避免光标每动一下就触发父组件重算 */
 function emitSelection() {
@@ -397,7 +409,118 @@ function emitSelection() {
   emit('selection-change', t)
 }
 
+/** 上报光标行列（1 起）；只在位置真的变了时才发，避免无意义地刷新状态条 */
+function emitCursor() {
+  const ed = view.value
+  if (!ed) return
+  const pos = ed.state.selection.main.head
+  const line = ed.state.doc.lineAt(pos)
+  const key = `${line.number}:${pos - line.from + 1}`
+  if (key === lastCursor) return
+  lastCursor = key
+  emit('cursor-change', line.number, pos - line.from + 1)
+}
+
+/**
+ * 取光标所在的那一条语句（按 `;` 切分）。
+ *
+ * <p>为什么要自己扫字符而不是简单 `split(';')`：
+ * 字符串字面量和注释里也可能出现分号（`'a;b'`、`-- 说明;`），
+ * 直接 split 会把一条合法语句切成两半，执行时报语法错误，用户还不知道为什么。
+ *
+ * <p>光标落在两条语句之间的空行/分号上时，向前找不到内容就向后找第一条，
+ * 最终仍找不到（整篇都是注释）就返回全文 —— 宁可多跑也不能按了没反应。
+ */
+function statementAt(text: string, pos: number): string {
+  const spans: { from: number; to: number; text: string }[] = []
+  let start = 0
+  let i = 0
+  let inStr = false
+  let inLine = false
+  let inBlock = false
+  while (i < text.length) {
+    const c = text[i]
+    const n = text[i + 1]
+    if (inLine) {
+      if (c === '\n') inLine = false
+    } else if (inBlock) {
+      if (c === '*' && n === '/') {
+        inBlock = false
+        i++
+      }
+    } else if (inStr) {
+      if (c === "'" && n === "'") i++
+      else if (c === "'") inStr = false
+    } else if (c === '-' && n === '-') {
+      inLine = true
+      i++
+    } else if (c === '/' && n === '*') {
+      inBlock = true
+      i++
+    } else if (c === "'") {
+      inStr = true
+    } else if (c === ';') {
+      spans.push({ from: start, to: i + 1, text: text.slice(start, i + 1) })
+      start = i + 1
+    }
+    i++
+  }
+  if (start < text.length) spans.push({ from: start, to: text.length, text: text.slice(start) })
+
+  const cur = spans.find((s) => pos >= s.from && pos <= s.to && s.text.trim())
+  if (cur) return cur.text.trim()
+  // 光标在空白处：先往前找，再往后找
+  const before = spans.filter((s) => s.to <= pos && s.text.trim()).pop()
+  if (before) return before.text.trim()
+  const after = spans.find((s) => s.from >= pos && s.text.trim())
+  if (after) return after.text.trim()
+  return text.trim()
+}
+
+/** 光标所在语句（供父组件的「只跑这一句」使用） */
+function getStatementAtCursor(): string {
+  const ed = view.value
+  if (!ed) return props.modelValue.trim()
+  return statementAt(ed.state.doc.toString(), ed.state.selection.main.head)
+}
+
 /* ---------------- 编辑器生命周期 ---------------- */
+
+/**
+ * 拖放列名进编辑器 → 在落点插入。
+ *
+ * <p><b>为什么只认自定义 MIME</b>：编辑器内部的「拖动选中文本」同样带 `text/plain`。
+ * 若无脑拦下所有 drop，用户把一段代码拖到别处时会变成「插入一份副本」而原内容还在，
+ * 看起来就像拖拽在复制代码。只处理带 `application/x-infocenter-column` 的拖动，
+ * 内部拖拽继续交给 CodeMirror 自己处理。
+ */
+const EXTERNAL_COLUMN_MIME = 'application/x-infocenter-column'
+
+const dropColumnHandler = EditorView.domEventHandlers({
+  drop(event, view) {
+    const col = event.dataTransfer?.getData(EXTERNAL_COLUMN_MIME) || ''
+    if (!col) return false
+    event.preventDefault()
+    // 落点取鼠标位置；落在行尾之外时 posAtCoords 可能返回 null，退回当前光标
+    const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.selection.main.head
+    view.dispatch({
+      changes: { from: pos, insert: col },
+      selection: { anchor: pos + col.length },
+      scrollIntoView: true,
+    })
+    view.focus()
+    return true
+  },
+  dragover(event) {
+    // 只对「从对象树拖列名」表示可放下，其余拖动不拦
+    if (event.dataTransfer?.types.includes(EXTERNAL_COLUMN_MIME)) {
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+      return true
+    }
+    return false
+  },
+})
 
 function makeState(doc: string): EditorState {
   return EditorState.create({
@@ -428,10 +551,27 @@ function makeState(doc: string): EditorState {
         // 补全键位放最前：弹窗开着时 Enter 接受候选，否则落到 defaultKeymap 的换行
         ...completionKeymap,
         ...closeBracketsKeymap,
+        // Ctrl+Shift+Enter 必须排在 Ctrl+Enter 前面：
+        // CodeMirror 的 keymap 是按顺序匹配的，`Ctrl-Enter` 排在前面会把带 Shift 的组合也吃掉。
+        {
+          key: 'Mod-Shift-Enter',
+          run: () => {
+            emit('run', 'all')
+            return true
+          },
+        },
+        {
+          key: 'Ctrl-Shift-Enter',
+          run: () => {
+            emit('run', 'all')
+            return true
+          },
+        },
+        // Ctrl+Enter：有选中跑选中（父组件处理），否则只跑光标所在那一句
         {
           key: 'Mod-Enter',
           run: () => {
-            emit('run')
+            emit('run', 'stmt')
             return true
           },
         },
@@ -439,11 +579,11 @@ function makeState(doc: string): EditorState {
         {
           key: 'Ctrl-Enter',
           run: () => {
-            emit('run')
+            emit('run', 'stmt')
             return true
           },
         },
-        // F5 快速执行（用户习惯）。
+        // F5 保持老习惯：有选中跑选中，否则跑全文（不传 mode）
         // 返回 true 时 CodeMirror 会 preventDefault，浏览器/Electron 不会把它当成刷新 ——
         // 这也是必须写在 keymap 里、而不能只靠 window 监听的原因。
         {
@@ -453,15 +593,19 @@ function makeState(doc: string): EditorState {
             return true
           },
         },
+        { key: 'Mod-/', run: toggleComment },
+        { key: 'Ctrl-/', run: toggleComment },
         ...defaultKeymap,
         ...searchKeymap,
         ...historyKeymap,
         indentWithTab,
       ]),
       EditorView.contentAttributes.of({ spellcheck: 'false', autocapitalize: 'off' }),
+      dropColumnHandler,
       EditorView.updateListener.of((upd) => {
         // 选区变化（含光标移动、拖选、Ctrl+A）都要上报，父组件据此切换执行目标
         if (upd.selectionSet || upd.docChanged) emitSelection()
+        if (upd.selectionSet || upd.docChanged) emitCursor()
         if (!upd.docChanged) return
         const v = upd.state.doc.toString()
         // 只在「用户输入」时回写；外部整篇替换由 watch 负责，避免回环
@@ -477,6 +621,7 @@ onMounted(() => {
   view.value = new EditorView({ state: makeState(props.modelValue), parent: host.value })
   emitDetected()
   emitSelection()
+  emitCursor()
 })
 
 onBeforeUnmount(() => {
@@ -496,7 +641,9 @@ watch(
     ed.requestMeasure()
     // 新文档的选区是空的，必须重置缓存后再上报，否则父组件会停在「上一页的选中内容」
     lastSel = ''
+    lastCursor = ''
     emitSelection()
+    emitCursor()
     emitDetected()
   },
 )
@@ -593,7 +740,15 @@ function redetect() {
   emitDetected()
 }
 
-defineExpose({ insertText, replaceAll, resetScroll, focus, redetect, getSelectedText: selectedText })
+defineExpose({
+  insertText,
+  replaceAll,
+  resetScroll,
+  focus,
+  redetect,
+  getSelectedText: selectedText,
+  getStatementAtCursor,
+})
 </script>
 
 <template>

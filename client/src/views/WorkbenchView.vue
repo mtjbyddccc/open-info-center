@@ -29,7 +29,7 @@ import ticketApi, {
   type Assessment as SrvAssessment,
 } from '@/api/ticket'
 import { assess } from '@/core/assess'
-import { classify, highlightSQL } from '@/core/sql'
+import { classify, formatSql, highlightSQL } from '@/core/sql'
 import { copyText } from '@/core/clipboard'
 import { DEMOS } from '@/core/demos'
 import { useColumnHints } from '@/composables/useColumnHints'
@@ -142,10 +142,20 @@ function showTreeTip(msg: string) {
   treeTipTimer = window.setTimeout(() => (treeTip.value = ''), 2600)
 }
 
+/**
+ * 搜索过滤 + 收藏置顶。
+ *
+ * <p>336 张表平铺时，「找上次用过的那张」全靠搜索太慢 —— 收藏项固定在最前，
+ * 用户一进来就能点到常用表。收藏与搜索是叠加关系：搜索时也在收藏里优先。
+ */
 const filteredTables = computed(() => {
   const kw = tableFilter.value.trim().toLowerCase()
-  if (!kw) return tables.value
-  return tables.value.filter((t) => t.table.toLowerCase().includes(kw))
+  const list = kw ? tables.value.filter((t) => t.table.toLowerCase().includes(kw)) : tables.value
+  if (!favorites.value.size) return list
+  const favs: DsTableItem[] = []
+  const rest: DsTableItem[] = []
+  for (const t of list) (isFav(t) ? favs : rest).push(t)
+  return [...favs, ...rest]
 })
 
 /** 切换数据源时重新拉表清单 */
@@ -235,7 +245,282 @@ function pickDs(v: string | number | null) {
   }
 }
 
+/* ---------------- 对象树：收藏 / 展开字段 / 右键菜单 / 刷新粒度 ---------------- */
+
+/**
+ * 收藏键 = 数据源编码 + 表名。
+ *
+ * <p><b>必须带库</b>：不同库常有同名表（`sys_user` 这种到处都是），
+ * 只用表名做键会导致在 A 库收藏的表跑到 B 库里也显示成已收藏。
+ * 用 `\0` 分隔而不是 `::`，避免表名里恰好含分隔符时撞键。
+ */
+function favKey(dsCode: string, table: string): string {
+  return `${dsCode}\u0000${table}`
+}
+
+/** 当前库下某张表的键（收藏 / 展开 / 列缓存共用同一套键） */
+function tableKey(t: DsTableItem): string {
+  return favKey(curDs.value, t.table)
+}
+
+const FAV_KEY = 'infocenter.workbench.favTables'
+
+/** 收藏列表存 localStorage：这是「用户习惯」，跨重启要保留（与 token 的会话级存储不同） */
+function loadFavs(): Set<string> {
+  try {
+    const raw = localStorage.getItem(FAV_KEY)
+    if (!raw) return new Set()
+    const arr: unknown = JSON.parse(raw)
+    return new Set(Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : [])
+  } catch {
+    // 脏数据不能把树搞挂，静默从空收藏开始
+    return new Set()
+  }
+}
+
+const favorites = ref<Set<string>>(loadFavs())
+
+function isFav(t: DsTableItem): boolean {
+  return favorites.value.has(tableKey(t))
+}
+
+function toggleFav(t: DsTableItem, e?: MouseEvent) {
+  e?.stopPropagation()
+  const k = tableKey(t)
+  const next = new Set(favorites.value)
+  if (next.has(k)) next.delete(k)
+  else next.add(k)
+  favorites.value = next
+  try {
+    localStorage.setItem(FAV_KEY, JSON.stringify([...next]))
+  } catch {
+    // 隐私模式/配额满：本次会话内仍然生效，只是下次启动会丢
+  }
+  showTreeTip(next.has(k) ? `已收藏 ${t.table}，将置顶显示` : `已取消收藏 ${t.table}`)
+}
+
+/* ---- 展开字段（第二级） ---- */
+/** 已展开的表（键同收藏）；只按库隔离，切库不串 */
+const expandedTables = ref<Set<string>>(new Set())
+/** 表 → 字段清单缓存（展开、INSERT/UPDATE 模板、单表刷新共用，避免重复请求） */
+const tableCols = ref<Record<string, DsColumnItem[]>>({})
+const colLoading = ref<Record<string, boolean>>({})
+const colError = ref<Record<string, string>>({})
+
+/**
+ * 拉取某张表的字段。
+ *
+ * <p>表名用 `t.table`（不含 schema）传参，与「结构」弹窗走同一条已验证可用的路径；
+ * 后端两种写法都能处理，但没必要在这里引入差异。
+ */
+async function loadTableCols(t: DsTableItem, force = false) {
+  const k = tableKey(t)
+  if (!force && tableCols.value[k]) return
+  const dsId = dsIdByCode.value[curDs.value]
+  if (dsId == null) return
+  colLoading.value = { ...colLoading.value, [k]: true }
+  colError.value = { ...colError.value, [k]: '' }
+  try {
+    const cols = await dsHttp.listColumns(dsId, t.table)
+    tableCols.value = { ...tableCols.value, [k]: cols }
+  } catch (e) {
+    colError.value = { ...colError.value, [k]: e instanceof Error ? e.message : '字段读取失败' }
+  } finally {
+    colLoading.value = { ...colLoading.value, [k]: false }
+  }
+}
+
+function toggleTableExpand(t: DsTableItem, e?: MouseEvent) {
+  e?.stopPropagation()
+  const k = tableKey(t)
+  const next = new Set(expandedTables.value)
+  if (next.has(k)) {
+    next.delete(k)
+  } else {
+    next.add(k)
+    void loadTableCols(t)
+  }
+  expandedTables.value = next
+}
+
+/** 列名拖进编辑器时用自定义 MIME 标记来源，避免和「编辑器内拖动选中文本」抢事件 */
+const COL_DRAG_MIME = 'application/x-infocenter-column'
+
+function onColDragStart(e: DragEvent, column: string) {
+  if (!e.dataTransfer) return
+  e.dataTransfer.setData(COL_DRAG_MIME, column)
+  // 同时给 text/plain：万一拖到别的程序（记事本/浏览器地址栏）也能得到列名
+  e.dataTransfer.setData('text/plain', column)
+  e.dataTransfer.effectAllowed = 'copy'
+}
+
+/* ---- 表右键菜单 ---- */
+const treeMenu = reactive<{ show: boolean; x: number; y: number; table: DsTableItem | null }>({
+  show: false,
+  x: 0,
+  y: 0,
+  table: null,
+})
+
+function openTableMenu(e: MouseEvent, t: DsTableItem) {
+  e.preventDefault()
+  e.stopPropagation()
+  // 夹在视口内：对象树贴左边，但底部最后几张表右键时菜单会掉出屏幕
+  treeMenu.x = Math.min(e.clientX, window.innerWidth - 224)
+  treeMenu.y = Math.min(e.clientY, window.innerHeight - 330)
+  treeMenu.table = t
+  treeMenu.show = true
+}
+
+function closeTreeMenu() {
+  treeMenu.show = false
+}
+
+/** 模板里给数值列填 0、其余填空串，用户改起来比一片占位符快 */
+function placeholderFor(c: DsColumnItem): string {
+  return /int|decimal|numeric|float|double|real|money|bit/i.test(c.dataType) ? '0' : "''"
+}
+
+/**
+ * 生成 INSERT / UPDATE 模板。
+ *
+ * <p>UPDATE 的 WHERE 刻意写成 `1 = 0`：模板只是脚手架，用户必然会改；
+ * 万一他顺手就执行了，`1 = 0` 保证<b>一行都不会被改</b>，
+ * 而随手写个 `WHERE id = 0` 在某些表上可能真的命中数据。
+ */
+async function openTemplate(t: DsTableItem, kind: 'insert' | 'update') {
+  const dsId = dsIdByCode.value[curDs.value]
+  if (dsId == null) return toast('数据源未加载完成', 'warn')
+
+  const k = tableKey(t)
+  let cols = tableCols.value[k]
+  if (!cols) {
+    try {
+      cols = await dsHttp.listColumns(dsId, t.table)
+      tableCols.value = { ...tableCols.value, [k]: cols }
+    } catch (e) {
+      return toast(e instanceof Error ? e.message : '字段读取失败', 'warn')
+    }
+  }
+  if (!cols.length) return toast('该表没有读到字段，无法生成模板', 'warn')
+
+  const name = qualifiedName(t)
+  // 时间戳类列一般由库/业务自动维护，放进模板只会诱使用户手填错值
+  const skip = /^(created_at|create_time|updated_at|update_time|created|modified|gmt_create|gmt_modified)$/i
+  const usable = cols.filter((c) => !skip.test(c.column))
+  const list = usable.length ? usable : cols
+
+  let sql: string
+  let selStart: number
+  if (kind === 'insert') {
+    const names = list.map((c) => c.column).join(', ')
+    const vals = list.map(placeholderFor).join(', ')
+    sql = `INSERT INTO ${name} (${names})\nVALUES (${vals});`
+    selStart = sql.indexOf('VALUES')
+  } else {
+    const sets = list.map((c) => `  ${c.column} = ${placeholderFor(c)}`).join(',\n')
+    sql =
+      `-- ⚠ 请把 WHERE 改成真实主键条件后再执行（当前 1 = 0 表示不会更新任何行）\n` +
+      `UPDATE ${name}\nSET\n${sets}\nWHERE 1 = 0;`
+    selStart = sql.indexOf('WHERE')
+  }
+  openInNewTab(`${kind === 'insert' ? 'INSERT' : 'UPDATE'} ${t.table}`, sql, selStart, sql.length)
+  showTreeTip(`已生成 ${t.table} 的 ${kind.toUpperCase()} 模板（含 ${list.length} 列），请改完再执行`)
+}
+
+/** 新开标签页并填入模板；不设 tableName，避免与「点表名生成的查询」互相覆盖 */
+function openInNewTab(title: string, sql: string, selStart: number, selEnd: number) {
+  tabSeq++
+  const id = tabSeq
+  tabs.push({ id, title, sql, ds: curDs.value, tableName: null, autoGen: true })
+  activeTabId.value = id
+  void nextTick(() => editorRef.value?.replaceAll(sql, selStart, selEnd))
+}
+
+/**
+ * 只刷新当前库的表清单。
+ *
+ * <p>原来只有整体 `⟳`（会连数据源授权一起重拉）。授权没变、只是库里新增了几张表时，
+ * 走这条粒度更小的路径，既快也不会顺手把用户在看的数据源列表换掉。
+ */
+async function refreshCurrentTables() {
+  const id = dsIdByCode.value[curDs.value]
+  if (id == null) return
+  await loadTables(id)
+  if (tablesError.value) return
+  // 表清单换了：已展开的表可能已被删，字段缓存也可能过期，统一清掉重来
+  const alive = new Set(tables.value.map((t) => tableKey(t)))
+  expandedTables.value = new Set([...expandedTables.value].filter((k) => alive.has(k)))
+  tableCols.value = {}
+  colError.value = {}
+  showTreeTip(`已刷新 ${curDsMeta.value?.dsName || curDs.value} 的表清单（${tables.value.length} 张）`)
+}
+
+/** 右键菜单动作分发 */
+async function treeMenuAction(
+  kind:
+    | 'select'
+    | 'schema'
+    | 'insert'
+    | 'update'
+    | 'copyName'
+    | 'copyQualified'
+    | 'expand'
+    | 'fav'
+    | 'refreshCols'
+    | 'refreshTables',
+) {
+  const t = treeMenu.table
+  closeTreeMenu()
+  if (!t) return
+  switch (kind) {
+    case 'select':
+      openTableQuery(t)
+      break
+    case 'schema':
+      void openSchema(t.table)
+      break
+    case 'insert':
+    case 'update':
+      await openTemplate(t, kind)
+      break
+    case 'copyName': {
+      const ok = await copyText(t.table)
+      toast(ok ? `已复制表名：${t.table}` : '复制失败，请手动选中复制', ok ? 'ok' : 'warn')
+      break
+    }
+    case 'copyQualified': {
+      const q = qualifiedName(t)
+      const ok = await copyText(q)
+      toast(ok ? `已复制：${q}` : '复制失败，请手动选中复制', ok ? 'ok' : 'warn')
+      break
+    }
+    case 'expand':
+      toggleTableExpand(t)
+      break
+    case 'fav':
+      toggleFav(t)
+      break
+    case 'refreshCols':
+      await loadTableCols(t, true)
+      expandedTables.value = new Set([...expandedTables.value, tableKey(t)])
+      if (colError.value[tableKey(t)]) toast(colError.value[tableKey(t)], 'warn')
+      else showTreeTip(`已刷新 ${t.table} 的字段清单`)
+      break
+    case 'refreshTables':
+      await refreshCurrentTables()
+      break
+  }
+}
+
 const editorRef = ref<InstanceType<typeof SqlEditor> | null>(null)
+
+/** 光标行列（1 起）—— 长 SQL 里定位问题靠它，状态条上实时显示 */
+const cursorPos = reactive({ line: 0, col: 0 })
+function onCursorChange(line: number, col: number) {
+  cursorPos.line = line
+  cursorPos.col = col
+}
 
 /* ---------------- 编辑器补全（表名 + 列名） ---------------- */
 /**
@@ -400,6 +685,75 @@ function onTabMouseDown(e: MouseEvent, id: number) {
   }
 }
 
+/* ---------------- 标签页右键菜单：重命名 / 关闭其他 / 关闭全部 ---------------- */
+const tabMenu = reactive<{ show: boolean; x: number; y: number; id: number }>({
+  show: false,
+  x: 0,
+  y: 0,
+  id: 0,
+})
+
+function openTabMenu(e: MouseEvent, id: number) {
+  e.preventDefault()
+  // 夹在视口内：标签页多的时候右键靠右的那几个，菜单会弹到屏幕外
+  tabMenu.x = Math.min(e.clientX, window.innerWidth - 176)
+  tabMenu.y = Math.min(e.clientY, window.innerHeight - 150)
+  tabMenu.id = id
+  tabMenu.show = true
+  activeTabId.value = id
+}
+
+function closeTabMenu() {
+  tabMenu.show = false
+}
+
+/** 关闭除指定标签页以外的全部（至少保留这一个） */
+function closeOtherTabs(id: number) {
+  const keep = tabs.find((t) => t.id === id)
+  if (!keep) return
+  tabs.splice(0, tabs.length, keep)
+  activeTabId.value = id
+  closeTabMenu()
+  toast(`已关闭其他标签页，保留「${keep.title}」`)
+}
+
+/** 关闭全部：留一个空白页，否则编辑器区什么都没有，用户会以为界面坏了 */
+function closeAllTabs() {
+  tabSeq++
+  const id = tabSeq
+  tabs.splice(0, tabs.length, {
+    id,
+    title: `查询 ${id}`,
+    sql: '',
+    ds: curDs.value,
+    tableName: null,
+  })
+  activeTabId.value = id
+  closeTabMenu()
+  toast('已关闭全部标签页')
+}
+
+/* ---- 重命名 ---- */
+const renameShow = ref(false)
+const renameId = ref(0)
+const renameText = ref('')
+
+function startRename(id: number) {
+  const t = tabs.find((x) => x.id === id)
+  if (!t) return
+  renameId.value = id
+  renameText.value = t.title
+  renameShow.value = true
+  closeTabMenu()
+}
+
+function applyRename() {
+  const name = renameText.value.trim()
+  const t = tabs.find((x) => x.id === renameId.value)
+  if (t && name) t.title = name
+  renameShow.value = false
+}
+
 /* ---------------- 语句识别（本地预判） ---------------- */
 /**
  * 编辑器里选中的文本（无选区为空串）。
@@ -471,17 +825,13 @@ function loadDemo(key: string) {
 }
 
 function formatSQL() {
-  // 演示级格式化：关键字大写 + 语句分隔换行
-  const kws = [
-    'select', 'from', 'where', 'update', 'set', 'delete', 'insert', 'into', 'values',
-    'and', 'or', 'order by', 'group by', 'limit', 'join', 'left join', 'inner join', 'on',
-  ]
-  let s = sqlText.value
-  for (const k of kws) {
-    s = s.replace(new RegExp('\\b' + k.replace(' ', '\\s+') + '\\b', 'gi'), k.toUpperCase())
-  }
-  sqlText.value = s
-  toast('已格式化（演示级：关键字大写）')
+  const before = sqlText.value
+  if (!before.trim()) return toast('编辑器里还没有 SQL', 'warn')
+  const after = formatSql(before)
+  // 只有真的变了才回写：否则 setState 会清掉选区与滚动位置，用户以为按了没反应
+  if (after === before) return toast('已是最简格式，无需调整')
+  sqlText.value = after
+  toast('已格式化：关键字大写 + 主子句换行（字符串与注释内容不动）')
 }
 
 /* ---------------- 对象树 / 主区 竖直分隔条 ---------------- */
@@ -708,6 +1058,9 @@ onBeforeUnmount(() => {
   onSplitterUp()
   window.removeEventListener('resize', onWinResize)
   window.removeEventListener('keydown', onWindowKeydown)
+  document.removeEventListener('click', closeCtxMenu)
+  document.removeEventListener('click', closeTabMenu)
+  document.removeEventListener('click', closeTreeMenu)
 })
 
 /* ---------------- 结果区 ---------------- */
@@ -730,10 +1083,48 @@ interface TabResult {
   runState: 'idle' | 'ok' | 'fail'
   statusText: string
   msgs: string[]
+  /**
+   * 结果集的「视图状态」——<b>全部按标签页隔离</b>，且**只影响显示**：
+   * `rows` 永远保留服务端原始顺序，排序/筛选在 `viewRows` 里派生，
+   * 这样「清空排序」能无损还原，也不会把展示逻辑写回数据本身。
+   */
+  /** 列头排序；null = 原始顺序 */
+  sort?: SortState | null
+  /** 逐列筛选条件（AND 关系） */
+  filters?: ColFilter[]
+  /** 列宽：列索引 → px（用户拖过才有值） */
+  colWidths?: Record<number, number>
+  /** 行高紧凑模式（宽表一屏多看几行） */
+  dense?: boolean
+}
+
+/** 结果集排序状态 */
+interface SortState {
+  /** 列索引 */
+  col: number
+  dir: 'asc' | 'desc'
+}
+
+/** 结果集单列筛选 */
+interface ColFilter {
+  col: number
+  /** 包含 / 等于 / 不等于 / 为空 / 不为空 */
+  mode: 'contains' | 'eq' | 'ne' | 'empty' | 'notempty'
+  value: string
 }
 
 function emptyResult(): TabResult {
-  return { cols: [], rows: [], runState: 'idle', statusText: '就绪 · 查询将由服务端用只读账号代执行', msgs: [] }
+  return {
+    cols: [],
+    rows: [],
+    runState: 'idle',
+    statusText: '就绪 · 查询将由服务端用只读账号代执行',
+    msgs: [],
+    sort: null,
+    filters: [],
+    colWidths: {},
+    dense: false,
+  }
 }
 
 /** 当前标签页的结果（所有读写都落在这个 tab 上） */
@@ -783,6 +1174,315 @@ const resTab = computed<ResultTab>({
     if (t) t.resTab = v
   },
 })
+
+/* ---------------- 结果集视图：排序 / 筛选 / 列宽 / 行高 ---------------- */
+
+/**
+ * 补齐视图状态的可选字段。
+ *
+ * <p>为什么需要：`result` 是懒初始化的，且组件被 keep-alive 缓存 ——
+ * 老对象（或将来字段增减时）可能缺某个键，直接 `r.filters.push()` 会炸。
+ * 所有读写前先过一遍这里，语义上等价于「默认值」。
+ */
+function ensureView(r: TabResult): TabResult {
+  if (r.sort === undefined) r.sort = null
+  if (r.filters === undefined) r.filters = []
+  if (r.colWidths === undefined) r.colWidths = {}
+  if (r.dense === undefined) r.dense = false
+  return r
+}
+
+const sortState = computed<SortState | null>({
+  get: () => ensureView(curResult.value).sort ?? null,
+  set: (v) => {
+    ensureView(curResult.value).sort = v
+  },
+})
+
+const colFilters = computed<ColFilter[]>({
+  get: () => ensureView(curResult.value).filters!,
+  set: (v) => {
+    ensureView(curResult.value).filters = v
+  },
+})
+
+const colWidths = computed<Record<number, number>>({
+  get: () => ensureView(curResult.value).colWidths!,
+  set: (v) => {
+    ensureView(curResult.value).colWidths = v
+  },
+})
+
+const denseRows = computed<boolean>({
+  get: () => !!ensureView(curResult.value).dense,
+  set: (v) => {
+    ensureView(curResult.value).dense = v
+  },
+})
+
+/** 单元格是否为空（NULL 与空串都算「空」，筛选「为空」时两者都要命中） */
+function isEmptyCell(v: string | number | null | undefined): boolean {
+  return v === null || v === undefined || String(v) === ''
+}
+
+/** 排序比较：数字按数值、其余按字符串；NULL 恒排最后（升降序都不占用首位） */
+function compareCell(a: string | number | null | undefined, b: string | number | null | undefined): number {
+  const ae = isEmptyCell(a)
+  const be = isEmptyCell(b)
+  if (ae && be) return 0
+  // NULL 之外的空串也排后面，避免一列空值把有效数据顶到看不见的位置
+  if (ae) return 1
+  if (be) return -1
+  if (typeof a === 'number' && typeof b === 'number') return a - b
+  const an = Number(a)
+  const bn = Number(b)
+  if (Number.isFinite(an) && Number.isFinite(bn) && String(a).trim() !== '' && String(b).trim() !== '') {
+    return an - bn
+  }
+  return String(a).localeCompare(String(b), 'zh-CN')
+}
+
+/**
+ * 表格实际渲染的行 = 原始 rows → 逐列筛选 → 排序。
+ *
+ * <p><b>不改动 `rows` 本身</b>：清空筛选/排序要能无损还原；
+ * 导出也读这里（「看到什么就导出什么」，筛选后导出符合直觉）。
+ */
+const viewRows = computed<(string | number | null)[][]>(() => {
+  let out = rows.value
+  const fs = colFilters.value
+  if (fs.length) {
+    out = out.filter((r) =>
+      fs.every((f) => {
+        const v = r[f.col]
+        switch (f.mode) {
+          case 'empty':
+            return isEmptyCell(v)
+          case 'notempty':
+            return !isEmptyCell(v)
+          case 'eq':
+            return !isEmptyCell(v) && String(v) === f.value
+          case 'ne':
+            return isEmptyCell(v) || String(v) !== f.value
+          default:
+            return !isEmptyCell(v) && String(v).toLowerCase().includes(f.value.toLowerCase())
+        }
+      }),
+    )
+  }
+  const s = sortState.value
+  if (s && s.col >= 0 && s.col < cols.value.length) {
+    const sign = s.dir === 'desc' ? -1 : 1
+    // 复制一份再排：Array.sort 就地修改，直接排会打乱 rows 的原始顺序。
+    // 空值提前判掉：乘 sign 之后降序会把 NULL 翻到最前面来（compareCell 只保证「大」）。
+    out = out.slice().sort((x, y) => {
+      const xa = x[s.col]
+      const ya = y[s.col]
+      const xe = isEmptyCell(xa)
+      const ye = isEmptyCell(ya)
+      if (xe || ye) return xe && ye ? 0 : xe ? 1 : -1
+      return sign * compareCell(xa, ya)
+    })
+  }
+  return out
+})
+
+/** 是否有任何视图变换（用于顶部提示「已筛选 M/N 行」） */
+const viewFiltered = computed(() => colFilters.value.length > 0)
+
+/** 点列头：升序 → 降序 → 取消 */
+function toggleSort(col: number) {
+  const cur = sortState.value
+  if (!cur || cur.col !== col) sortState.value = { col, dir: 'asc' }
+  else if (cur.dir === 'asc') sortState.value = { col, dir: 'desc' }
+  else sortState.value = null
+}
+
+/** 列头排序图标 */
+function sortIcon(col: number): string {
+  const s = sortState.value
+  if (!s || s.col !== col) return ''
+  return s.dir === 'asc' ? '▲' : '▼'
+}
+
+/* ---- 筛选栏 ---- */
+/** 筛选条常驻在结果区 tabs 行里，没有「展开/收起」状态 */
+const filterCol = ref<number>(0)
+const filterMode = ref<ColFilter['mode']>('contains')
+const filterValue = ref('')
+
+const filterColOptions = computed<NiceOption[]>(() =>
+  cols.value.map((c, i) => ({ value: i, label: c })),
+)
+const FILTER_MODES: { v: ColFilter['mode']; t: string }[] = [
+  { v: 'contains', t: '包含' },
+  { v: 'eq', t: '等于' },
+  { v: 'ne', t: '不等于' },
+  { v: 'empty', t: '为空' },
+  { v: 'notempty', t: '不为空' },
+]
+const filterModeOptions = computed<NiceOption[]>(() => FILTER_MODES.map((m) => ({ value: m.v, label: m.t })))
+
+/** 该模式不需要输入值 */
+const filterNeedsValue = computed(() => filterMode.value === 'contains' || filterMode.value === 'eq' || filterMode.value === 'ne')
+
+function addFilter() {
+  const col = Number(filterCol.value)
+  if (!Number.isFinite(col) || col < 0 || col >= cols.value.length) return toast('请先选择要筛选的列', 'warn')
+  const value = filterValue.value
+  if (filterNeedsValue.value && !value.trim()) return toast('请填写筛选值', 'warn')
+  const next = colFilters.value.filter((f) => f.col !== col)
+  next.push({ col, mode: filterMode.value, value: value.trim() })
+  colFilters.value = next
+  filterValue.value = ''
+}
+
+function removeFilter(col: number) {
+  colFilters.value = colFilters.value.filter((f) => f.col !== col)
+}
+
+function clearFilters() {
+  colFilters.value = []
+  filterValue.value = ''
+}
+
+function filterLabel(f: ColFilter): string {
+  const name = cols.value[f.col] ?? `#${f.col}`
+  const mode = FILTER_MODES.find((m) => m.v === f.mode)?.t || f.mode
+  return f.mode === 'empty' || f.mode === 'notempty' ? `${name} ${mode}` : `${name} ${mode} ${f.value}`
+}
+
+/* ---- 列宽拖拽 ---- */
+/** 正在拖的列（-1 = 未拖） */
+const resizingCol = ref(-1)
+let resizeStartX = 0
+let resizeStartW = 0
+
+/** 列的实际渲染宽度；未拖过返回 null（交给 CSS 自适应） */
+function colWidth(col: number): number | null {
+  const w = colWidths.value[col]
+  return w && w > 0 ? w : null
+}
+
+/**
+ * 开始拖动列宽。
+ *
+ * <p>监听挂在 window 上而不是元素上：鼠标移出表头（甚至拖到表格外）时
+ * 元素级 mousemove 会断掉，列宽就卡住不跟手。
+ */
+function startColResize(e: MouseEvent, col: number) {
+  e.preventDefault()
+  e.stopPropagation()
+  const th = (e.currentTarget as HTMLElement).closest('th')
+  resizeStartX = e.clientX
+  resizeStartW = th?.getBoundingClientRect().width ?? 120
+  resizingCol.value = col
+  window.addEventListener('mousemove', onColResizeMove)
+  window.addEventListener('mouseup', stopColResize)
+}
+
+function onColResizeMove(e: MouseEvent) {
+  if (resizingCol.value < 0) return
+  const next = Math.max(48, Math.round(resizeStartW + (e.clientX - resizeStartX)))
+  colWidths.value = { ...colWidths.value, [resizingCol.value]: next }
+}
+
+function stopColResize() {
+  resizingCol.value = -1
+  window.removeEventListener('mousemove', onColResizeMove)
+  window.removeEventListener('mouseup', stopColResize)
+}
+
+onBeforeUnmount(stopColResize)
+
+/** 双击列分隔线：恢复该列的自适应宽度 */
+function resetColWidth(col: number) {
+  const next = { ...colWidths.value }
+  delete next[col]
+  colWidths.value = next
+}
+
+/* ---- 单元格右键菜单 ---- */
+const ctxMenu = reactive<{ show: boolean; x: number; y: number; row: number; col: number }>({
+  show: false,
+  x: 0,
+  y: 0,
+  row: -1,
+  col: -1,
+})
+
+function openCtxMenu(e: MouseEvent, i: number, j: number) {
+  e.preventDefault()
+  // 贴着鼠标弹出，但要夹在视口内，否则右侧/底部的列会弹出到屏幕外
+  const menuW = 210
+  const menuH = 232
+  ctxMenu.x = Math.min(e.clientX, window.innerWidth - menuW - 8)
+  ctxMenu.y = Math.min(e.clientY, window.innerHeight - menuH - 8)
+  ctxMenu.row = i
+  ctxMenu.col = j
+  ctxMenu.show = true
+}
+
+function closeCtxMenu() {
+  ctxMenu.show = false
+}
+
+/** 右键菜单动作 */
+async function ctxCopy(kind: 'cell' | 'row' | 'col' | 'inList' | 'insert' | 'names') {
+  const i = ctxMenu.row
+  const j = ctxMenu.col
+  const r = viewRows.value[i]
+  if (!r) return
+  let text = ''
+  let tip = ''
+  switch (kind) {
+    case 'cell':
+      text = isEmptyCell(r[j]) ? '' : String(r[j])
+      tip = '已复制单元格'
+      break
+    case 'row':
+      // TSV：直接粘到 Excel 会按列分开
+      text = r.map((v) => (isEmptyCell(v) ? '' : String(v))).join('\t')
+      tip = '已复制整行（TSV，可直接粘 Excel）'
+      break
+    case 'col':
+      text = viewRows.value.map((row) => (isEmptyCell(row[j]) ? '' : String(row[j]))).join('\n')
+      tip = `已复制「${cols.value[j]}」整列（${viewRows.value.length} 行）`
+      break
+    case 'inList': {
+      const vals = viewRows.value
+        .map((row) => row[j])
+        .filter((v) => !isEmptyCell(v))
+        .map((v) => (typeof v === 'number' ? String(v) : `'${String(v).replace(/'/g, "''")}'`))
+      // 去重：IN 列表里重复值纯属噪音
+      const uniq = [...new Set(vals)]
+      text = uniq.join(', ')
+      tip = `已复制 IN 列表（${uniq.length} 个值）`
+      break
+    }
+    case 'insert': {
+      const table = assessment.value.table && assessment.value.table !== 'unknown' ? assessment.value.table : 'your_table'
+      const names = cols.value.join(', ')
+      text = viewRows.value
+        .map((row) => {
+          const vals = row
+            .map((v) => (isEmptyCell(v) ? 'NULL' : typeof v === 'number' ? String(v) : `'${String(v).replace(/'/g, "''")}'`))
+            .join(', ')
+          return `INSERT INTO ${table} (${names}) VALUES (${vals});`
+        })
+        .join('\n')
+      tip = `已复制 ${viewRows.value.length} 条 INSERT 语句`
+      break
+    }
+    default:
+      text = cols.value.join(', ')
+      tip = '已复制列名清单'
+      break
+  }
+  const ok = await copyText(text)
+  closeCtxMenu()
+  toast(ok ? tip : '复制失败，请手动选中复制', ok ? 'ok' : 'warn')
+}
 
 const history = ref<QueryHistoryItem[]>([])
 const running = ref(false)
@@ -862,7 +1562,24 @@ const confirmShow = ref(false)
 const confirmPayload = ref<CostConfirmPayload | null>(null)
 let pendingSql = ''
 
-async function runSQL() {
+/**
+ * 本次「点执行」真正要跑的那段 SQL。
+ *
+ * <p>为什么不能只用 `runText`：`runText` 只区分「选区 / 全文」，
+ * 覆盖不到「Ctrl+Enter 只跑光标所在那一句」这种情形。
+ * 拦截弹窗、`/tickets/assess`、转为工单都必须拿到**真正要执行的那一份**，
+ * 否则会出现「只选中一句 SELECT 执行，弹窗却按全文里的 UPDATE 判定要审批」。
+ */
+const execSql = ref('')
+
+/**
+ * 执行入口。
+ *
+ * @param mode `stmt` = Ctrl+Enter（有有效选区则跑选区，否则只跑光标所在语句）
+ *             `all`  = Ctrl+Shift+Enter（强制全文，忽略选区）
+ *             省略   = F5 / 顶栏「▶ 执行」（原语义：有有效选区跑选区，否则全文）
+ */
+async function runSQL(mode?: 'stmt' | 'all') {
   if (running.value) return
 
   /*
@@ -872,35 +1589,45 @@ async function runSQL() {
    * 用户点「执行」时编辑器失焦、选区看不见，但选区内容仍是 `*`。
    * 若不处理，就会「执行 `*`」→ 服务端判 OTHER 高危 → 弹出误导性的拦截窗。
    *
-   * 处理：选区不像完整 SQL（如 `*`、单个词、半截语句）时忽略选区、执行全文，
+   * 处理：选区不像完整 SQL（如 `*`、单个词、半截语句）时忽略选区，
    * 并明确告知用户「刚才那个不是有效选区」。
    */
-  let usedSelection = hasSelection.value
+  // Ctrl+Shift+Enter 是明确的「跑全文」指令，选区一律不参与
+  let usedSelection = mode === 'all' ? false : hasSelection.value
   if (usedSelection && !looksLikeCompleteSql(selText.value)) {
     const brief = selText.value.trim().slice(0, 30)
     pushMsg(
       `[忽略选区] 「${brief}」不是完整语句（多半是点表名后自动选中的占位符 *），` +
-        `本次改为执行编辑器全文`,
+        `本次改为执行${mode === 'stmt' ? '光标所在语句' : '编辑器全文'}`,
     )
-    toast('编辑器里残留的选区不是完整语句，已改为执行全文', 'warn')
+    toast('编辑器里残留的选区不是完整语句，已忽略选区', 'warn')
     usedSelection = false
   }
 
-  // 有选中就只执行选中部分（数据库客户端通行语义：选中一句 F5 只跑那一句）
-  const text = (usedSelection ? selText.value : sqlText.value).trim()
+  // 有选中就只执行选中部分（数据库客户端通行语义：选中一句 F5 只跑那一句）；
+  // 没选中且是 Ctrl+Enter 时，只跑光标所在那一句（不必先手动框选）
+  let text = ''
+  if (usedSelection) text = selText.value.trim()
+  else if (mode === 'stmt') text = (editorRef.value?.getStatementAtCursor() || '').trim()
+  else text = sqlText.value.trim()
+
   if (!text) {
     return toast(usedSelection ? '选中的内容为空' : '请输入 SQL', 'warn')
   }
+  execSql.value = text
 
   // 有选区时交代一句，避免用户以为整篇都跑了
   if (usedSelection) {
-    pushMsg(`[选中执行] 本次只执行选中的 ${stmts.value.length} 条语句，其余内容不动`)
+    pushMsg(`[选中执行] 本次只执行选中的 ${classify(text).length} 条语句，其余内容不动`)
+  } else if (mode === 'stmt' && text !== sqlText.value.trim()) {
+    pushMsg(`[单句执行] 本次只执行光标所在的那一条语句（Ctrl+Shift+Enter 可执行全文）`)
   }
 
   const dsId = dsIdByCode.value[curDs.value]
   if (dsId == null) return toast('数据源未加载完成，请稍后重试', 'warn')
 
-  const writes = usedSelection ? classify(text).filter((s) => !s.readonly).length : writeCount.value
+  // 判定必须按「真正要执行的那段」算：整篇里可能有变更语句，但这次只跑一句 SELECT
+  const writes = text === runText.value.trim() ? writeCount.value : classify(text).filter((s) => !s.readonly).length
 
   /*
    * 路径 ③：L1 开发测试库 + 含变更
@@ -1003,19 +1730,73 @@ async function runSQL() {
   await execReadOnly(dsId, text)
 }
 
+/* ---------------- 执行参数（行数上限 / 超时，可配 + 本地记忆） ----------------
+   原来写死 1000 行 / 30s：小表嫌少、大表又不敢放宽，每次都得改代码。
+   放到顶栏之后，同一个浏览器记住你的选择（存 localStorage，不含任何业务数据）。 */
+const EXEC_OPTS_KEY = 'infocenter.workbench.execOpts'
+const MAXROWS_PRESETS = [200, 1000, 5000, 10000]
+const TIMEOUT_PRESETS = [10, 30, 60, 120]
+
+function loadExecOpts(): { maxRows: number; timeoutSec: number } {
+  try {
+    const raw = localStorage.getItem(EXEC_OPTS_KEY)
+    if (raw) {
+      const o = JSON.parse(raw) as { maxRows?: number; timeoutSec?: number }
+      const maxRows = Number(o.maxRows)
+      const timeoutSec = Number(o.timeoutSec)
+      return {
+        maxRows: maxRows > 0 ? maxRows : 1000,
+        timeoutSec: timeoutSec > 0 ? timeoutSec : 30,
+      }
+    }
+  } catch {
+    // 存的是脏数据就静默回落默认值，不能因为一个本地缓存把工作台卡死
+  }
+  return { maxRows: 1000, timeoutSec: 30 }
+}
+
+const execOpts = reactive(loadExecOpts())
+watch(execOpts, () => {
+  try {
+    localStorage.setItem(EXEC_OPTS_KEY, JSON.stringify({ maxRows: execOpts.maxRows, timeoutSec: execOpts.timeoutSec }))
+  } catch {
+    // 隐私模式 / 配额满时写不进去也不影响本次使用
+  }
+})
+
+const maxRowsOptions = computed<NiceOption[]>(() => MAXROWS_PRESETS.map((v) => ({ value: v, label: `最多 ${v} 行` })))
+const timeoutOptions = computed<NiceOption[]>(() => TIMEOUT_PRESETS.map((v) => ({ value: v, label: `超时 ${v}s` })))
+
+/** 下拉回写：NiceSelect 会回传 null（清空），一律回落到预设默认值而不是把 0 传给服务端 */
+function onMaxRowsChange(v: string | number | boolean | null) {
+  const n = Number(v)
+  execOpts.maxRows = MAXROWS_PRESETS.includes(n) ? n : 1000
+}
+
+function onTimeoutChange(v: string | number | boolean | null) {
+  const n = Number(v)
+  execOpts.timeoutSec = TIMEOUT_PRESETS.includes(n) ? n : 30
+}
+
 /** 只读查询执行（含成本熔断的二次确认） */
 async function execReadOnly(dsId: number, text: string, confirmToken?: string) {
   running.value = true
   statusText.value = '服务端执行中…'
   try {
-    const r = await queryApi.run(dsId, text, { maxRows: 1000, timeoutSec: 30, confirmToken })
+    const r = await queryApi.run(dsId, text, {
+      maxRows: execOpts.maxRows,
+      timeoutSec: execOpts.timeoutSec,
+      confirmToken,
+    })
     cols.value = r.cols
     rows.value = r.rows
+    // 新结果集列可能完全不同，旧的排序/筛选/列宽全部失效，必须清掉
+    resetViewState()
     runState.value = 'ok'
     resTab.value = 'result'
-    const trunc = r.truncated ? '（已截断，仅返回前 1000 行）' : ''
+    const trunc = r.truncated ? `（已截断，仅返回前 ${execOpts.maxRows} 行）` : ''
     statusText.value = `查询成功 · ${r.rowCount} 行 · ${r.cols.length} 列 · ${r.durationMs}ms${trunc}${r.isSlow ? ' · 慢查询' : ''}`
-    if (r.truncated) pushMsg(`结果超过 1000 行上限，已截断；请加 LIMIT 或缩小范围`)
+    if (r.truncated) pushMsg(`结果超过 ${execOpts.maxRows} 行上限，已截断；请加 LIMIT 或缩小范围，或在顶栏调大「最多 N 行」`)
   } catch (e) {
     const err = e as { code?: number; message?: string; data?: unknown }
     // 成本熔断：服务端返回 42203 + 确认令牌，需用户二次确认后携令牌重发
@@ -1046,6 +1827,19 @@ async function execReadOnly(dsId: number, text: string, confirmToken?: string) {
   }
 }
 
+/** 清空结果集的视图状态（排序 / 筛选 / 列宽 / 行高） */
+function resetViewState() {
+  const r = ensureView(curResult.value)
+  r.sort = null
+  r.filters = []
+  r.colWidths = {}
+  r.dense = false
+  // 列可能换了一整套，筛选栏的「当前选中列」也要回到第一列，否则指向不存在的列
+  filterCol.value = 0
+  filterValue.value = ''
+}
+
+
 /** 确认执行高成本查询 */
 async function confirmHighCost() {
   const p = confirmPayload.value
@@ -1064,6 +1858,27 @@ async function refreshHistory() {
     history.value = []
   }
 }
+
+/**
+ * 从查询历史开一个新标签页并把 SQL 填进去。
+ *
+ * <p>历史接口只回显示名（`dsName`，中文名），执行要的是 dsCode，
+ * 所以按显示名反查当前可见的数据源；查不到（比如授权已被收回）就落到当前标签页的库上，
+ * 让用户自己确认 —— 总比静默绑错库执行要好。
+ */
+function loadHistoryToTab(h: QueryHistoryItem) {
+  const code = dsList.value.find((d) => d.dsName === h.dsName)?.name || curDs.value
+  const t: EditorTab = {
+    id: ++tabSeq,
+    title: `历史 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`,
+    sql: h.sqlText,
+    ds: code,
+  }
+  tabs.push(t)
+  activeTabId.value = t.id
+  toast(h.sqlText.length >= 200 ? '已载入历史 SQL（记录截断至 200 字符，请补全后执行）' : '已载入历史 SQL', 'ok')
+}
+
 
 /* ---------------- 拦截弹窗 ---------------- */
 const blockShow = ref(false)
@@ -1090,8 +1905,9 @@ async function openBlock() {
   srvAssessError.value = ''
 
   const dsId = dsIdByCode.value[curDs.value]
-  // runText 已经是「有效选区或全文」，弹窗与「转为工单」必须用同一份
-  const sql = runText.value.trim()
+  // 用「本次真正要执行的那段」：execSql 是点执行时定下的（可能只是光标所在的一句话），
+  // 没有它才回退到 runText（有效选区或全文）
+  const sql = (execSql.value || runText.value).trim()
   if (dsId == null || !sql) {
     srvAssessError.value = '数据源或 SQL 为空，无法预检'
     return
@@ -1138,8 +1954,8 @@ const srvApprovalText = computed(() => {
 
 function blockToTicket() {
   blockShow.value = false
-  // 带上「实际要执行的那段」：runText 已排除残留占位符选区（如 `*`）
-  router.push({ name: 'ticket-new', query: { sql: runText.value, ds: curDs.value } })
+  // 带上「实际要执行的那段」：execSql 已排除残留占位符选区，且可能只是光标所在的一句
+  router.push({ name: 'ticket-new', query: { sql: execSql.value || runText.value, ds: curDs.value } })
 }
 
 function blockToGrant() {
@@ -1198,12 +2014,14 @@ const exportInfo = reactive({
  * 而阈值存在 `ds_datasource.export_row_threshold`，只有服务端知道。
  */
 async function doExport() {
-  if (!rows.value.length) return toast('请先执行查询得到结果', 'warn')
+  if (!viewRows.value.length) return toast('请先执行查询得到结果', 'warn')
   const dsId = dsIdByCode.value[curDs.value]
   if (dsId == null) return toast('数据源未加载完成', 'warn')
 
   const t = assessment.value.table || 'unknown'
-  const n = rows.value.length
+  // 导出跟随当前视图：筛掉的、排序后的就是用户眼前这批行，报给审计的行数必须与文件一致
+  const n = viewRows.value.length
+  const filtered = viewFiltered.value || !!sortState.value
 
   exportInfo.table = t
   exportInfo.rows = n
@@ -1227,6 +2045,7 @@ async function doExport() {
     } else {
       exportInfo.reason = `未超阈值（${r.threshold.toLocaleString()} 行），可直接导出；导出事件将写入审计`
     }
+    if (filtered) exportInfo.reason += '（当前结果已筛选/排序，仅导出可见行）'
   } catch (e) {
     exportInfo.blocked = true
     exportInfo.reason = e instanceof Error ? e.message : '导出前检查失败'
@@ -1241,7 +2060,7 @@ function toCsv(): string {
     return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
   }
   const lines = [cols.value.map(esc).join(',')]
-  for (const r of rows.value) lines.push(r.map(esc).join(','))
+  for (const r of viewRows.value) lines.push(r.map(esc).join(','))
   return lines.join('\r\n')
 }
 
@@ -1354,6 +2173,10 @@ onMounted(async () => {
   await refreshHistory()
   window.addEventListener('resize', onWinResize)
   window.addEventListener('keydown', onWindowKeydown)
+  // 右键菜单：点页面任意位置关闭（菜单自身的点击已 stopPropagation）
+  document.addEventListener('click', closeCtxMenu)
+  document.addEventListener('click', closeTabMenu)
+  document.addEventListener('click', closeTreeMenu)
 })
 
 /**
@@ -1485,6 +2308,20 @@ async function reloadDatasources() {
           <div class="ds" :class="{ cur: d.name === curDs }" @click="toggleDs(d.name)">
             <span class="caret" :class="{ open: expandedDs.has(d.name) }">▸</span>
             <span class="ds-name">{{ d.name }}</span>
+            <!--
+              库级刷新：只重拉这个库的表清单。
+              整体 ⟳ 会连数据源授权一起重来，授权没变时属于过度操作。
+            -->
+            <button
+              v-if="d.name === curDs"
+              class="ds-refresh"
+              type="button"
+              :disabled="tablesLoading"
+              :title="tablesLoading ? '刷新中…' : '只刷新这个库的表清单'"
+              @click.stop="refreshCurrentTables"
+            >
+              ⟳
+            </button>
             <span class="cur-mark">{{ d.tier }}</span>
           </div>
 
@@ -1499,23 +2336,62 @@ async function reloadDatasources() {
               <span v-if="tables.length && !tablesLoading" class="cnt">{{ filteredTables.length }}/{{ tables.length }}</span>
             </div>
 
-            <div class="tbl-tip">单击表名 → 生成可执行查询（已选中 *）　·　Alt+单击 → 只插入表名</div>
+            <div class="tbl-tip">
+              单击表名 → 生成查询（选中 *）　·　Alt+单击 → 只插入表名<br />
+              右键表名 → 模板 / 复制 / 收藏　·　点 ▸ 展开字段，列名可拖进编辑器
+            </div>
 
             <div v-if="tablesLoading" class="hint">正在从目标库读取表清单…</div>
             <div v-else-if="tablesError" class="hint" style="color: var(--red)">{{ tablesError }}</div>
             <div v-else-if="!tables.length" class="hint">该库未读到任何表</div>
             <template v-else>
-              <div
-                v-for="t in filteredTables"
-                :key="t.table"
-                class="tbl"
-                :title="`${t.table}（${t.columnCount} 列）\n单击：生成可执行查询（选中 *）\nAlt+单击：只插入表名`"
-                @click="onTableClick(t, $event)"
-              >
-                <span class="tbl-name">{{ t.table }}</span>
-                <span class="rows">{{ t.columnCount }}</span>
-                <span class="st" title="查看表结构" @click.stop="openSchema(t.table)">结构</span>
-              </div>
+              <template v-for="t in filteredTables" :key="t.table">
+                <div
+                  class="tbl"
+                  :class="{ fav: isFav(t), open: expandedTables.has(tableKey(t)) }"
+                  :title="`${t.table}（${t.columnCount} 列）\n单击：生成可执行查询（选中 *）\nAlt+单击：只插入表名\n右键：模板 / 复制 / 收藏`"
+                  @click="onTableClick(t, $event)"
+                  @contextmenu.prevent="openTableMenu($event, t)"
+                >
+                  <span
+                    class="tbl-caret"
+                    :class="{ open: expandedTables.has(tableKey(t)) }"
+                    title="展开/折叠字段"
+                    @click.stop="toggleTableExpand(t, $event)"
+                    >▸</span
+                  >
+                  <span class="tbl-name">{{ t.table }}</span>
+                  <span class="rows">{{ t.columnCount }}</span>
+                  <span
+                    class="star"
+                    :class="{ on: isFav(t) }"
+                    :title="isFav(t) ? '取消收藏' : '收藏并置顶'"
+                    @click.stop="toggleFav(t, $event)"
+                    >{{ isFav(t) ? '★' : '☆' }}</span
+                  >
+                  <span class="st" title="查看表结构" @click.stop="openSchema(t.table)">结构</span>
+                </div>
+
+                <!-- 第二级：字段清单（列名可拖进编辑器，DBeaver 的经典操作） -->
+                <div v-if="expandedTables.has(tableKey(t))" class="cols">
+                  <div v-if="colLoading[tableKey(t)]" class="col-hint">读取字段中…</div>
+                  <div v-else-if="colError[tableKey(t)]" class="col-hint err">{{ colError[tableKey(t)] }}</div>
+                  <template v-else>
+                    <div
+                      v-for="c in tableCols[tableKey(t)] || []"
+                      :key="c.column"
+                      class="col"
+                      draggable="true"
+                      :title="`${c.column} ${c.dataType}${c.nullable ? '' : ' NOT NULL'} · 可拖入编辑器`"
+                      @dragstart="onColDragStart($event, c.column)"
+                    >
+                      <span class="col-name">{{ c.column }}</span>
+                      <span class="col-type">{{ c.dataType }}</span>
+                    </div>
+                    <div v-if="!(tableCols[tableKey(t)] || []).length" class="col-hint">该表没有读到字段</div>
+                  </template>
+                </div>
+              </template>
               <div v-if="!filteredTables.length" class="hint">没有匹配「{{ tableFilter }}」的表</div>
             </template>
           </div>
@@ -1568,15 +2444,38 @@ async function reloadDatasources() {
           title="查询固定在该数据源的默认库执行（服务端按 dsId 代执行，不支持切库）"
         />
         <div class="divider"></div>
-        <button class="btn btn-primary btn-sm" :disabled="running || !dsList.length" @click="runSQL">▶ 执行</button>
+        <button class="btn btn-primary btn-sm" :disabled="running || !dsList.length" @click="runSQL()">▶ 执行</button>
+        <button class="btn btn-sm" :disabled="running" title="Ctrl+Shift+Enter：执行编辑器全文" @click="runSQL('all')">
+          执行全文
+        </button>
         <button class="btn btn-sm" @click="formatSQL">格式化</button>
-        <button class="btn btn-sm" @click="toast('查询已中断（演示）', 'warn')">■ 停止</button>
+        <!--
+          「■ 停止」原来是个假按钮（点一下只弹「已中断（演示）」）。
+          真中断需要服务端取消正在执行的语句（见 doc/sql工作台优化建议.md §7），
+          留着它会让人以为查询真的能被停下 —— 直接摘掉，执行中状态由 ▶ 执行 置灰体现。
+        -->
         <button class="btn btn-sm" :disabled="!dsList.length" @click="doExport">导出</button>
+        <div class="divider"></div>
+        <span style="color: var(--text-3); font-size: 12px">上限</span>
+        <NiceSelect
+          :model-value="execOpts.maxRows"
+          :options="maxRowsOptions"
+          style="width: 118px; flex: none"
+          title="单次查询最多返回多少行（超出会被服务端截断）"
+          @update:model-value="onMaxRowsChange"
+        />
+        <NiceSelect
+          :model-value="execOpts.timeoutSec"
+          :options="timeoutOptions"
+          style="width: 108px; flex: none"
+          title="单次查询的服务端超时时间"
+          @update:model-value="onTimeoutChange"
+        />
         <div class="spacer"></div>
-        <div class="run-tip">
-          执行 <span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> / <span class="kbd">F5</span>
-          <span v-if="hasSelection" style="color: #9fc0ff">（仅执行选中）</span>
-          · 超时 30s · 最多加载 1000 行
+        <div class="run-tip" title="Ctrl+Enter 执行光标所在语句 · Ctrl+Shift+Enter 执行全文 · F5 执行选中或全文">
+          <span class="kbd">Ctrl</span>+<span class="kbd">Enter</span>当前语句
+          <span v-if="hasSelection" style="color: #9fc0ff">· 有选区</span>
+          <template v-if="cursorPos.line">· {{ cursorPos.line }}:{{ cursorPos.col }}</template>
         </div>
       </div>
 
@@ -1593,6 +2492,7 @@ async function reloadDatasources() {
               :title="tabTitle(t)"
               @click="activeTabId = t.id"
               @mousedown="onTabMouseDown($event, t.id)"
+              @contextmenu.prevent="openTabMenu($event, t.id)"
             >
               <!-- 表标签页加个小图标，和手写查询区分开 -->
               <span v-if="t.tableName" class="tbl-ic" aria-hidden="true">▤</span>
@@ -1614,6 +2514,7 @@ async function reloadDatasources() {
           @run="runSQL"
           @tables-detected="onTablesDetected"
           @selection-change="onSelectionChange"
+          @cursor-change="onCursorChange"
         />
 
         <div class="stmt-bar">
@@ -1666,24 +2567,106 @@ async function reloadDatasources() {
           <div class="res-tab" :class="{ on: resTab === 'hist' }" @click="resTab = 'hist'">
             查询历史<span class="cnt">{{ history.length }}</span>
           </div>
+          <!--
+            筛选条常驻在 tabs 同一行、紧贴页签靠左。
+            原来要先点「筛选」按钮才展开，藏起来等于每次多点一下；
+            而结果页的宽度本来有富余，放在这一行既省一整行高度，也不用记「筛选藏在哪」。
+          -->
+          <div
+            v-if="resTab === 'result' && cols.length"
+            class="res-filter"
+            title="多列筛选为「且」关系；空值与 NULL 视为同一类"
+          >
+            <select v-model.number="filterCol" title="按哪一列筛选">
+              <option v-for="(c, j) in cols" :key="c" :value="j">{{ c }}</option>
+            </select>
+            <select v-model="filterMode" title="匹配方式">
+              <option v-for="m in FILTER_MODES" :key="m.v" :value="m.v">{{ m.t }}</option>
+            </select>
+            <input
+              v-if="filterNeedsValue"
+              v-model="filterValue"
+              class="res-filter-input"
+              :placeholder="filterMode === 'contains' ? '包含…（不区分大小写）' : '精确值'"
+              @keydown.enter.prevent="addFilter"
+            />
+            <!-- 类名必须写 btn-sm：写成 btn sm 不是有效类，会按默认 .btn 的大尺寸渲染 -->
+            <button class="btn btn-sm res-filter-add" type="button" title="添加筛选条件" @click="addFilter">
+              添加
+            </button>
+          </div>
+          <span class="res-spacer"></span>
+          <!-- 结果集工具条：只对「结果」页有意义 -->
+          <template v-if="resTab === 'result' && cols.length">
+            <button
+              class="res-tool"
+              type="button"
+              :class="{ on: denseRows }"
+              :title="denseRows ? '切换为舒适行高' : '切换为紧凑行高（一屏多看几行）'"
+              @click="denseRows = !denseRows"
+            >
+              {{ denseRows ? '紧凑' : '舒适' }}
+            </button>
+            <button
+              v-if="sortState || colFilters.length || Object.keys(colWidths).length"
+              class="res-tool"
+              type="button"
+              title="清除排序 / 筛选 / 列宽，恢复原始视图"
+              @click="resetViewState"
+            >
+              还原
+            </button>
+          </template>
+        </div>
+
+        <!-- 生效中的筛选条件（收起面板时也能看见、能移除） -->
+        <div v-if="resTab === 'result' && colFilters.length" class="res-chips">
+          <span v-for="f in colFilters" :key="f.col" class="res-chip">
+            {{ filterLabel(f) }}
+            <b title="移除" @click="removeFilter(f.col)">×</b>
+          </span>
+          <a class="res-chip-clear" @click="clearFilters">清空筛选</a>
+          <span class="res-chip-tip">显示 {{ viewRows.length }} / {{ rows.length }} 行</span>
         </div>
 
         <div class="res-body">
           <!-- 结果 -->
           <template v-if="resTab === 'result'">
             <!-- 有列头就渲染表格：0 行时保留列头，一眼能看出「查了，只是没数据」 -->
-            <table v-if="cols.length" class="grid">
+            <table v-if="cols.length" class="grid" :class="{ dense: denseRows }">
               <thead>
                 <tr>
                   <th class="rowno">#</th>
-                  <th v-for="c in cols" :key="c">{{ c }}</th>
+                  <th
+                    v-for="(c, j) in cols"
+                    :key="c"
+                    :class="{ sorted: sortState?.col === j }"
+                    :style="
+                      colWidth(j)
+                        ? { width: colWidth(j) + 'px', minWidth: colWidth(j) + 'px', maxWidth: colWidth(j) + 'px' }
+                        : undefined
+                    "
+                    :title="`${c} · 点击排序（升序 / 降序 / 取消）`"
+                    @click="toggleSort(j)"
+                  >
+                    <span class="th-txt">{{ c }}</span>
+                    <span v-if="sortIcon(j)" class="th-sort">{{ sortIcon(j) }}</span>
+                    <!-- 列宽拖拽把手：鼠标事件 stop 掉，否则拖拽结束会顺带触发一次排序 -->
+                    <span
+                      class="col-resizer"
+                      title="拖动调整列宽 · 双击恢复自适应"
+                      @mousedown="startColResize($event, j)"
+                      @click.stop
+                      @dblclick.stop="resetColWidth(j)"
+                    ></span>
+                  </th>
                   <!-- 填充列：只用来吸收富余宽度，让网格线铺满面板 -->
                   <th class="filler"></th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="(r, i) in rows" :key="i">
-                  <td class="rowno">{{ i + 1 }}</td>
+                <tr v-for="(r, i) in viewRows" :key="i">
+                  <td class="rowno" @contextmenu.prevent="openCtxMenu($event, i, 0)">{{ i + 1 }}</td>
                   <td
                     v-for="(v, j) in r"
                     :key="j"
@@ -1692,17 +2675,33 @@ async function reloadDatasources() {
                       'is-null': isNullCell(v),
                       copied: copiedCell === `${i}:${j}`,
                     }"
-                    :title="isNullCell(v) ? 'NULL · 单击复制' : `${String(v)} · 单击复制`"
+                    :style="
+                      colWidth(j)
+                        ? { width: colWidth(j) + 'px', minWidth: colWidth(j) + 'px', maxWidth: colWidth(j) + 'px' }
+                        : undefined
+                    "
+                    :title="isNullCell(v) ? 'NULL · 单击复制 · 右键更多' : `${String(v)} · 单击复制 · 右键更多`"
                     @click="onCellClick(v, i, j)"
+                    @contextmenu.prevent="openCtxMenu($event, i, j)"
                   >
                     <!-- 内层块才是截断主体：td 的 max-width 在 auto 表格布局下不生效 -->
-                    <span class="cell">{{ cellText(v) }}</span>
+                    <span class="cell" :style="colWidth(j) ? { maxWidth: colWidth(j)! - 20 + 'px' } : undefined">{{
+                      cellText(v)
+                    }}</span>
                   </td>
                   <td class="filler"></td>
                 </tr>
               </tbody>
             </table>
-            <div v-if="runState === 'ok' && !rows.length" class="loading-cell">
+            <!-- 筛掉了全部行：不能复用「0 行」文案，否则用户以为是查询没数据 -->
+            <div
+              v-if="runState === 'ok' && rows.length && !viewRows.length"
+              class="loading-cell"
+            >
+              当前筛选条件下没有匹配行（原结果 {{ rows.length }} 行）
+              <a class="res-chip-clear" style="margin-left: 8px" @click="clearFilters">清空筛选</a>
+            </div>
+            <div v-else-if="runState === 'ok' && !rows.length" class="loading-cell">
               查询成功 · 0 行 —— 语句已执行，没有符合条件的数据
             </div>
             <div v-else-if="runState === 'fail'" class="loading-cell" style="color: var(--red)">
@@ -1727,7 +2726,15 @@ async function reloadDatasources() {
           <template v-else>
             <table class="table">
               <thead>
-                <tr><th>时间</th><th>数据源</th><th>SQL</th><th>耗时</th><th>行数</th><th>标记</th></tr>
+                <tr>
+                  <th style="min-width: 140px">时间</th>
+                  <th style="min-width: 130px">数据源</th>
+                  <th>SQL</th>
+                  <th style="min-width: 80px">耗时</th>
+                  <th style="min-width: 60px">行数</th>
+                  <th style="min-width: 80px">标记</th>
+                  <th style="min-width: 70px">操作</th>
+                </tr>
               </thead>
               <tbody>
                 <tr v-for="(h, i) in history" :key="i">
@@ -1744,9 +2751,14 @@ async function reloadDatasources() {
                     <span v-else-if="h.isSlow" class="badge b-amber">慢查询</span>
                     <span v-else style="color: var(--text-3)">—</span>
                   </td>
+                  <td class="nowrap">
+                    <button class="btn sm" type="button" title="把这条 SQL 载入新标签页" @click="loadHistoryToTab(h)">
+                      载入
+                    </button>
+                  </td>
                 </tr>
                 <tr v-if="!history.length">
-                  <td colspan="6" class="loading-cell">暂无查询记录</td>
+                  <td colspan="7" class="loading-cell">暂无查询记录</td>
                 </tr>
               </tbody>
             </table>
@@ -1756,6 +2768,98 @@ async function reloadDatasources() {
         <div class="res-status"><span class="dot"></span>{{ statusText }}</div>
       </div>
     </div>
+
+    <!--
+      单元格右键菜单：Teleport 到 body。
+      .wb-result 带 overflow:hidden，留在里面会被裁掉一半。
+    -->
+    <Teleport to="body">
+      <div
+        v-if="ctxMenu.show"
+        class="ctx-menu"
+        :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }"
+        @click.stop
+        @contextmenu.prevent
+      >
+        <div class="ctx-hd">{{ cols[ctxMenu.col] }} · 第 {{ ctxMenu.row + 1 }} 行</div>
+        <div class="ctx-item" @click="ctxCopy('cell')">复制单元格</div>
+        <div class="ctx-item" @click="ctxCopy('row')">复制整行（TSV）</div>
+        <div class="ctx-item" @click="ctxCopy('col')">复制整列</div>
+        <div class="ctx-sep"></div>
+        <div class="ctx-item" @click="ctxCopy('inList')">复制为 IN 列表</div>
+        <div class="ctx-item" @click="ctxCopy('insert')">复制为 INSERT 语句</div>
+        <div class="ctx-item" @click="ctxCopy('names')">复制全部列名</div>
+      </div>
+    </Teleport>
+
+    <!-- 表右键菜单 -->
+    <Teleport to="body">
+      <div
+        v-if="treeMenu.show && treeMenu.table"
+        class="ctx-menu"
+        :style="{ left: treeMenu.x + 'px', top: treeMenu.y + 'px' }"
+        @click.stop
+        @contextmenu.prevent
+      >
+        <div class="ctx-hd">{{ treeMenu.table.table }}（{{ treeMenu.table.columnCount }} 列）</div>
+        <div class="ctx-item" @click="treeMenuAction('select')">查询前 100 行</div>
+        <div class="ctx-item" @click="treeMenuAction('schema')">查看表结构</div>
+        <div class="ctx-item" @click="treeMenuAction('expand')">
+          {{ expandedTables.has(tableKey(treeMenu.table)) ? '折叠字段' : '展开字段' }}
+        </div>
+        <div class="ctx-sep"></div>
+        <div class="ctx-item" @click="treeMenuAction('insert')">生成 INSERT 模板</div>
+        <div class="ctx-item" @click="treeMenuAction('update')">生成 UPDATE 模板</div>
+        <div class="ctx-sep"></div>
+        <div class="ctx-item" @click="treeMenuAction('copyName')">复制表名</div>
+        <div class="ctx-item" @click="treeMenuAction('copyQualified')">复制全名（{{ qualifiedName(treeMenu.table) }}）</div>
+        <div class="ctx-sep"></div>
+        <div class="ctx-item" @click="treeMenuAction('fav')">
+          {{ isFav(treeMenu.table) ? '取消收藏' : '收藏并置顶' }}
+        </div>
+        <div class="ctx-item" @click="treeMenuAction('refreshCols')">刷新该表字段</div>
+        <div class="ctx-item" @click="treeMenuAction('refreshTables')">刷新本库表清单</div>
+      </div>
+    </Teleport>
+
+    <!-- 标签页右键菜单 -->
+    <Teleport to="body">
+      <div
+        v-if="tabMenu.show"
+        class="ctx-menu"
+        :style="{ left: tabMenu.x + 'px', top: tabMenu.y + 'px' }"
+        @click.stop
+        @contextmenu.prevent
+      >
+        <div class="ctx-item" @click="startRename(tabMenu.id)">重命名标签页</div>
+        <div class="ctx-item" @click="(closeTab(tabMenu.id), closeTabMenu())">关闭</div>
+        <div class="ctx-sep"></div>
+        <div class="ctx-item" @click="closeOtherTabs(tabMenu.id)">关闭其他标签页</div>
+        <div class="ctx-item" @click="closeAllTabs">关闭全部标签页</div>
+      </div>
+    </Teleport>
+
+    <!-- 重命名弹窗 -->
+    <AppModal :show="renameShow" title="重命名标签页" @close="renameShow = false">
+      <div style="display: flex; flex-direction: column; gap: 8px">
+        <input
+          v-model="renameText"
+          class="rename-input"
+          maxlength="40"
+          placeholder="标签页名称"
+          @keydown.enter.prevent="applyRename"
+        />
+        <div style="font-size: 12px; color: var(--text-3)">
+          只改显示名，不影响 SQL 内容；给同一张表的多个查询起个名字会更好找。
+        </div>
+      </div>
+      <template #footer>
+        <button class="btn btn-sm" type="button" @click="renameShow = false">取消</button>
+        <button class="btn btn-primary btn-sm" type="button" :disabled="!renameText.trim()" @click="applyRename">
+          确定
+        </button>
+      </template>
+    </AppModal>
 
     <!-- ============ 变更拦截弹窗（判定全部来自服务端 /tickets/assess） ============ -->
     <AppModal :show="blockShow" wide title="⚠ 已拦截：包含变更语句" title-color="var(--red)" @close="blockShow = false">

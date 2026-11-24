@@ -40,6 +40,12 @@
 .tree .ds .ds-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tree .ds .cur-mark{margin-left:auto;font-size:10.5px;color:var(--primary);background:#fff;
   border:1px solid var(--primary);border-radius:3px;padding:0 4px;font-weight:500;flex:none}
+/* 库级刷新：默认淡显，hover 才醒目 —— 它是低频操作，不该和库名抢注意力 */
+.tree .ds .ds-refresh{flex:none;border:0;background:none;color:var(--text-3);cursor:pointer;
+  font-size:12px;line-height:1;padding:2px 3px;border-radius:3px;opacity:.55}
+.tree .ds:hover .ds-refresh{opacity:1}
+.tree .ds .ds-refresh:hover:not(:disabled){background:#fff;color:var(--primary)}
+.tree .ds .ds-refresh:disabled{opacity:.35;cursor:default}
 
 /* 表清单容器 */
 .tree .tbl-box{padding-bottom:4px}
@@ -51,16 +57,40 @@
 .tree .tbl-tip{padding:0 8px 5px 22px;font-size:10.5px;color:var(--text-3);line-height:1.5}
 
 /* 表行：加大点击区域，结构按钮常显（原来 hover 才出现，发现性差） */
-.tree .tbl{display:flex;align-items:center;gap:6px;padding:6px 8px 6px 22px;border-radius:4px;
+.tree .tbl{display:flex;align-items:center;gap:5px;padding:5px 8px 5px 8px;border-radius:4px;
   cursor:pointer;color:var(--text-2);user-select:none;transition:background .12s,color .12s}
 .tree .tbl:hover{background:var(--primary-bg);color:var(--primary)}
 .tree .tbl:active{background:var(--blue-bg)}
+/* 展开字段的表行给个淡底，能让「下面的列属于哪张表」一眼对上 */
+.tree .tbl.open{background:#f3f7ff}
+.tree .tbl.open:hover{background:var(--primary-bg)}
+/* 收藏的表：左侧一条竖线标记 + 名字加粗，置顶后仍然能区分「为什么它在最上面」 */
+.tree .tbl.fav{box-shadow:inset 2px 0 0 var(--amber, #d99a2b)}
+.tree .tbl.fav .tbl-name{font-weight:600;color:var(--text)}
+.tree .tbl-caret{flex:none;width:12px;font-size:10px;color:var(--text-3);
+  display:inline-block;transition:transform .15s;transform-origin:50% 50%}
+.tree .tbl-caret:hover{color:var(--primary)}
+.tree .tbl-caret.open{transform:rotate(90deg)}
 .tree .tbl-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tree .tbl .rows{flex:none;font-size:10.5px;color:var(--text-3);font-family:var(--mono);
   background:var(--gray-bg);border-radius:3px;padding:0 4px;min-width:22px;text-align:center}
+.tree .tbl .star{flex:none;font-size:12px;color:#c3c9d2;line-height:1;padding:0 2px;cursor:pointer}
+.tree .tbl .star:hover{color:var(--amber, #d99a2b)}
+.tree .tbl .star.on{color:#e0a52b}
 .tree .tbl .st{flex:none;font-size:11px;color:var(--text-3);border:1px solid var(--border);
   border-radius:3px;padding:0 5px;line-height:16px;background:#fff}
 .tree .tbl .st:hover{color:var(--primary);border-color:var(--primary);background:var(--primary-bg)}
+
+/* 第二级：字段清单（列名可拖进编辑器） */
+.tree .cols{padding:2px 8px 4px 25px}
+.tree .col{display:flex;align-items:center;gap:6px;padding:2px 6px;border-radius:3px;
+  font:11.5px/1.6 var(--mono);color:var(--text-2);cursor:grab;user-select:none}
+.tree .col:hover{background:#eef4ff;color:var(--primary)}
+.tree .col:active{cursor:grabbing}
+.tree .col-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tree .col-type{flex:none;font-size:10px;color:var(--text-3)}
+.tree .col-hint{padding:3px 6px;font-size:11px;color:var(--text-3)}
+.tree .col-hint.err{color:var(--red)}
 
 .tree .hint{padding:10px;color:var(--text-3);font-size:11.5px;line-height:1.7;border-top:1px dashed var(--border);margin-top:6px}
 
@@ -72,11 +102,23 @@
 
 /* ---------- 顶部工具栏 ---------- */
 .wb-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px}
-.wb-topbar{display:flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--border);border-radius:var(--radius);padding:7px 10px;flex:none}
+.wb-topbar{display:flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--border);border-radius:var(--radius);padding:7px 10px;flex:none;overflow:hidden}
 .wb-topbar select{padding:4px 22px 4px 8px;border:1px solid var(--border-2);border-radius:5px;background-color:#fff}
 .wb-topbar .divider{width:1px;height:18px;background:var(--border);margin:0 2px}
 .wb-topbar .spacer{flex:1}
-.run-tip{color:var(--text-3);font-size:11.5px;display:flex;align-items:center;gap:4px}
+/* 顶栏一行放不下时不能让提示文字去挤按钮：
+   .run-tip 默认是 block/flex 的 auto 宽度，文本偏长就会压到后面的「? 手册」上
+   （实测按钮被它盖住，点不到）。这里允许它收缩 + 省略，按钮一律 flex:none。 */
+.wb-topbar > button{flex:none}
+.run-tip{
+  color:var(--text-3);font-size:11.5px;
+  display:flex;align-items:center;gap:4px;
+  min-width:0;overflow:hidden;white-space:nowrap;
+}
+.run-tip > *{flex:none}
+/* 只有这一段是可变长文本，让它自己省略 */
+.run-tip .tip-grow{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+
 
 /* ---------- 编辑区 / 结果区 拖动分隔条 ----------
    位于 .wb-main 内（gap 10px）。负外边距把自身 10px 高度完全填进两段 gap 里，
@@ -219,4 +261,102 @@
   background:#d9f2e4;
   box-shadow:inset 0 0 0 1px #7ec9a0;
 }
+
+/* ---------- 结果集 · 表头交互（排序 / 列宽拖拽） ----------
+   列头点击=排序，所以整格都是 pointer；拖拽把手单独盖成 col-resize。
+   把手用绝对定位贴在右边缘并向外多留 3px —— 命中区太窄（1px 线）根本拖不住。 */
+.grid thead th:not(.rowno):not(.filler){cursor:pointer;position:relative;user-select:none}
+.grid thead th.sorted{color:var(--primary);background:#e6eefb}
+.grid thead th .th-txt{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}
+.grid thead th .th-sort{margin-left:4px;font-size:9px;color:var(--primary)}
+.grid thead th .col-resizer{
+  position:absolute;top:0;right:-3px;width:7px;height:100%;
+  cursor:col-resize;z-index:4;background:transparent;
+}
+.grid thead th .col-resizer:hover{background:rgba(31,76,192,.18)}
+
+/* 紧凑行高：宽表想一屏多看几行时用，其余样式不变 */
+.grid.dense td{padding:1px 10px}
+.grid.dense thead th{padding:3px 10px}
+
+/* ---------- 结果集 · 工具条 / 筛选栏 ---------- */
+/* 两个 spacer 把筛选条夹在中间：左侧 tabs 贴左、右侧工具贴右，筛选落在视觉中心。
+   用 flex:1 而不是 justify-content:center，是为了窗口变窄时先压缩筛选条，
+   而不是让 tabs 和按钮互相挤。 */
+.res-tabs .res-spacer{flex:1;min-width:4px}
+.res-tool{
+  align-self:center;flex:none;margin:0 0 0 4px;padding:2px 8px;
+  font-size:11.5px;color:var(--text-2);background:#fff;
+  border:1px solid var(--border-2);border-radius:5px;cursor:pointer;line-height:1.7;
+}
+.res-tool:hover{background:#f2f6ff;border-color:#b9cdf3;color:var(--primary)}
+.res-tool.on{background:#e8f0ff;border-color:#9dbcf0;color:var(--primary);font-weight:600}
+.res-tool em{
+  font-style:normal;margin-left:3px;padding:0 4px;border-radius:8px;
+  background:var(--primary);color:#fff;font-size:10px;
+}
+
+/* 筛选条：常驻在 .res-tabs 那一行里、紧贴页签靠左（不换行、不吃第二行高度）。
+   flex:0 1 auto + min-width:0 让它能在窄窗口下被压缩，而不是把右侧工具按钮顶出去。 */
+.res-filter{
+  flex:0 1 auto;min-width:0;
+  display:flex;align-items:center;justify-content:flex-start;gap:6px;
+  margin-left:6px;padding:0 6px 0 4px;
+  border-left:1px solid var(--border);
+}
+.res-filter select,.res-filter-input{
+  padding:2px 6px;font-size:12px;
+  border:1px solid var(--border-2);border-radius:5px;background:#fff;color:var(--text);
+}
+/* 全局 select 有 appearance:none + 右侧 chevron，这里必须把右侧内边距补回来，
+   否则箭头会压住列名最后几个字 */
+.res-filter select{padding-right:20px;max-width:132px}
+.res-filter select:focus,.res-filter-input:focus{border-color:var(--primary);outline:none}
+.res-filter-input{width:180px;min-width:90px;flex:0 1 180px}
+/* 「添加」比常规 btn-sm 再紧一点：它和一行 12px 的下拉框并排，
+   按 13px/5px 内边距的默认 .btn 尺寸会明显高出一截。
+   line-height 取 1.4 让按钮的总高（≈22px）与旁边 select 一致，不会一高一低。 */
+.res-filter-add{padding:2px 8px;font-size:11.5px;line-height:1.4;align-self:center}
+
+
+.res-chips{
+  flex:none;display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  padding:5px 10px;border-bottom:1px solid var(--border);background:#fbfcfe;
+}
+.res-chip{
+  display:inline-flex;align-items:center;gap:5px;
+  padding:1px 7px;border-radius:11px;font-size:11.5px;
+  color:#1f4cc0;background:#e8f0ff;border:1px solid #c5d8f7;
+  font-family:var(--mono);
+}
+.res-chip b{cursor:pointer;font-weight:400;color:#5a7fc4}
+.res-chip b:hover{color:var(--red)}
+.res-chip-clear{font-size:11.5px;color:var(--primary);cursor:pointer;text-decoration:none}
+.res-chip-clear:hover{text-decoration:underline}
+.res-chip-tip{font-size:11.5px;color:var(--text-3);margin-left:auto}
+
+/* ---------- 单元格右键菜单 ---------- */
+.ctx-menu{
+  position:fixed;z-index:9000;min-width:200px;
+  background:#fff;border:1px solid var(--border-2);border-radius:7px;
+  box-shadow:0 8px 26px rgba(15,32,64,.16);padding:4px;
+  font-size:12.5px;color:var(--text);
+}
+.ctx-hd{
+  padding:4px 9px 5px;color:var(--text-3);font-size:11px;
+  border-bottom:1px solid var(--border);margin-bottom:3px;
+  max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.ctx-item{padding:5px 9px;border-radius:5px;cursor:pointer}
+.ctx-item:hover{background:#eef4ff;color:var(--primary)}
+.ctx-sep{height:1px;background:var(--border);margin:3px 4px}
+
+/* 重命名输入框（标签页右键 → 重命名） */
+.rename-input{
+  width:100%;padding:6px 9px;font-size:13px;
+  border:1px solid var(--border-2);border-radius:5px;
+  background:#fff;color:var(--text);outline:none;
+}
+.rename-input:focus{border-color:var(--primary);box-shadow:0 0 0 2px rgba(31,76,192,.12)}
+
 
