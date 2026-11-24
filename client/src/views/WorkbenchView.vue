@@ -4,8 +4,8 @@
  *
  * 三条执行路径（与需求文档 §6 总体业务流程一致）：
  *  ① 全部只读           → 只读账号直连执行（真实实现：Electron 主进程 mysql2/pg）
- *  ② 含变更 + L1/L2 库  → 本地拦截弹窗，转工单或申请授权
- *  ③ 含变更 + L3 开发库 → 客户端直连执行（唯一破例），仅上报操作日志
+ *  ② 含变更 + L2/L3 库  → 本地拦截弹窗，转工单或申请授权
+ *  ③ 含变更 + L1 开发库 → 客户端直连执行（唯一破例），仅上报操作日志
  *
  * ⚠️ 本地拦截只是体验层；真正的强制在服务端 AST 重新判定 + 只读账号 DB 权限兜底。
  */
@@ -13,6 +13,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRouter } from 'vue-router'
 import SqlEditor from '@/components/SqlEditor.vue'
 import SqlBlock from '@/components/SqlBlock.vue'
+import SecLevelBadge from '@/components/SecLevelBadge.vue'
 import AppModal from '@/components/AppModal.vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
 import DsSelect from '@/components/DsSelect.vue'
@@ -177,8 +178,10 @@ const dsOptions = computed(() =>
     sub: `${d.type} · ${d.db}`,
   })),
 )
-const curTier = computed(() => curDsMeta.value?.tier || 'L1')
-const isDirectWriteDs = computed(() => curTier.value === 'L3')
+/** 分级缺失时按最敏感兜底（L3 核心生产），避免拿不到分级就当成测试库放行 */
+const curTier = computed(() => curDsMeta.value?.tier || 'L3')
+/** 只有 L1 开发测试库允许工作台直连执行变更（免审批快速通道） */
+const isDirectWriteDs = computed(() => curTier.value === 'L1')
 
 watch(curDs, (code) => {
   const id = dsIdByCode.value[code]
@@ -361,7 +364,7 @@ function addTab() {
  *
  * <p>把库信息印在标签上，是为了回答用户最常问的一句话：<b>「我现在在操作哪个库？」</b>
  * 顶部下拉只看得到当前页的库，切回别的标签页时就不知道那条 SQL 是连在哪了 ——
- * 一旦在错误的库上按 F5，后果不可逆（L1 走审批还能拦，L3 直通）。
+ * 一旦在错误的库上按 F5，后果不可逆（L3 走审批还能拦，L1 直通）。
  */
 function tabDs(t: EditorTab): DsNode | undefined {
   return dsList.value.find((d) => d.name === t.ds)
@@ -839,12 +842,12 @@ async function runSQL() {
   const writes = writeCount.value
 
   /*
-   * 路径 ③：L3 开发测试库 + 含变更
+   * 路径 ③：L1 开发测试库 + 含变更
    *
    * 模型 B 红线「客户端零直连」：已取消客户端直连写。
    * 真实路径 = 提交变更工单 →（免审批则）立即触发服务端执行。
    *
-   * ⚠️ 不能假设「L3 一定免审批」：L3 只有 NORMAL 语句是 minApprovers=0，
+   * ⚠️ 不能假设「L1 一定免审批」：L1 只有 NORMAL 语句是 minApprovers=0，
    * HIGH_RISK（无 WHERE 的 UPDATE/DELETE、DROP、跨表写等）仍需 1 人审批。
    * 所以要先用 assess 拿真实人数，再决定「直通执行」还是「引导去选审核人」。
    */
@@ -867,11 +870,11 @@ async function runSQL() {
         return
       }
 
-      statusText.value = 'L3 免审批直通：提交工单 → 服务端执行中…'
+      statusText.value = 'L1 免审批直通：提交工单 → 服务端执行中…'
       const t = await ticketApi.submit({
         dsId,
-        title: `L3 直连变更（${curDs.value}）`,
-        reason: 'L3 开发测试库变更，走免审批快速通道（仍建单留痕）',
+        title: `L1 直连变更（${curDs.value}）`,
+        reason: 'L1 开发测试库变更，走免审批快速通道（仍建单留痕）',
         sql: text,
         auditorUserIds: [],
       })
@@ -879,17 +882,17 @@ async function runSQL() {
         const done = await ticketApi.execute(t.ticketNo)
         if (done.status === 'SUCCESS') {
           const n = (done.sqls || []).reduce((s, x) => s + (x.affectedRows || 0), 0)
-          pushMsg(`[L3 工单] ${t.ticketNo} 执行成功 · 影响 ${n} 行 · 审计已记录`)
-          toast(`L3 变更执行成功 · 影响 ${n} 行`)
+          pushMsg(`[L1 工单] ${t.ticketNo} 执行成功 · 影响 ${n} 行 · 审计已记录`)
+          toast(`L1 变更执行成功 · 影响 ${n} 行`)
         } else {
           pushMsg(
-            `[L3 工单] ${t.ticketNo} 状态 ${done.status}：${done.errorMsg || '未知原因'}` +
+            `[L1 工单] ${t.ticketNo} 状态 ${done.status}：${done.errorMsg || '未知原因'}` +
               `（工单可重新提审）`,
           )
-          toast('L3 变更执行失败，详情见消息页', 'warn')
+          toast('L1 变更执行失败，详情见消息页', 'warn')
         }
       } else {
-        pushMsg(`[L3 工单] ${t.ticketNo} 需要人工审批（状态 ${t.status}），请到工单详情补选审核人`)
+        pushMsg(`[L1 工单] ${t.ticketNo} 需要人工审批（状态 ${t.status}），请到工单详情补选审核人`)
         toast('该语句需要审批，已建单，请到工单页补选审核人', 'warn')
       }
     } catch (e) {
@@ -903,7 +906,7 @@ async function runSQL() {
     return
   }
 
-  // 路径 ②：含变更 + L1/L2 → 拦截（服务端也会拒，这里只是提前拦避免无效请求）
+  // 路径 ②：含变更 + L2/L3 → 拦截（服务端也会拒，这里只是提前拦避免无效请求）
   if (writes > 0) {
     openBlock()
     return
@@ -938,6 +941,12 @@ async function execReadOnly(dsId: number, text: string, confirmToken?: string) {
         statusText.value = '该查询无 WHERE 过滤（全表扫描），等待确认'
         return
       }
+      /*
+       * 不带 confirmToken 的 42203 = 表级敏感分级拦截（跨中心访问 L2+ 表）。
+       * 服务端 message 已是完整中文说明，直接 toast 让用户立刻看到原因 ——
+       * 只写进「消息」页签的话，用户会以为查询卡住了。
+       */
+      toast(err.message || '该查询被拦截', 'warn')
     }
     pushMsg(`[错误] ${err.message || String(e)}`)
     statusText.value = '执行失败'
@@ -977,7 +986,7 @@ const blockShow = ref(false)
  *
  * <p><b>弹窗里的一切等级/审批/规则都必须来自这里</b>，不能用客户端 `core/assess.ts`：
  * 那份是「演示级近似」（正则形态识别 + 硬编码 TBL_META 算命），
- * 和提单时服务端真正执行的判定会打架 —— 弹窗说「L1 需 2 人」、提单只要求 1 人，
+ * 和提单时服务端真正执行的判定会打架 —— 弹窗说「L3 需 2 人」、提单只要求 1 人，
  * 用户会直接不信整个系统。
  */
 const srvAssess = ref<SrvAssessment | null>(null)
@@ -1272,7 +1281,8 @@ async function loadDatasources(keepUi = false) {
         db: v.dbName,
         // 类型只用于界面展示，但显示错的库类型会让人误判 SQL 方言，必须如实反映
         type: v.dbType === 'SQLSERVER' ? 'SQL Server' : v.dbType === 'MYSQL' ? 'MySQL' : v.dbType,
-        tier: v.tier || 'L1',
+        // 分级缺失按最敏感兜底（L3），不能默认成可直连的 L1
+        tier: v.tier || 'L3',
         tierName: TIER_LABEL[v.tier] || v.tier,
         host: `${v.host}:${v.port}`,
       }
@@ -1409,7 +1419,7 @@ async function reloadDatasources() {
         <div v-if="treeTip" class="tree-toast">{{ treeTip }}</div>
         <div v-if="dsList.length" class="hint">
           表清单由服务端用只读账号从目标库实时读取。<br />
-          L3 开发测试库的写操作走免审批工单，仍会建单留痕。
+          L1 开发测试库的写操作走免审批工单，仍会建单留痕。
         </div>
       </div>
     </div>
@@ -1511,7 +1521,7 @@ async function reloadDatasources() {
           <!--
             这里不再显示「综合等级 L1/L2/L3」：
             那个是客户端 core/assess.ts 的演示级估算（正则 + 硬编码表行数算命），
-            与提单时服务端真正判定的等级会打架（弹窗说 L1 需 2 人、提单只要求 1 人）。
+            与提单时服务端真正判定的等级会打架（弹窗说 L3 需 2 人、提单只要求 1 人）。
             等级与审批人数只在真正预检时由服务端给出 —— 宁可不显示，也不显示错的。
           -->
           <span v-if="hasSelection" class="lit sel-flag" title="F5 / Ctrl+Enter 只执行选中的这部分">
@@ -1651,8 +1661,8 @@ async function reloadDatasources() {
         变更语句不允许在客户端直连执行 —— 请提交工单，审核通过后由你点击执行。
       </div>
       <div style="font-size: 12px; color: var(--text-3)">
-        提示：<b>L3 开发测试库</b>的普通变更可走免审批直通，但<b>仍会建单留痕</b>；
-        UPDATE/DELETE 无 WHERE、恒真谓词、DDL 在 L3 同样需要审批。
+        提示：<b>L1 开发测试库</b>的普通变更可走免审批直通，但<b>仍会建单留痕</b>；
+        UPDATE/DELETE 无 WHERE、恒真谓词、DDL 在 L1 同样需要审批。
       </div>
 
       <!-- 服务端预检中 -->
@@ -1669,6 +1679,8 @@ async function reloadDatasources() {
           <div v-for="s in srvAssess.stmts" :key="s.seqNo" class="li">
             <span class="badge" :class="'b-' + srvClass(s.stmtClass).c">{{ srvClass(s.stmtClass).t }}</span>
             <span style="font-weight: 600">{{ s.statementType }}</span>
+            <!-- 表级敏感等级：与库分级两套体系，命中时会抬高审批要求 -->
+            <SecLevelBadge :level="s.securityLevel" />
             <!-- 这里把换行压成单行以免堆高列表，完整原文点右侧按钮看 -->
             <code>{{ s.sqlText.replace(/\s+/g, ' ') }}</code>
             <SqlBlock
@@ -1696,6 +1708,10 @@ async function reloadDatasources() {
           </div>
           <div class="bw">
             审批要求：<b>{{ srvApprovalText }}</b>
+          </div>
+          <div v-if="srvAssess.securityLevel" class="bw">
+            涉敏感表：<SecLevelBadge :level="srvAssess.securityLevel" full />
+            <span style="margin-left: 6px; color: var(--text-3); font-size: 11.5px">审批要求按表级就严</span>
           </div>
           <div v-if="!srvAssess.isFullTable && srvAssess.stmts[0]?.targetTable" class="bw">
             影响对象：<b>{{ srvAssess.stmts[0].targetTable }}</b>

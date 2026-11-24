@@ -27,6 +27,8 @@ export interface StmtAssessItem {
   isTautology: boolean
   /** INSERT 等本无 WHERE 子句的语句：true 时「无 WHERE」不构成危险提示 */
   whereNotApplicable: boolean
+  /** 命中的表级安全分级 L1~L4；未命中敏感表为 null（与库级 dsTier 是两套体系） */
+  securityLevel?: string | null
   estAffectedRows: number | null
   /** R1~R8 */
   dangerRuleCodes: string[]
@@ -48,6 +50,8 @@ export interface Assessment {
   whitelistHit: boolean
   /** 0 = 全部只读，提交会被拒 */
   writeCount: number
+  /** 整单命中的最高表级安全分级 L1~L4；未命中敏感表为 null */
+  securityLevel?: string | null
 }
 
 /* ---------------- 候选审核人 ---------------- */
@@ -115,6 +119,8 @@ export interface TicketSqlItem {
   isTautology: boolean
   /** INSERT 等本无 WHERE 子句的语句：true 时「无 WHERE」不构成危险提示 */
   whereNotApplicable: boolean
+  /** 命中的表级安全分级 L1~L4（提交时快照，不随清单后续改动回溯） */
+  securityLevel?: string | null
   estAffectedRows: number | null
   estScanRows: number | null
   dangerRuleCodes: string[]
@@ -335,6 +341,7 @@ export const RULE_LABEL: Record<string, string> = {
   R7: '存储过程 / 动态 SQL（禁止提交）',
   R8: '跨表写（JOIN 写 / INSERT...SELECT）',
   MATRIX_FALLBACK: '审批矩阵缺失，已按高危兜底',
+  SEC_LEVEL_RISK: '命中敏感表分级，审批要求按表级就严提升',
 }
 
 /** 时间线条目的动作中文 */

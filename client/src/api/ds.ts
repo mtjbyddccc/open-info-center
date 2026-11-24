@@ -34,11 +34,16 @@ export interface DsView {
   remark?: string | null
 }
 
-/** 层级中文名（与 DB 设计的分级语义一致） */
+/**
+ * 层级中文名（与 DB 设计的分级语义一致）。
+ *
+ * <p><b>编号方向 = 数据安全国标：数字越大越敏感</b>
+ * （V13 与表级 security_level L1 公开 → L4 机密 同向）。
+ */
 export const TIER_LABEL: Record<string, string> = {
-  L1: '核心生产库',
+  L1: '开发测试库',
   L2: '一般业务库',
-  L3: '开发测试库',
+  L3: '核心生产库',
 }
 
 /**
@@ -46,11 +51,13 @@ export const TIER_LABEL: Record<string, string> = {
  *
  * <p>集中一份：分级是安全语义（决定审批人数、能否直连写），
  * 各页各写一份配色迟早会不一致 —— 之前就有页面只显示裸 `L1` 没配色。
+ *
+ * <p>颜色跟着「敏感度」而不是编号：绿=可控、黄=中间、红=核心生产。
  */
 export const TIER_CLASS: Record<string, string> = {
-  L1: 'b-red',
+  L1: 'b-green',
   L2: 'b-amber',
-  L3: 'b-green',
+  L3: 'b-red',
 }
 
 /** 分级的中文名，未知分级返回原值（不返回空串，免得表格里出现空单元格） */

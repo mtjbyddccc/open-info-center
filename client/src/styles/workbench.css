@@ -105,15 +105,15 @@
 .ed-tab.tbl.on .tbl-ic{color:var(--primary)}
 .ed-tab .t-name{max-width:170px;overflow:hidden;text-overflow:ellipsis}
 /* 标签页绑定库的小标识（对齐 SSMS 的「库名跟在查询名后面」）。
-   左边那个圆点用分级色（红 L1 / 黄 L2 / 绿 L3），扫一眼就知道这条 SQL 连的是敏感库还是测试库。
+   左边那个圆点用分级色（绿 L1 开发测试 / 黄 L2 一般业务 / 红 L3 核心生产），扫一眼就知道这条 SQL 连的是敏感库还是测试库。
    非激活标签刻意压暗一点，但绝不隐藏 —— 用户恰恰是在「切回来」的时候需要确认库。 */
 .ed-tab .t-ds{display:inline-flex;align-items:center;gap:4px;max-width:120px;
   overflow:hidden;text-overflow:ellipsis;font-size:11px;color:#6f7885;
   padding:0 5px;border-radius:3px;background:rgba(255,255,255,.05);flex:none}
 .ed-tab .t-ds::before{content:"";width:5px;height:5px;border-radius:50%;background:#5c6270;flex:none}
-.ed-tab .t-ds.dot-L1::before{background:#e5534b}
+.ed-tab .t-ds.dot-L1::before{background:#3fa272}
 .ed-tab .t-ds.dot-L2::before{background:#d29922}
-.ed-tab .t-ds.dot-L3::before{background:#3fa272}
+.ed-tab .t-ds.dot-L3::before{background:#e5534b}
 .ed-tab .t-ds.dot-none::before{background:#8b93a1}
 .ed-tab.on .t-ds{color:#a9b4c4;background:rgba(125,178,255,.12)}
 .ed-tab.on .t-ds::before{box-shadow:0 0 0 2px rgba(255,255,255,.08)}

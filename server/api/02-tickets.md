@@ -33,7 +33,7 @@
 | **审批 ≠ 执行** | 全部通过只到 `APPROVED`；由提交人点「立即执行」才转 `EXECUTING` |
 | **工单通过 = 进放行名单** | `APPROVED` 且未撤销的工单，其 `ticketSql.stmtHash` 即提交人后续免审依据（D14） |
 | **自审禁止** | 提交时服务端剔除提交人本人；勾选中若混入提交人返回 `42202` |
-| **免审批仍建单** | `minApprovers=0`（L3 普通语句）时提交直接 `APPROVED`，工单照建、审计照写 |
+| **免审批仍建单** | `minApprovers=0`（L1 开发测试库的普通语句）时提交直接 `APPROVED`，工单照建、审计照写 |
 
 ---
 
@@ -128,7 +128,7 @@
 3. 审批人数校验：`auditorUserIds.length ≥ minApprovers`；`requireOwner=1` 时至少 1 名 `OWNER`（不过 → `42202`，msg 指明缺人还是缺 Owner）
 4. 写 `ticket`（判定快照 + `submittedAt=NOW(3)`）+ `ticket_sql`（逐条：`stmtTemplate / stmtHash / targetTable / judgeDetail / dangerRuleCodes`）
 5. 写 `ticket_approver`（每人 `PENDING`，`auditorKind` 从 `ds_auditor` 带出）
-6. `whitelistHit=true` 或 `minApprovers=0` → 状态直接 `APPROVED`（`approvedAt=NOW(3)`）。**V1.2 起 `whitelistHit` 恒为 false，仅矩阵 `minApprovers=0`（L3 普通语句）触发免审批直批；V1.3 起命中敏感表 L3/L4 时 `minApprovers` 已就高提升**
+6. `whitelistHit=true` 或 `minApprovers=0` → 状态直接 `APPROVED`（`approvedAt=NOW(3)`）。**V1.2 起 `whitelistHit` 恒为 false，仅矩阵 `minApprovers=0`（L1 开发测试库的普通语句）触发免审批直批；V1.3 起命中敏感表 L3/L4 时 `minApprovers` 已就高提升**
 7. 写 `audit_change_log(category='TICKET', action='SUBMIT')`；企微通知审核人（`notify_auditors=1` 时）
 
 **响应 `data`（TicketView）**：见 [§5 工单详情](#5-工单详情)。

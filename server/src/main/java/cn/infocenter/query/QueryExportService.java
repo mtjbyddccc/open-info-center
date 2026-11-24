@@ -487,6 +487,22 @@ public class QueryExportService {
             return new ExportCheckResult("DENY", threshold, "当前角色没有导出权限");
         }
 
+        /*
+         * DENY 判定 ④：敏感表跨中心拦截（V12）。
+         *
+         * 与 /query/run 同口径 —— 否则「查询被拦、导出放行」就成了一条绕过查询拦截的路子。
+         * 导出是数据外流风险最高的动作，跨中心成员对 L2+ 表只能先提导出审批工单。
+         */
+        cn.infocenter.domain.entity.SecTableLevel secRow =
+                secRowFor(req.dsId(), ds.getDbName(), req.tableName());
+        if (secRow != null && secRow.getSecurityLevel() != null
+                && !cn.infocenter.ticket.assess.SecLevelRule.isInternalUser(secRow, user.centerName())
+                && secRow.getSecurityLevel().rank() >= cn.infocenter.domain.enums.SecurityLevel.L2.rank()) {
+            return new ExportCheckResult("DENY", threshold,
+                    "表 " + req.tableName() + " 为" + secRow.getSecurityLevel().getDesc()
+                            + "数据（" + secRow.getSecurityLevel() + "），跨部门导出需提交审批工单");
+        }
+
         // NEED_APPROVAL：超过该库阈值
         int rows = req.rowCount() == null ? 0 : req.rowCount();
         if (rows > threshold) {
@@ -613,6 +629,30 @@ public class QueryExportService {
             throw new BizException(ErrorCode.DATASOURCE_DENIED, "数据源已停用，暂不可查询");
         }
         return ds;
+    }
+
+    /**
+     * 按（库 + 表名）匹配表级安全分级行。
+     *
+     * <p>表名归一化与判定内核一致：去掉 schema 前缀（{@code dbo.xxx}）并转小写，
+     * 否则客户端传 {@code dbo.Cght} 这类写法永远匹配不上清单。
+     *
+     * @return 命中的分级行；未配置 / 参数不完整返回 {@code null}
+     */
+    private cn.infocenter.domain.entity.SecTableLevel secRowFor(Long dsId, String dbName, String rawTable) {
+        if (rawTable == null || rawTable.isBlank()) {
+            return null;
+        }
+        String t = rawTable.trim();
+        int dot = t.lastIndexOf('.');
+        if (dot >= 0) {
+            t = t.substring(dot + 1);
+        }
+        t = t.trim();
+        if (t.isEmpty() || "unknown".equalsIgnoreCase(t)) {
+            return null;
+        }
+        return secLevelRule.find(dsId, dbName, t.toLowerCase());
     }
 
     /**

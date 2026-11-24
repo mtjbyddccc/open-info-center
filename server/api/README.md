@@ -205,7 +205,7 @@ Phase 1 只打通了「登录 → 看到数据源」。Phase 2 要打通完整�
 |---|---|---|
 | `id` / `dsCode` / `dsName` / `dbType` | 数据源标识 | `ds_datasource.id / ds_code / ds_name / db_type` |
 | `host` / `port` / `dbName` / `schemaName` | 连接信息（仅展示；凭证永不下发） | `ds_datasource.host / port / db_name / schema_name` |
-| `tier` | 库分级（L1 核心 / L2 一般 / L3 开发）——审批判定第一维 | `ds_datasource.tier` |
+| `tier` | 库分级（L1 开发 / L2 一般 / L3 核心生产，数字越大越敏感）——审批判定第一维 | `ds_datasource.tier` |
 | `exportRowThreshold` | 导出行数阈值 | `ds_datasource.export_row_threshold` |
 | `canQuery` / `canSubmit` | 当前用户对该库的查询 / 提单能力 | `sys_user_ds_grant.can_query / can_submit`（表级合并后） |
 | `grantedTables` | 授权表清单，`'*'` = 整库 | `sys_user_ds_grant.table_name` |

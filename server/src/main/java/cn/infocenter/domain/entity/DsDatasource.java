@@ -19,8 +19,8 @@ import java.time.LocalDateTime;
  * <p>关键约束：
  * <ul>
  *   <li>{@code ds_code} 业务编码唯一（{@code uk_ds_code}），全局唯一不可重复；</li>
- *   <li>{@code tier} 是审批判定的第一维（L1 核心生产 / L2 一般业务 / L3 开发测试），
- *       分级变更必须写审计日志，L1↔L3 跨级变更属敏感操作；</li>
+ *   <li>{@code tier} 是审批判定的第一维（L1 开发测试 / L2 一般业务 / L3 核心生产，数字越大越敏感），
+ *       分级变更必须写审计日志，L3↔L1 跨级变更属敏感操作；</li>
  *   <li>{@code is_stmt_whitelist_enabled} 是语句放行名单的止血阀：
  *       1=命中放行名单的语句免审放行，0=全部语句每次都审批（忽略放行名单），可按库灰度与一键关停；</li>
  *   <li>{@code exportRowThreshold} 导出超过该行数须走 EXPORT 工单审批；</li>
@@ -57,7 +57,7 @@ public class DsDatasource {
     /** SQL Server schema；MySQL 恒 NULL */
     private String schemaName;
 
-    /** L1 核心生产 / L2 一般业务 / L3 开发测试 */
+    /** L1 开发测试 / L2 一般业务 / L3 核心生产（数字越大越敏感） */
     private DsTier tier;
 
     /** ENABLED/DISABLED */

@@ -15,6 +15,7 @@ import cn.infocenter.domain.enums.AuditCategory;
 import cn.infocenter.domain.enums.SecurityLevel;
 import cn.infocenter.mapper.DsDatasourceMapper;
 import cn.infocenter.mapper.SecTableLevelMapper;
+import cn.infocenter.mapper.SysUserMapper;
 import cn.infocenter.security.ClientPerms;
 import cn.infocenter.security.CurrentUserHolder;
 import cn.infocenter.security.LoginUser;
@@ -63,17 +64,20 @@ public class AdminSecLevelController {
 
     private final SecTableLevelMapper mapper;
     private final DsDatasourceMapper dsMapper;
+    private final SysUserMapper sysUserMapper;
     private final AuditService auditService;
     private final SecLevelRule secLevelRule;
     private final ObjectMapper objectMapper;
 
     public AdminSecLevelController(SecTableLevelMapper mapper,
                                    DsDatasourceMapper dsMapper,
+                                   SysUserMapper sysUserMapper,
                                    AuditService auditService,
                                    SecLevelRule secLevelRule,
                                    ObjectMapper objectMapper) {
         this.mapper = mapper;
         this.dsMapper = dsMapper;
+        this.sysUserMapper = sysUserMapper;
         this.auditService = auditService;
         this.secLevelRule = secLevelRule;
         this.objectMapper = objectMapper;
@@ -103,7 +107,9 @@ public class AdminSecLevelController {
         int s = Math.min(Math.max(1, size), 200);
         List<SecTableLevel> rows = mapper.selectPage(dsId, level, keyword, (p - 1) * s, s);
         long total = mapper.countPage(dsId, level, keyword);
-        List<Map<String, Object>> records = rows.stream().map(this::toItem).toList();
+        // 更新人姓名批量查（页内最多 200 行，避免逐行 N+1）
+        java.util.Map<Long, String> names = userNamesOf(rows);
+        List<Map<String, Object>> records = rows.stream().map(r -> toItem(r, names)).toList();
         return ApiResponse.ok(PageResult.of(records, total, p, s));
     }
 
@@ -145,6 +151,8 @@ public class AdminSecLevelController {
                 .build();
         mapper.insert(row);
         auditChange(row, null, "新增敏感表分级 " + req.dbName() + "." + req.tableName(), me);
+        // 清单变了必须立刻失效判定缓存，否则最长 5 分钟仍在用旧等级（文档 §2「管理台写路径主动失效」）
+        secLevelRule.evict();
         return ApiResponse.ok(toItem(requireRow(row.getId())));
     }
 
@@ -193,6 +201,7 @@ public class AdminSecLevelController {
         auditChange(requireRow(id), before,
                 levelChangeDetail(before, beforeLevel, req.securityLevel(), req.dbName(), req.tableName()),
                 me);
+        secLevelRule.evict();
         return ApiResponse.ok(toItem(requireRow(id)));
     }
 
@@ -207,6 +216,8 @@ public class AdminSecLevelController {
         auditChange(requireRow(id), before,
                 ("ACTIVE".equals(req.status()) ? "启用" : "停用") + "敏感表分级 "
                         + before.getDbName() + "." + before.getTableName(), me);
+        // 停用后应立即回到库 tier 现状，不能等 TTL 过期
+        secLevelRule.evict();
         return ApiResponse.ok(toItem(requireRow(id)));
     }
 
@@ -292,6 +303,10 @@ public class AdminSecLevelController {
     }
 
     private Map<String, Object> toItem(SecTableLevel row) {
+        return toItem(row, java.util.Map.of());
+    }
+
+    private Map<String, Object> toItem(SecTableLevel row, java.util.Map<Long, String> names) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", row.getId());
         m.put("dsId", row.getDsId());
@@ -313,9 +328,28 @@ public class AdminSecLevelController {
         m.put("status", row.getStatus());
         m.put("remark", row.getRemark());
         m.put("updatedBy", row.getUpdatedBy());
+        m.put("updatedByName", row.getUpdatedBy() == null ? null : names.get(row.getUpdatedBy()));
         m.put("createdAt", fmt(row.getCreatedAt()));
         m.put("updatedAt", fmt(row.getUpdatedAt()));
         return m;
+    }
+
+    /** 批量取更新人姓名（查不到的行不抛错，前端退回显示 ID） */
+    private java.util.Map<Long, String> userNamesOf(List<SecTableLevel> rows) {
+        java.util.Set<Long> ids = new java.util.LinkedHashSet<>();
+        for (SecTableLevel r : rows) {
+            if (r.getUpdatedBy() != null) {
+                ids.add(r.getUpdatedBy());
+            }
+        }
+        if (ids.isEmpty()) {
+            return java.util.Map.of();
+        }
+        java.util.Map<Long, String> out = new java.util.HashMap<>();
+        for (cn.infocenter.domain.entity.SysUser u : sysUserMapper.selectByIds(new java.util.ArrayList<>(ids))) {
+            out.put(u.getId(), u.getName());
+        }
+        return out;
     }
 
     private static String lvl(SecurityLevel l) {

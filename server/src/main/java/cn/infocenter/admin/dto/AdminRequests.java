@@ -153,7 +153,7 @@ public final class AdminRequests {
      *
      * @param tier              L1 / L2 / L3
      * @param status            ENABLED / DISABLED（修改时可空 = 不动）
-     * @param tierChangeReason  L1↔L3 跨级变更必填（FR-DS-4 敏感操作）
+     * @param tierChangeReason  L3↔L1 跨级变更必填（FR-DS-4 敏感操作）
      */
     public record DsUpsertRequest(
             @NotBlank(message = "缺少数据源编码") @Size(max = 32, message = "数据源编码不能超过 32 字符") String dsCode,
@@ -172,7 +172,7 @@ public final class AdminRequests {
             String remark,
             String status,
             List<DsCredentialUpsertItem> credentials,
-            /** L1↔L3 跨级变更原因 */
+            /** L3↔L1 跨级变更原因 */
             String tierChangeReason,
             @NotBlank(message = "缺少变更原因") String reason) {
     }

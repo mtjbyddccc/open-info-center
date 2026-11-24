@@ -41,7 +41,7 @@ public interface DsDatasourceMapper {
     /**
      * 更新数据源（按主键，动态更新非空字段）。
      *
-     * <p>注意：{@code tier} 变更须由上层额外写审计日志，L1↔L3 跨级变更属敏感操作。
+     * <p>注意：{@code tier} 变更须由上层额外写审计日志，L3↔L1 跨级变更属敏感操作。
      */
     int update(@Param("ds") DsDatasource ds);
 

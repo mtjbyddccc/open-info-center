@@ -14,6 +14,7 @@ import AppModal from '@/components/AppModal.vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
 import DsSelect from '@/components/DsSelect.vue'
 import MultiSelect, { type MultiSelectOption } from '@/components/MultiSelect.vue'
+import SecLevelBadge from '@/components/SecLevelBadge.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import { useColumnHints } from '@/composables/useColumnHints'
@@ -381,6 +382,13 @@ onMounted(async () => {
                     审批要求：<b>{{ precheck.minApprovers === 0 ? '免审批' : precheck.minApprovers + ' 人' }}</b>
                     <template v-if="precheck.requireOwner"> · 须含数据 Owner</template>
                   </div>
+                  <!-- 命中敏感表时把「为什么要更多人审」直接写出来，避免管理员以为是矩阵配错了 -->
+                  <div v-if="precheck.securityLevel" class="bw">
+                    涉敏感表：<SecLevelBadge :level="precheck.securityLevel" full />
+                    <span style="margin-left: 6px; color: var(--text-3); font-size: 11.5px">
+                      审批要求按表级就严
+                    </span>
+                  </div>
                 </div>
 
                 <div
@@ -398,6 +406,11 @@ onMounted(async () => {
                     <div style="font-size: 11.5px; color: var(--text-3)">
                       {{ s.whereNotApplicable ? 'INSERT 无需 WHERE' : s.hasWhere ? '有 WHERE 过滤' : '无 WHERE' }}
                       <template v-if="s.isTautology"> · 谓词恒真</template>
+                      <template v-if="s.securityLevel">
+                        　· 表级 {{ s.securityLevel }}
+                        <template v-if="s.judgeDetail && s.judgeDetail.secCrossCenter">（跨部门获取）</template>
+                        → 审批要求按表级提升
+                      </template>
                     </div>
                   </div>
                 </div>

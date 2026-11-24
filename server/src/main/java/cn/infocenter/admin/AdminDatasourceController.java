@@ -160,7 +160,7 @@ public class AdminDatasourceController {
      *
      * <p>三类变更各自留不同审计动作，因为它们的风险等级完全不同：
      * <ul>
-     *   <li>{@code tier} → {@code TIER_CHANGE}（L1↔L3 跨级必须给理由）；</li>
+     *   <li>{@code tier} → {@code TIER_CHANGE}（L3↔L1 跨级必须给理由）；</li>
      *   <li>{@code isStmtWhitelistEnabled} → {@code WHITELIST_TOGGLE}（止血阀开关）；</li>
      *   <li>{@code status} → {@code STATUS_CHANGE}（停用后该库所有授权即时失效）。</li>
      * </ul>
@@ -185,7 +185,7 @@ public class AdminDatasourceController {
         if (tierChanged && isCrossLevel(oldTierName, newTier.name())
                 && (req.tierChangeReason() == null || req.tierChangeReason().isBlank())) {
             throw new BizException(ErrorCode.RULE_VIOLATION,
-                    "L1↔L3 跨级变更属于敏感操作，必须填写 tierChangeReason");
+                    "L3↔L1 跨级变更（核心生产 ↔ 开发测试）属于敏感操作，必须填写 tierChangeReason");
         }
 
         Boolean newWhitelist = req.isStmtWhitelistEnabled();
@@ -415,7 +415,7 @@ public class AdminDatasourceController {
         }
     }
 
-    /** L1 与 L3 之间跨越（含方向无关）视为跨级敏感变更 */
+    /** L1（开发测试）与 L3（核心生产）之间跨越，视为跨级敏感变更 */
     private static boolean isCrossLevel(String from, String to) {
         if (from == null || to == null) {
             return false;

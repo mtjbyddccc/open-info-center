@@ -38,8 +38,8 @@ import java.util.List;
  * <p>矩阵是「库分级 × 语句类别 → 需要几个人审批」的唯一真相，判定内核按
  * {@code (dsTier, stmtClass)} 等值查一行。因此这里的写约束必须硬：
  * <ul>
- *   <li>{@code minApprovers=0}（免审批）<b>只允许</b>出现在 {@code L3 + NORMAL} ——
- *       放开这条等于允许「把 L1 库改成免审批」，是最危险的单点；</li>
+ *   <li>{@code minApprovers=0}（免审批）<b>只允许</b>出现在 {@code L1 + NORMAL} ——
+ *       放开这条等于允许「把 L3 核心生产库改成免审批」，是最危险的单点；</li>
  *   <li>{@code L1} 的两个非只读行强制 {@code minApprovers >= 2 && requireOwner=true} ——
  *       核心库的写操作至少要双人会签且有数据 Owner 在场；</li>
  *   <li>{@code dsTier / stmtClass} 不可改：组合即唯一键，改等于删行重建。</li>
@@ -102,18 +102,18 @@ public class AdminPolicyController {
         int minApprovers = req.minApprovers();
         boolean requireOwner = req.requireOwner();
 
-        // 约束 ①：免审批只允许 L3 + NORMAL
+        // 约束 ①：免审批只允许 L1（开发测试库）+ NORMAL
         if (minApprovers == 0
-                && !(before.getDsTier() == DsTier.L3 && before.getStmtClass() == StmtClass.NORMAL)) {
+                && !(before.getDsTier() == DsTier.L1 && before.getStmtClass() == StmtClass.NORMAL)) {
             throw new BizException(ErrorCode.RULE_VIOLATION,
-                    "minApprovers=0（免审批）仅允许用于 L3 + NORMAL，当前是 "
+                    "minApprovers=0（免审批）仅允许用于 L1 开发测试库 + NORMAL，当前是 "
                             + before.getDsTier() + " + " + before.getStmtClass());
         }
-        // 约束 ②：L1 非只读行至少双人会签且必须有 Owner
-        boolean l1Write = before.getDsTier() == DsTier.L1 && before.getStmtClass() != StmtClass.READ_ONLY;
-        if (l1Write && (minApprovers < 2 || !requireOwner)) {
+        // 约束 ②：L3（核心生产库）非只读行至少双人会签且必须有 Owner
+        boolean l3Write = before.getDsTier() == DsTier.L3 && before.getStmtClass() != StmtClass.READ_ONLY;
+        if (l3Write && (minApprovers < 2 || !requireOwner)) {
             throw new BizException(ErrorCode.RULE_VIOLATION,
-                    "L1 核心库的写操作必须 minApprovers ≥ 2 且 requireOwner=true");
+                    "L3 核心生产库的写操作必须 minApprovers ≥ 2 且 requireOwner=true");
         }
 
         boolean beforeEnabled = Boolean.TRUE.equals(before.getEnabled());

@@ -24,7 +24,7 @@ DELETE FROM dbo.t_operation_log;`,
 UPDATE dbo.t_order
 SET status = 'CANCELED'
 WHERE 1=1;`,
-  single: `-- 唯一键等值：可写集合 ≤ 1 行，L3 库可免审批
+  single: `-- 唯一键等值：可写集合 ≤ 1 行，L1 开发测试库可免审批
 UPDATE dbo.t_order
 SET status = 'CANCELED'
 WHERE order_no = 'SO202610220091';`,

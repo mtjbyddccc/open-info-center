@@ -121,7 +121,7 @@ INSERT INTO ds_auditor (ds_id,user_id,auditor_kind)
   SELECT 1,u.id,'OWNER'  FROM sys_user u WHERE u.username='stella';
 ```
 
-策略矩阵关键行（`policy_approval_matrix`，种子保留）：L1+NORMAL→2 人会签且须 Owner；L2+NORMAL→1 人；L3+NORMAL→0 人免审；L3+HIGH_RISK→1 人。
+策略矩阵关键行（`policy_approval_matrix`，种子保留；V13 后数字越大越敏感）：L3+NORMAL→2 人会签且须 Owner；L2+NORMAL→1 人；L1+NORMAL→0 人免审；L1+HIGH_RISK→1 人。
 
 > 下文用例中的「张三 / 李四 / 王五 / 赵六 / 孙七」为角色代称，映射：张三→普通用户 A（george）、李四→无提单权用户、王五→审核人（kitty）、赵六→数据 Owner（stella）、孙七→管理员（admin）。请按实际登录名替换。
 

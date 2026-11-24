@@ -18,17 +18,21 @@ import DsSelect from '@/components/DsSelect.vue'
 import MultiSelect, { type MultiSelectOption } from '@/components/MultiSelect.vue'
 import NiceSelect, { type NiceOption } from '@/components/NiceSelect.vue'
 import Pager from '@/components/Pager.vue'
+import SecLevelBadge from '@/components/SecLevelBadge.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import { TIER_CLASS, TIER_LABEL } from '@/api/ds'
 import adminApi, {
   PERM_LABEL,
   PERM_ORDER,
+  SEC_LEVEL_LABEL,
+  secLevelRank,
   type AdminUserItem,
   type DatasourceItem,
   type DsAuditorItem,
   type GrantItem,
   type RoleItem,
+  type SecLevelItem,
 } from '@/api/admin'
 
 const auth = useAuthStore()
@@ -43,7 +47,7 @@ const TABS: { key: TabKey; label: string; ready: boolean }[] = [
   { key: 'ds', label: '数据源管理', ready: true },
   { key: 'grants', label: '授权管理台', ready: true },
   { key: 'policy', label: '审批策略', ready: true },
-  { key: 'sensitive', label: '敏感表管理', ready: false },
+  { key: 'sensitive', label: '敏感表分级', ready: true },
   { key: 'converge', label: '权限收敛看板', ready: false },
   { key: 'auditor', label: '审核人配置', ready: true },
   { key: 'cfg', label: '系统参数', ready: false },
@@ -929,7 +933,7 @@ const dsForm = ref({
   port: 1433,
   dbName: '',
   schemaName: 'dbo',
-  tier: 'L3',
+  tier: 'L1',
   status: 'ENABLED',
   exportRowThreshold: 10000,
   isStmtWhitelistEnabled: true,
@@ -937,7 +941,7 @@ const dsForm = ref({
   connectTimeoutSec: 10,
   maxConnections: 10,
   remark: '',
-  /** L1↔L3 跨级时必填 */
+  /** L3↔L1 跨级时必填 */
   tierChangeReason: '',
   /** 新增时至少填 RO_READONLY；修改时留空 = 不动凭证 */
   roUser: '',
@@ -949,7 +953,7 @@ const dsForm = ref({
 function resetDsForm() {
   dsForm.value = {
     dsCode: '', dsName: '', dbType: 'SQLSERVER', host: '', port: 1433,
-    dbName: '', schemaName: 'dbo', tier: 'L3', status: 'ENABLED',
+    dbName: '', schemaName: 'dbo', tier: 'L1', status: 'ENABLED',
     exportRowThreshold: 10000, isStmtWhitelistEnabled: true, roIpWhitelist: '',
     connectTimeoutSec: 10, maxConnections: 10, remark: '', tierChangeReason: '',
     roUser: '', roPass: '', rwUser: '', rwPass: '',
@@ -962,9 +966,9 @@ const dbTypeOptions: NiceOption[] = [
   { value: 'MYSQL', label: 'MySQL' },
 ]
 const tierOptions: NiceOption[] = [
-  { value: 'L1', label: 'L1 · 核心生产库', hint: '最敏感' },
+  { value: 'L1', label: 'L1 · 开发测试库', hint: '最不敏感 · 可免审批' },
   { value: 'L2', label: 'L2 · 一般业务库' },
-  { value: 'L3', label: 'L3 · 开发测试库', hint: '可免审批' },
+  { value: 'L3', label: 'L3 · 核心生产库', hint: '最敏感 · 写操作需 2 人 + Owner' },
 ]
 const dsStatusOptions: NiceOption[] = [
   { value: 'ENABLED', label: '启用' },
@@ -994,7 +998,7 @@ function openDsEdit(d: DatasourceItem) {
     port: d.port ?? 1433,
     dbName: d.dbName || '',
     schemaName: 'dbo',
-    tier: d.tier || 'L3',
+    tier: d.tier || 'L1',
     status: d.status || 'ENABLED',
     exportRowThreshold: d.exportRowThreshold ?? 10000,
     isStmtWhitelistEnabled: d.isStmtWhitelistEnabled,
@@ -1158,7 +1162,7 @@ const credStatus = (s: string) => CRED_STATUS_LABEL[s] || s
 const rotateShow = ref(false)
 const rotateDsId = ref<number | null>(null)
 const rotateDsName = ref('')
-/** 凭证弹窗标题旁要能看出该库分级（L1 的口令操作比 L3 敏感得多） */
+/** 凭证弹窗标题旁要能看出该库分级（L3 的口令操作比 L1 敏感得多） */
 const rotateDsTier = ref<string | null>(null)
 const rotateType = ref<'RO_READONLY' | 'RW_EXEC' | 'RW_ADMIN'>('RO_READONLY')
 
@@ -1248,12 +1252,12 @@ async function patchPolicy(
 /**
  * 最少审批人数下拉项。
  *
- * <p>「0 人（免审批）」是特权选项：只允许 L3 开发测试库 + 普通变更 选，
+ * <p>「0 人（免审批）」是特权选项：只允许 L1 开发测试库 + 普通变更 选，
  * 其他组合一律置灰 —— 生产库免审批等于不要审批，这里把规则画在界面上，
  * 不让管理员点了才被服务端拒。
  */
 function approverOptions(r: import('@/api/admin').PolicyMatrixItem): NiceOption[] {
-  const zeroAllowed = r.dsTier === 'L3' && r.stmtClass === 'NORMAL'
+  const zeroAllowed = r.dsTier === 'L1' && r.stmtClass === 'NORMAL'
   return Array.from({ length: 11 }, (_, n) => ({
     value: n,
     label: n === 0 ? '0 人 · 免审批' : `${n} 人`,
@@ -1266,9 +1270,240 @@ const STMT_CLASS_LABEL: Record<string, string> = {
   HIGH_RISK: '高危',
 }
 
-/** 该行是否受 L1 硬约束（服务端同样校验，这里只是提前提示） */
-function isL1Write(r: import('@/api/admin').PolicyMatrixItem): boolean {
-  return r.dsTier === 'L1' && r.stmtClass !== 'READ_ONLY'
+/** 该行是否受 L3 硬约束（服务端同样校验，这里只是提前提示） */
+function isL3Write(r: import('@/api/admin').PolicyMatrixItem): boolean {
+  return r.dsTier === 'L3' && r.stmtClass !== 'READ_ONLY'
+}
+
+/* ================= 敏感表分级（V12 表级安全分级） ================= */
+
+const secRows = ref<SecLevelItem[]>([])
+const secTotal = ref(0)
+const secLoading = ref(false)
+const secPage = ref(1)
+const secSize = ref(20)
+const secPageCount = computed(() => Math.max(1, Math.ceil(secTotal.value / secSize.value)))
+
+/** 筛选：库（-1 = 只看台账行，即库未纳管的表） / 等级 / 关键字 */
+const secFilterDs = ref<string | number>('')
+const secFilterLevel = ref('')
+const secKeyword = ref('')
+
+/** 台账行（ds_id 为空）在下拉里单独一项，避免与「全部」混淆 */
+const secDsOptions = computed(() => [
+  { value: '', label: '全部库（含台账行）' },
+  { value: -1, label: '仅台账行（库未纳管）' },
+  ...dsFilterOptions.value,
+])
+
+const secLevelOptions: NiceOption[] = [
+  { value: '', label: '全部等级' },
+  { value: 'L1', label: 'L1 公开级' },
+  { value: 'L2', label: 'L2 内部级' },
+  { value: 'L3', label: 'L3 秘密级' },
+  { value: 'L4', label: 'L4 机密级' },
+]
+
+/** 分项依据下拉：空 = 无该部分敏感内容 */
+const secBasisOptions: NiceOption[] = [
+  { value: '', label: '无' },
+  { value: 'L2', label: 'L2 内部级' },
+  { value: 'L3', label: 'L3 秘密级' },
+  { value: 'L4', label: 'L4 机密级' },
+]
+
+async function loadSecLevels() {
+  secLoading.value = true
+  try {
+    const r = await adminApi.listSecLevels({
+      dsId: secFilterDs.value === '' ? undefined : Number(secFilterDs.value),
+      level: secFilterLevel.value || undefined,
+      keyword: secKeyword.value.trim() || undefined,
+      page: secPage.value,
+      size: secSize.value,
+    })
+    secRows.value = r.records
+    secTotal.value = r.total
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '敏感表分级加载失败', 'warn')
+  } finally {
+    secLoading.value = false
+  }
+}
+
+function secSearch() {
+  secPage.value = 1
+  void loadSecLevels()
+}
+
+function secGoPage(delta: number) {
+  const next = secPage.value + delta
+  if (next < 1 || next > secPageCount.value) return
+  secPage.value = next
+  void loadSecLevels()
+}
+
+function secReset() {
+  secFilterDs.value = ''
+  secFilterLevel.value = ''
+  secKeyword.value = ''
+  secPage.value = 1
+  void loadSecLevels()
+}
+
+/* ---- 新增 / 编辑弹窗 ---- */
+const secShow = ref(false)
+const secSaving = ref(false)
+/** 被编辑行的 id；null = 新增 */
+const secEditingId = ref<number | null>(null)
+/** 编辑时原等级：等级只能上调，低于它的选项置灰 */
+const secOriginLevel = ref<string | null>(null)
+
+const secForm = reactive({
+  dsId: '' as string | number,
+  dbName: '',
+  tableName: '',
+  tableComment: '',
+  systemName: '',
+  securityLevel: 'L2',
+  hasPersonalInfo: '',
+  hasSensitiveInfo: '',
+  hasTradeSecret: '',
+  securityRemark: '',
+  centerName: '信息管理中心',
+  deptCode: '',
+  remark: '',
+})
+
+/** 等级下拉：编辑时低于原等级的选项禁用（服务端同样会拒，这里提前画出来） */
+const secFormLevelOptions = computed<NiceOption[]>(() =>
+  ['L1', 'L2', 'L3', 'L4'].map((lv) => ({
+    value: lv,
+    label: `${lv} ${SEC_LEVEL_LABEL[lv] || ''}`,
+    disabled: secOriginLevel.value != null && secLevelRank(lv) < secLevelRank(secOriginLevel.value),
+  })),
+)
+
+/** 分项就高的最高档，用于提示「最终等级须 ≥ 分项就高」 */
+const secFormBasisMax = computed(() =>
+  Math.max(0, ...[secForm.hasPersonalInfo, secForm.hasSensitiveInfo, secForm.hasTradeSecret].map(secLevelRank)),
+)
+
+function openSecCreate() {
+  secEditingId.value = null
+  secOriginLevel.value = null
+  Object.assign(secForm, {
+    // 若当前正按库筛选，新增时默认带上该库（-1 台账行则不带）
+    dsId: secFilterDs.value === '' || Number(secFilterDs.value) === -1 ? '' : secFilterDs.value,
+    dbName: '',
+    tableName: '',
+    tableComment: '',
+    systemName: '',
+    securityLevel: 'L2',
+    hasPersonalInfo: '',
+    hasSensitiveInfo: '',
+    hasTradeSecret: '',
+    securityRemark: '',
+    centerName: '信息管理中心',
+    deptCode: '',
+    remark: '',
+  })
+  syncSecDbName()
+  secShow.value = true
+}
+
+function openSecEdit(r: SecLevelItem) {
+  secEditingId.value = r.id
+  secOriginLevel.value = r.securityLevel
+  Object.assign(secForm, {
+    dsId: r.dsId ?? '',
+    dbName: r.dbName || '',
+    tableName: r.tableName,
+    tableComment: r.tableComment || '',
+    systemName: r.systemName || '',
+    securityLevel: r.securityLevel,
+    hasPersonalInfo: r.hasPersonalInfo || '',
+    hasSensitiveInfo: r.hasSensitiveInfo || '',
+    hasTradeSecret: r.hasTradeSecret || '',
+    securityRemark: r.securityRemark || '',
+    centerName: r.centerName || '信息管理中心',
+    deptCode: r.deptCode || '',
+    remark: r.remark || '',
+  })
+  secShow.value = true
+}
+
+/** 选了已纳管的库就带出其库名，省得手填错（仍可改，台账行必填） */
+function syncSecDbName() {
+  if (secForm.dsId === '') return
+  const ds = dsList.value.find((d) => d.dsId === Number(secForm.dsId))
+  if (ds?.dbName && !secForm.dbName.trim()) secForm.dbName = ds.dbName
+}
+
+async function saveSecLevel() {
+  if (!secForm.tableName.trim()) return toast('请填写表名', 'warn')
+  if (secForm.dsId === '' && !secForm.dbName.trim()) {
+    return toast('未选择数据源时必须填写库名', 'warn')
+  }
+  if (!secForm.securityLevel) return toast('请选择安全等级', 'warn')
+  // 与服务端同口径：最终等级不能低于分项依据的最高档
+  if (secLevelRank(secForm.securityLevel) < secFormBasisMax.value) {
+    return toast(
+      `安全等级（${secForm.securityLevel}）低于分项依据的最高档（L${secFormBasisMax.value}），最终等级须 ≥ 分项就高`,
+      'warn',
+    )
+  }
+  secSaving.value = true
+  try {
+    const payload = {
+      dsId: secForm.dsId === '' ? null : Number(secForm.dsId),
+      dbName: secForm.dbName.trim() || null,
+      tableName: secForm.tableName.trim(),
+      tableComment: secForm.tableComment.trim() || null,
+      systemName: secForm.systemName.trim() || null,
+      securityLevel: secForm.securityLevel,
+      hasPersonalInfo: secForm.hasPersonalInfo || null,
+      hasSensitiveInfo: secForm.hasSensitiveInfo || null,
+      hasTradeSecret: secForm.hasTradeSecret || null,
+      securityRemark: secForm.securityRemark.trim() || null,
+      centerName: secForm.centerName.trim() || null,
+      deptCode: secForm.deptCode.trim() || null,
+      remark: secForm.remark.trim() || null,
+    }
+    if (secEditingId.value == null) {
+      await adminApi.createSecLevel(payload)
+      toast('已新增敏感表分级')
+    } else {
+      await adminApi.updateSecLevel(secEditingId.value, payload)
+      toast('已保存（等级只能上调，服务端已校验）')
+    }
+    secShow.value = false
+    await loadSecLevels()
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '保存失败', 'warn')
+  } finally {
+    secSaving.value = false
+  }
+}
+
+/** 启停：停用行不参与判定（幂等） */
+async function toggleSecLevel(r: SecLevelItem) {
+  const next = r.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE'
+  try {
+    await adminApi.toggleSecLevel(r.id, next)
+    r.status = next
+    toast(next === 'ACTIVE' ? '已启用（参与判定）' : '已停用（不参与判定）')
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '状态更新失败', 'warn')
+    await loadSecLevels()
+  }
+}
+
+/** 库显示名：已纳管取数据源名，台账行直接显示库名 */
+function secDsText(r: SecLevelItem): string {
+  if (r.dsId == null) return r.dbName || '—'
+  const ds = dsList.value.find((d) => d.dsId === r.dsId)
+  return ds ? `${ds.dsName} / ${r.dbName}` : `${r.dbName}（ds#${r.dsId}）`
 }
 
 /* ================= 初始化 / 页签切换 ================= */
@@ -1300,6 +1535,7 @@ watch(tab, (t) => {
   else if (t === 'grants') void loadAllGrants()
   else if (t === 'ds') void loadDatasources()
   else if (t === 'policy') void loadPolicy()
+  else if (t === 'sensitive') void loadSecLevels()
   else if (t === 'auditor' && audDsId.value !== '') void loadAuditors()
 })
 
@@ -1741,7 +1977,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
           <div class="perm-tip" style="margin: 10px 12px">
             「库分级 × 语句类别 → 需要几个人审批」。改动<b>只影响新提交</b>的工单，
             已提工单的判定是提交时快照，不回溯重算。
-            <br />硬约束：免审批（0 人）仅允许 <b>L3 + 一般变更</b>；L1 的写操作必须 ≥ 2 人且含 Owner。
+            <br />硬约束：免审批（0 人）仅允许 <b>L1 开发测试库 + 一般变更</b>；L3 核心生产库的写操作必须 ≥ 2 人且含 Owner。
           </div>
           <div class="tbl-scroll">
           <table class="table">
@@ -1780,9 +2016,9 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
                 </td>
                 <td>
                   <span
-                    v-if="isL1Write(r)"
+                    v-if="isL3Write(r)"
                     class="badge b-amber"
-                    title="L1 核心生产库的写操作必须包含数据 Owner，此开关不可关闭"
+                    title="L3 核心生产库的写操作必须包含数据 Owner，此开关不可关闭"
                   >
                     强制 Owner
                   </span>
@@ -1909,13 +2145,123 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
           </Pager>
         </div>
 
-        <!-- ============ 6. 敏感表管理（P1） ============ -->
-        <div v-else-if="tab === 'sensitive'" class="list-scroll" style="padding: 16px">
-          <div class="perm-tip">
-            敏感列默认脱敏、敏感表导出默认禁止 —— 该配置依赖治理元数据表，<b>Phase 1 未建表，接口未实现</b>。
-            当前如需管控请在数据源侧用只读视图裁剪列。
+        <!-- ============ 6b. 敏感表分级（V12 表级安全分级） ============ -->
+        <div v-else-if="tab === 'sensitive'" class="list-scroll">
+          <div class="perm-tip" style="margin: 10px 12px">
+            表级<b>数据敏感度</b>（L1 公开 / L2 内部 / L3 秘密 / L4 机密），与库的运维分级（L1 开发测试 / L2 一般业务 / L3 核心生产）是
+            <b>两套独立体系</b>。判定口径：<b>有表级记录以表级为主</b>，没有记录按库分级现状。
+            <br />命中后只升不降：L3 变更需 ≥1 名审核人，L4 需 ≥2 人会签且必含 Owner；
+            跨中心成员查询 L2+ 表将被拦截并引导提工单。等级<b>只能上调不能下调</b>，且须 ≥ 分项依据的最高档。
           </div>
-          <div class="loading-cell" style="padding: 40px 0">敏感表配置 · 待 Phase 2 实现</div>
+
+          <div class="filters">
+            <DsSelect
+              v-model="secFilterDs"
+              :options="secDsOptions"
+              placeholder="全部库"
+              empty-text="暂无数据源"
+              style="width: 230px; flex: none"
+              @change="secSearch"
+            />
+            <NiceSelect
+              v-model="secFilterLevel"
+              :options="secLevelOptions"
+              placeholder="全部等级"
+              style="width: 150px; flex: none"
+              @change="secSearch"
+            />
+            <input
+              v-model="secKeyword"
+              class="input"
+              placeholder="表名 / 中文名 / 系统名"
+              style="width: 220px"
+              @keyup.enter="secSearch"
+            />
+            <button class="btn btn-sm btn-primary" :disabled="secLoading" @click="secSearch">查询</button>
+            <button class="btn btn-sm" @click="secReset">重置</button>
+            <span style="margin-left: auto"></span>
+            <button class="btn btn-sm btn-primary" @click="openSecCreate">＋ 新增分级</button>
+            <span v-if="secLoading" style="font-size: 12px; color: var(--text-2)">加载中…</span>
+          </div>
+
+          <div class="tbl-scroll">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>库</th>
+                  <th>表名</th>
+                  <th>表中文名</th>
+                  <th>所属系统</th>
+                  <th style="width: 110px">安全等级</th>
+                  <th>分项依据</th>
+                  <th>中心</th>
+                  <th style="width: 90px">状态</th>
+                  <th>更新时间 / 人</th>
+                  <th style="width: 150px">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="r in secRows" :key="r.id">
+                  <td class="nowrap">
+                    <b>{{ secDsText(r) }}</b>
+                    <!-- 台账行：库还没纳管，仅靠 dbName 回退匹配 -->
+                    <span v-if="r.dsId == null" class="badge b-gray" style="margin-left: 4px" title="库未纳管，按库名回退匹配">
+                      台账
+                    </span>
+                  </td>
+                  <td class="nowrap"><code style="font-size: 12px">{{ r.tableName }}</code></td>
+                  <td class="wrap" style="max-width: 220px">{{ r.tableComment || '—' }}</td>
+                  <td class="nowrap">{{ r.systemName || '—' }}</td>
+                  <td class="nowrap">
+                    <SecLevelBadge :level="r.securityLevel" full />
+                  </td>
+                  <td class="wrap" style="font-size: 11.5px; color: var(--text-2); max-width: 190px">
+                    <template v-if="r.hasPersonalInfo || r.hasSensitiveInfo || r.hasTradeSecret">
+                      <span v-if="r.hasPersonalInfo" class="badge b-gray" style="margin-right: 3px">
+                        个人信息 {{ r.hasPersonalInfo }}
+                      </span>
+                      <span v-if="r.hasSensitiveInfo" class="badge b-gray" style="margin-right: 3px">
+                        敏感个人信息 {{ r.hasSensitiveInfo }}
+                      </span>
+                      <span v-if="r.hasTradeSecret" class="badge b-gray">商业秘密 {{ r.hasTradeSecret }}</span>
+                    </template>
+                    <span v-else style="color: var(--text-3)">—</span>
+                  </td>
+                  <td class="nowrap">{{ r.centerName || '—' }}</td>
+                  <td class="nowrap">
+                    <span class="badge" :class="r.status === 'ACTIVE' ? 'b-green' : 'b-gray'">
+                      {{ r.status === 'ACTIVE' ? '参与判定' : '已停用' }}
+                    </span>
+                  </td>
+                  <td class="nowrap">
+                    {{ r.updatedByName || r.updatedBy || '—' }}
+                    <div style="font-size: 11px; color: var(--text-3)">{{ r.updatedAt || '' }}</div>
+                  </td>
+                  <td class="nowrap">
+                    <button class="btn btn-sm" @click="openSecEdit(r)">编辑</button>
+                    <button class="btn btn-sm" style="margin-left: 4px" @click="toggleSecLevel(r)">
+                      {{ r.status === 'ACTIVE' ? '停用' : '启用' }}
+                    </button>
+                  </td>
+                </tr>
+                <tr v-if="!secRows.length && !secLoading">
+                  <td colspan="10" class="loading-cell">清单为空（可点「新增分级」，或用后端脚本导入首批数据）</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <Pager
+            :total="secTotal"
+            :page="secPage"
+            :page-count="secPageCount"
+            :size="secSize"
+            :loading="secLoading"
+            @go="secGoPage"
+            @size="(n) => { secSize = n; secPage = 1; loadSecLevels() }"
+          >
+            <span>共 {{ secTotal }} 条 · 停用行不参与判定 · 清单改动不影响已提工单（提交时快照）</span>
+          </Pager>
         </div>
 
         <!-- ============ 7. 权限收敛看板（P1） ============ -->
@@ -2062,6 +2408,114 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
         <button class="btn" @click="audAddShow = false">取消</button>
         <button class="btn btn-primary" :disabled="!audPickedCount || audAdding" @click="submitAudAdd">
           {{ audAdding ? '提交中…' : `确认加入（${audPickedCount}）` }}
+        </button>
+      </template>
+    </AppModal>
+
+    <!-- 敏感表分级：新增 / 编辑弹窗 -->
+    <AppModal
+      :show="secShow"
+      wide
+      :title="secEditingId == null ? '新增敏感表分级' : '编辑敏感表分级'"
+      @close="secShow = false"
+    >
+      <div class="form-grid">
+        <div class="field">
+          <label>所属数据源</label>
+          <DsSelect
+            v-model="secForm.dsId"
+            :options="[{ value: '', label: '（不选 = 台账行）' }, ...dsFilterOptions]"
+            placeholder="库未纳管时留空"
+            empty-text="暂无数据源"
+            style="width: 100%"
+            @change="syncSecDbName"
+          />
+          <div style="font-size: 11.5px; color: var(--text-3); margin-top: 4px">
+            库未纳管时留空，按<b>库名 + 表名</b>回退匹配（台账行）
+          </div>
+        </div>
+
+        <div class="field">
+          <label>库名 <span v-if="secForm.dsId === ''" class="req">*</span></label>
+          <input v-model="secForm.dbName" class="input" placeholder="如 wms_us / ctd_test" />
+        </div>
+
+        <div class="field">
+          <label>表名 <span class="req">*</span></label>
+          <input v-model="secForm.tableName" class="input" placeholder="物理表名（保存时自动转小写）" />
+        </div>
+
+        <div class="field">
+          <label>表中文名 / 注释</label>
+          <input v-model="secForm.tableComment" class="input" placeholder="如 订单主表" />
+        </div>
+
+        <div class="field">
+          <label>所属系统</label>
+          <input v-model="secForm.systemName" class="input" placeholder="如 WMS / OMS / 数据中台" />
+        </div>
+
+        <div class="field">
+          <label>安全等级 <span class="req">*</span></label>
+          <NiceSelect v-model="secForm.securityLevel" :options="secFormLevelOptions" placeholder="请选择" />
+          <div style="font-size: 11.5px; color: var(--text-3); margin-top: 4px">
+            <template v-if="secOriginLevel">
+              当前 {{ secOriginLevel }} · <b>只能上调不能下调</b>
+            </template>
+            <template v-else>最终等级须 ≥ 下方三个分项依据的最高档</template>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>含个人信息</label>
+          <NiceSelect v-model="secForm.hasPersonalInfo" :options="secBasisOptions" placeholder="无" />
+        </div>
+
+        <div class="field">
+          <label>含敏感个人信息</label>
+          <NiceSelect v-model="secForm.hasSensitiveInfo" :options="secBasisOptions" placeholder="无" />
+        </div>
+
+        <div class="field">
+          <label>涉商业秘密</label>
+          <NiceSelect v-model="secForm.hasTradeSecret" :options="secBasisOptions" placeholder="无" />
+        </div>
+
+        <div class="field">
+          <label>所属中心</label>
+          <input v-model="secForm.centerName" class="input" placeholder="默认 信息管理中心" />
+          <div style="font-size: 11.5px; color: var(--text-3); margin-top: 4px">
+            判定维度：非本中心成员访问 L2+ 表会被拦截
+          </div>
+        </div>
+
+        <div class="field">
+          <label>部门编码</label>
+          <input v-model="secForm.deptCode" class="input" placeholder="预留字段，可留空" />
+        </div>
+
+        <div class="field">
+          <label>判定备注</label>
+          <input v-model="secForm.securityRemark" class="input" placeholder="如 含身份证号 → L4" />
+        </div>
+
+        <div class="field">
+          <label>备注</label>
+          <input v-model="secForm.remark" class="input" placeholder="可选" />
+        </div>
+      </div>
+
+      <div v-if="secFormBasisMax > secLevelRank(secForm.securityLevel)" class="risk-line risk-HIGH" style="margin-top: 10px">
+        <b style="flex: none">注意</b>
+        <span>
+          分项依据最高档为 L{{ secFormBasisMax }}，最终等级不能低于它（服务端会拒绝保存）
+        </span>
+      </div>
+
+      <template #footer>
+        <button class="btn" :disabled="secSaving" @click="secShow = false">取消</button>
+        <button class="btn btn-primary" :disabled="secSaving" @click="saveSecLevel">
+          {{ secSaving ? '保存中…' : '保存' }}
         </button>
       </template>
     </AppModal>
@@ -2474,7 +2928,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
           <input v-model="dsForm.remark" class="input" placeholder="可选" />
         </div>
         <div v-if="dsFormId != null" class="field" style="grid-column: 1 / -1">
-          <label>分级变更原因（L1 ↔ L3 跨级时必填）</label>
+          <label>分级变更原因（L3 ↔ L1 跨级时必填）</label>
           <input v-model="dsForm.tierChangeReason" class="input" placeholder="跨核心生产与开发测试，属敏感操作" />
         </div>
       </div>

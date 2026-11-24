@@ -14,9 +14,11 @@ import { useRoute, useRouter } from 'vue-router'
 import AppModal from '@/components/AppModal.vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
 import NiceSelect, { type NiceOption } from '@/components/NiceSelect.vue'
+import SecLevelBadge from '@/components/SecLevelBadge.vue'
 import SqlBlock from '@/components/SqlBlock.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
+import { secLevelRank } from '@/api/admin'
 import ticketApi, {
   APPROVER_STATUS,
   EXEC_STATUS,
@@ -91,6 +93,20 @@ const execOf = (s?: string | null) => (s && EXEC_STATUS[s]) || { t: s || '—', 
 const approverOf = (s?: string | null) => (s && APPROVER_STATUS[s]) || { t: s || '—', c: 'gray' }
 
 const ruleText = (code: string) => RULE_LABEL[code] || code
+
+/**
+ * 整单命中最高表级敏感等级（L1~L4 / null）。
+ *
+ * 后端 TicketView 只下发逐条 sqls[].securityLevel（提交时快照），
+ * 整单取最严在前端汇总，不再额外请求。
+ */
+const ticketSecLevel = computed(() => {
+  let top: string | null = null
+  for (const s of t.value?.sqls || []) {
+    if (s.securityLevel && secLevelRank(s.securityLevel) > secLevelRank(top)) top = s.securityLevel
+  }
+  return top
+})
 
 /* ---------------- 审批 ---------------- */
 
@@ -262,6 +278,8 @@ async function doRevoke() {
                     <span v-if="!s.hasWhere && !s.whereNotApplicable" class="badge b-red">无 WHERE</span>
                     <span v-if="s.whereNotApplicable" class="badge b-gray">无需 WHERE</span>
                     <span v-if="s.isTautology" class="badge b-red">恒真谓词</span>
+                    <!-- 表级敏感等级（提交时快照）：命中敏感表时会抬高审批要求 -->
+                    <SecLevelBadge :level="s.securityLevel" />
                     <span v-for="r in s.dangerRuleCodes" :key="r" class="badge b-amber" :title="ruleText(r)">{{ r }}</span>
                     <span class="badge" :class="'b-' + execOf(s.execStatus).c">
                       {{ execOf(s.execStatus).t }}
@@ -347,6 +365,15 @@ async function doRevoke() {
                 <div class="row">
                   <span class="k">全表变更</span>
                   <span class="v">{{ t.isFullTable ? '是' : '否' }}</span>
+                </div>
+                <div v-if="ticketSecLevel" class="row">
+                  <span class="k">涉敏感表</span>
+                  <span class="v">
+                    <SecLevelBadge :level="ticketSecLevel" full />
+                    <span style="color: var(--text-3); font-size: 11.5px; margin-left: 6px">
+                      审批要求按表级就严
+                    </span>
+                  </span>
                 </div>
                 <div class="row">
                   <span class="k">执行批次</span>

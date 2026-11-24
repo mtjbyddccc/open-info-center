@@ -211,7 +211,7 @@ public class TicketService {
         if (row == null) {
             log.warn("审批矩阵缺失：tier={} stmtClass={}，按高危兜底", ds.getTier(), whole);
             minApprovers = Math.max(2, whole == StmtClass.HIGH_RISK ? 2 : 1);
-            requireOwner = ds.getTier() == DsTier.L1;
+            requireOwner = ds.getTier() == DsTier.L3;
             ruleCodes.add("MATRIX_FALLBACK");
         } else {
             minApprovers = row.getMinApprovers() == null ? 1 : row.getMinApprovers();
@@ -266,6 +266,30 @@ public class TicketService {
         Assessment assessment = new Assessment(stmtViews, items.size(), whole.name(), minApprovers, requireOwner,
                 null, null, fullTable, List.copyOf(ruleCodes), whitelistHit, writeCount, wholeSecLevel == null ? null : wholeSecLevel.name());
         return new AssessResult(assessment, items);
+    }
+
+    /**
+     * 导出工单的敏感表匹配（表名归一化：去 schema 前缀 + 转小写）。
+     *
+     * <p>导出工单没有 SQL 解析产物，表名来自客户端请求，可能带 {@code dbo.} 前缀或大小写混杂，
+     * 直接拿去和清单里的「小写纯表名」比对会漏命中。
+     *
+     * @return 命中的分级行；未配置 / 表名为空返回 {@code null}
+     */
+    private SecTableLevel secRowForExport(DsDatasource ds, String rawTable) {
+        if (ds == null || rawTable == null || rawTable.isBlank()) {
+            return null;
+        }
+        String t = rawTable.trim();
+        int dot = t.lastIndexOf('.');
+        if (dot >= 0) {
+            t = t.substring(dot + 1);
+        }
+        t = t.trim().toLowerCase();
+        if (t.isEmpty() || "unknown".equals(t)) {
+            return null;
+        }
+        return secLevelRule.find(ds.getId(), ds.getDbName(), t);
     }
 
     private int rank(StmtClass c) {
@@ -486,7 +510,7 @@ public class TicketService {
      * <b>审批链路完全复用</b>：同一个 {@code ticket_approver} 表、同一套会签规则、同一个审计类别。
      *
      * <p><b>审批人数口径</b>：用 {@code tier × NORMAL} 矩阵行 —— 导出对目标库零写入，
-     * 风险来自「数据外流」而非「改坏数据」，因此等级按普通处理；L1 仍会因
+     * 风险来自「数据外流」而非「改坏数据」，因此等级按普通处理；L3 仍会因
      * {@code requireOwner=1} 强制 Owner 参与，这是导出场景最需要的把关人。
      */
     @Transactional
@@ -501,6 +525,26 @@ public class TicketService {
         PolicyApprovalMatrix row = matrixMapper.selectByTierAndClass(ds.getTier(), StmtClass.NORMAL);
         int minApprovers = row == null ? 1 : (row.getMinApprovers() == null ? 1 : row.getMinApprovers());
         boolean requireOwner = row != null && Boolean.TRUE.equals(row.getRequireOwner());
+
+        /*
+         * 敏感表就高提升（V12）：导出同样按表级就严。
+         *
+         * <p>导出工单没有 SQL，走不到 doAssess 的逐条提升；若不复用同一套口径，
+         * 「变更 L4 要 2 人 + Owner、导出 L4 却只要 1 人」就成了绕过口子 ——
+         * 而导出恰恰是数据外流风险最高的动作。
+         *
+         * <p>复用 {@link SecLevelRule#judgeChangeUpgrade}：它只按等级给「≥1 人」或
+         * 「≥2 人 + Owner」，与语句类型无关，导出场景语义一致。
+         */
+        SecTableLevel exportSecRow = secRowForExport(ds, tableName);
+        if (exportSecRow != null) {
+            boolean internal = SecLevelRule.isInternalUser(exportSecRow, user.centerName());
+            SecLevelRule.Upgrade up = SecLevelRule.judgeChangeUpgrade(exportSecRow, internal);
+            if (up != null) {
+                minApprovers = Math.max(minApprovers, up.minApprovers());
+                requireOwner = requireOwner || up.requireOwner();
+            }
+        }
 
         List<Long> picked = auditorUserIds == null ? List.of() : auditorUserIds;
         Map<Long, AuditorKind> kindOf = validateApprovers(user, dsId, picked, minApprovers, requireOwner);

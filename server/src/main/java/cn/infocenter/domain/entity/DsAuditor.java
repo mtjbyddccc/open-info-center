@@ -18,7 +18,7 @@ import java.time.LocalDateTime;
  * <p>关键约束：
  * <ul>
  *   <li>同一数据源下同一用户只允许一条（{@code uk_ds_user}）；</li>
- *   <li>L1 库的工单除会签外，还必须包含至少一名 {@code auditor_kind='OWNER'}；</li>
+ *   <li>L3 核心生产库的工单除会签外，还必须包含至少一名 {@code auditor_kind='OWNER'}；</li>
  *   <li>{@code isActive}=false 表示该用户已停用，不再作为可选审核人（历史工单仍保留）。</li>
  * </ul>
  */
@@ -37,7 +37,7 @@ public class DsAuditor {
     /** → sys_user.id */
     private Long userId;
 
-    /** AUDITOR 审核人 / OWNER 数据 Owner（L1 要求含 Owner） */
+    /** AUDITOR 审核人 / OWNER 数据 Owner（L3 核心生产库要求含 Owner） */
     private AuditorKind auditorKind;
 
     /** 0=停用，不再作为可选审核人 */

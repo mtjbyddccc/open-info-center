@@ -185,7 +185,7 @@ export interface DsUpsertRequest {
   status?: string | null
   /** 修改时可空 = 不动凭证；非空按 credType 整体替换口令 */
   credentials?: DsCredentialUpsert[]
-  /** L1↔L3 跨级变更必填 */
+  /** L1→L3 跨级变更必填 */
   tierChangeReason?: string | null
   reason: string
 }
@@ -204,6 +204,90 @@ export interface PolicyMatrixItem {
   enabled: boolean
   updatedByName?: string | null
   updatedAt?: string | null
+}
+
+/* ---------------- 敏感表分级（V12 / 表级安全分级） ---------------- */
+
+/**
+ * 表级安全分级清单行。
+ *
+ * <p><b>与库级 {@link DatasourceItem.tier} 是两套独立体系</b>：
+ * 库 tier 表达运维风险（L1/L2/L3），本清单表达数据敏感度（L1~L4）。
+ * 判定上「有表级记录以表级为主，没有则按库 tier 现状」。
+ */
+export interface SecLevelItem {
+  id: number
+  /** 数据源 id；<b>库未纳管时为 null</b>（台账行，按 dbName 回退匹配） */
+  dsId: number | null
+  dbName: string
+  tableName: string
+  tableComment?: string | null
+  systemName?: string | null
+  /** 最终安全等级 L1~L4（= 分项就高，可上调不可下调） */
+  securityLevel: string
+  securityLevelDesc?: string | null
+  /** 分项依据：null=无，L2/L3/L4=该部分敏感度 */
+  hasPersonalInfo?: string | null
+  hasSensitiveInfo?: string | null
+  hasTradeSecret?: string | null
+  securityRemark?: string | null
+  centerName?: string | null
+  deptCode?: string | null
+  /** 运维三件套（预留，本期只存储不判定） */
+  opsLevel?: string | null
+  opsImpact?: string | null
+  opsRecover?: string | null
+  /** ACTIVE 参与判定 / DISABLED 停用 */
+  status: string
+  remark?: string | null
+  updatedBy?: number | null
+  /** 更新人姓名（服务端批量关联；查不到时为 null，前端退回显示 ID） */
+  updatedByName?: string | null
+  createdAt?: string | null
+  updatedAt?: string | null
+}
+
+/** 新增 / 编辑敏感表分级的请求体（编辑时等级只能上调） */
+export interface SecLevelUpsertPayload {
+  /** 可空 = 台账行（此时 dbName 必填） */
+  dsId?: number | null
+  dbName?: string | null
+  tableName: string
+  tableComment?: string | null
+  systemName?: string | null
+  securityLevel: string
+  hasPersonalInfo?: string | null
+  hasSensitiveInfo?: string | null
+  hasTradeSecret?: string | null
+  securityRemark?: string | null
+  /** 默认「信息管理中心」 */
+  centerName?: string | null
+  deptCode?: string | null
+  opsLevel?: string | null
+  opsImpact?: string | null
+  opsRecover?: string | null
+  remark?: string | null
+}
+
+/** 安全等级徽章配色：L1 灰 / L2 蓝 / L3 橙 / L4 红（与全站 badge 类一致） */
+export const SEC_LEVEL_CLASS: Record<string, string> = {
+  L1: 'b-gray',
+  L2: 'b-blue',
+  L3: 'b-amber',
+  L4: 'b-red',
+}
+
+/** 安全等级中文名（与服务端 `SecurityLevel.getDesc()` 一致） */
+export const SEC_LEVEL_LABEL: Record<string, string> = {
+  L1: '公开级',
+  L2: '内部级',
+  L3: '秘密级',
+  L4: '机密级',
+}
+
+/** 等级序（L1 最低 L4 最高），用于前端取「整单最严」 */
+export function secLevelRank(l?: string | null): number {
+  return l && SEC_LEVEL_LABEL[l] ? l.charCodeAt(1) - 48 : 0
 }
 
 /* ---------------- 工具 ---------------- */
@@ -323,7 +407,7 @@ export const adminApi = {
   /**
    * 修改数据源。
    *
-   * 三类变更各自留痕：`tier` → TIER_CHANGE（L1↔L3 须给理由）、
+   * 三类变更各自留痕：`tier` → TIER_CHANGE（L3↔L1 跨级须给理由）、
    * `isStmtWhitelistEnabled` → WHITELIST_TOGGLE、`status` → STATUS_CHANGE。
    */
   updateDatasource(dsId: number, payload: DsUpsertRequest): Promise<DatasourceItem> {
@@ -371,7 +455,7 @@ export const adminApi = {
    * 逐行修改矩阵。
    *
    * `dsTier / stmtClass` 不可改（组合即唯一键）。服务端硬约束：
-   * `minApprovers=0` 仅允许 L3+NORMAL；L1 非只读行必须 ≥2 且 requireOwner。
+   * `minApprovers=0` 仅允许 L1+NORMAL；L3 非只读行必须 ≥2 且 requireOwner。
    */
   updatePolicyRow(
     id: number,
@@ -384,6 +468,43 @@ export const adminApi = {
     },
   ): Promise<PolicyMatrixItem> {
     return request<PolicyMatrixItem>(`/admin/policy-matrix/${id}`, { method: 'PUT', body: payload })
+  },
+
+  /* ---- §7 敏感表分级（V12） ---- */
+
+  /**
+   * 分页查询清单。
+   *
+   * @param dsId 数据源过滤；**-1 = 只看台账行**（ds_id IS NULL，库未纳管）；不传 = 全部
+   * @param level L1~L4
+   * @param keyword 表名 / 中文名 / 系统名模糊匹配
+   */
+  listSecLevels(params: {
+    dsId?: number
+    level?: string
+    keyword?: string
+    page?: number
+    size?: number
+  } = {}): Promise<PageResult<SecLevelItem>> {
+    return request<PageResult<SecLevelItem>>(`/admin/sec-table-levels${qs(params)}`)
+  },
+
+  /** 新增一条分级（唯一键冲突 / 等级低于分项就高 → 42202） */
+  createSecLevel(payload: SecLevelUpsertPayload): Promise<SecLevelItem> {
+    return request<SecLevelItem>('/admin/sec-table-levels', { method: 'POST', body: payload })
+  },
+
+  /** 编辑（等级只能上调，服务端强制） */
+  updateSecLevel(id: number, payload: SecLevelUpsertPayload): Promise<SecLevelItem> {
+    return request<SecLevelItem>(`/admin/sec-table-levels/${id}`, { method: 'PUT', body: payload })
+  },
+
+  /** 启停（幂等）：停用行不参与判定 */
+  toggleSecLevel(id: number, status: 'ACTIVE' | 'DISABLED'): Promise<SecLevelItem> {
+    return request<SecLevelItem>(`/admin/sec-table-levels/${id}/status`, {
+      method: 'PUT',
+      body: { status },
+    })
   },
 
   /** 授权清单（分页） */

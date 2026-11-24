@@ -26,7 +26,7 @@
 
 - 所有接口 403 / `40301`（缺权限点）兜底；本文各节不再重复列 401 / 403。
 - 配置类表（`sys_*` / `ds_datasource` / `ds_auditor` / `policy_*`）软删除（`deleted_at`）；列表接口默认不返回已删除行。
-- 数据源分级变更（`TIER_CHANGE`）与凭证轮换（`CRED_ROTATE`）是敏感操作：L1→L3 降级须二次确认 + 理由（FR-DS-4），理由进审计 `detail`。
+- 数据源分级变更（`TIER_CHANGE`）与凭证轮换（`CRED_ROTATE`）是敏感操作：L3→L1 降级（核心生产→开发测试）须二次确认 + 理由（FR-DS-4），理由进审计 `detail`。
 - 凭证接口**只回显掩码**（如 `ro_user: ****`），明文与密文均不出现在任何响应中。
 
 ---
@@ -237,7 +237,7 @@
 | `dbType` | string | ✔ | `MYSQL` / `SQLSERVER` |
 | `host` / `port` / `dbName` | | ✔ | |
 | `schemaName` | string\|null | — | 仅 SQL Server |
-| `tier` | string | ✔ | `L1`/`L2`/`L3`（FR-DS-1 必须指定） |
+| `tier` | string | ✔ | `L1`/`L2`/`L3`（FR-DS-1 必须指定；**数字越大越敏感**：L1 开发测试 / L2 一般业务 / L3 核心生产） |
 | `exportRowThreshold` | integer | — | 默认 10000 |
 | `isStmtWhitelistEnabled` | boolean | — | 默认 true |
 | `roIpWhitelist` | string\|null | — | |
@@ -261,7 +261,7 @@
 
 **特殊约束**：
 
-- `tier` 变更 → 写 `audit_change_log(action='TIER_CHANGE', from_value=旧, to_value=新)`；`L1→L3` 须请求体带 `tierChangeReason`（缺 → `42202`，FR-DS-4 敏感操作）
+- `tier` 变更 → 写 `audit_change_log(action='TIER_CHANGE', from_value=旧, to_value=新)`；`L3→L1`（跨核心生产与开发测试）须请求体带 `tierChangeReason`（缺 → `42202`，FR-DS-4 敏感操作）
 - `isStmtWhitelistEnabled` 变更 → 写 `action='WHITELIST_TOGGLE'`
 - `status` 变更（启停）→ 写 `action='STATUS_CHANGE'`；停用后该库下所有授权**即时失效**（下发时过滤，不删记录）
 
@@ -365,7 +365,7 @@
 **校验**：
 
 - 同一 `userId` 不可重复（`uk_ds_user`）
-- `auditorKind='OWNER'` 至少 1 人（L1 库 `require_owner=1` 依赖 Owner 在池中；不足时返回 `42202`，msg 提示「L1 库候选池必须含数据 Owner」）
+- `auditorKind='OWNER'` 至少 1 人（L3 核心生产库 `require_owner=1` 依赖 Owner 在池中；不足时返回 `42202`，msg 提示「L3 库候选池必须含数据 Owner」）
 - 提交人本人若在池中，不影响——自审禁止在**提单时**由服务端剔除
 
 **服务端动作**：diff 新增 / 移除 / 改 kind；写 `audit_change_log(category='AUDITOR', action='ADD'/'REMOVE'/'UPDATE', bizType='AUDITOR')`。
@@ -415,8 +415,8 @@
 **约束**：
 
 - `dsTier` / `stmtClass` **不可改**（唯一键 `uk_tier_class`，组合变更等于删行重建，不提供）
-- `minApprovers=0` 仅允许出现在 `L3+NORMAL`（服务端校验：其它组合传 0 → `42202`，防止误把 L1 库改成免审批）
-- L1 的两个非只读行强制 `minApprovers ≥ 2 && requireOwner=true`（违反 → `42202`）
+- `minApprovers=0` 仅允许出现在 `L1+NORMAL`（开发测试库 + 普通变更；服务端校验：其它组合传 0 → `42202`，防止误把核心生产库改成免审批）
+- `L3`（核心生产库）的两个非只读行强制 `minApprovers ≥ 2 && requireOwner=true`（违反 → `42202`）
 
 **服务端动作**：更新 + 写 `audit_change_log(category='POLICY', action='UPDATE'/'ENABLE'/'DISABLE', bizType='POLICY', extra={minApprovers:{from,to}, requireOwner:{from,to}})`。
 
@@ -533,7 +533,7 @@
 | `POST /admin/roles` / `PUT /admin/roles/{roleId}` / `DELETE /admin/roles/{roleId}` | FR-6.1（自定义角色：新建 / 改权限点 / 删除；系统角色固定） |
 | `GET /admin/datasources` | FR-2.1~2.5（管理视图） |
 | `POST /admin/datasources` | FR-2.1（登记）、FR-2.2（三类账号分离）、FR-2.3（加密落库） |
-| `PUT /admin/datasources/{dsId}` | FR-2.5（启停）、FR-DS-4（分级变更留痕 + L1→L3 二次确认） |
+| `PUT /admin/datasources/{dsId}` | FR-2.5（启停）、FR-DS-4（分级变更留痕 + L3→L1 二次确认） |
 | `POST /admin/datasources/{dsId}/credentials/rotate` | FR-2.8（凭证轮换） |
 | `GET /admin/grants` / `PUT /admin/grants` | §7.8.2（用户×数据源授权：可查询/可提单、联动规则、三处生效） |
 | `GET/PUT /admin/datasources/{dsId}/auditors` | FR-6.3（候选池 ≥1 人 + Owner） |

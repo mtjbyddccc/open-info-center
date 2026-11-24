@@ -38,35 +38,6 @@
 
     <!--
       判定链路匹配：优先 ds_id 精确命中；未命中回退 ds_id IS NULL 的台账行。
-      两段用 UNION ALL + LIMIT 保证最多一行；只取 ACTIVE。
-    -->
-    <!-- 等级分项与最终等级都是 VARCHAR(L1~L4)，EnumTypeHandler 按 name() 直接映射 -->
-    <resultMap id="secMap" type="cn.infocenter.domain.entity.SecTableLevel">
-        <id property="id" column="id"/>
-        <result property="dsId" column="ds_id"/>
-        <result property="dbName" column="db_name"/>
-        <result property="tableName" column="table_name"/>
-        <result property="tableComment" column="table_comment"/>
-        <result property="systemName" column="system_name"/>
-        <result property="securityLevel" column="security_level"/>
-        <result property="hasPersonalInfo" column="has_personal_info"/>
-        <result property="hasSensitiveInfo" column="has_sensitive_info"/>
-        <result property="hasTradeSecret" column="has_trade_secret"/>
-        <result property="securityRemark" column="security_remark"/>
-        <result property="centerName" column="center_name"/>
-        <result property="deptCode" column="dept_code"/>
-        <result property="opsLevel" column="ops_level"/>
-        <result property="opsImpact" column="ops_impact"/>
-        <result property="opsRecover" column="ops_recover"/>
-        <result property="status" column="status"/>
-        <result property="remark" column="remark"/>
-        <result property="updatedBy" column="updated_by"/>
-        <result property="createdAt" column="created_at"/>
-        <result property="updatedAt" column="updated_at"/>
-    </resultMap>
-
-    <!--
-      判定链路匹配：优先 ds_id 精确命中；未命中回退 ds_id IS NULL 的台账行。
       两段 UNION ALL 保证最多一行；只取 ACTIVE。
     -->
     <select id="selectActive" resultMap="secMap">
