@@ -10,6 +10,8 @@ SET FOREIGN_KEY_CHECKS = 0;
 -- -----------------------------------------------------------------------------
 -- 1. sys_user 用户（账号体系挂在企微上，无独立密码）
 --    dept_id / dept_name 是纯属性：仅用于展示与审计，不参与任何权限计算
+--    center_name 为纯属性：不参与角色权限计算，但作为敏感表跨中心判定维度（V12）
+--    ⚠️ 真实环境 sys_user 映射旧共享表（含 center_name 等列）；本脚本用于全新建库
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `sys_user` (
   `id`            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -17,6 +19,7 @@ CREATE TABLE IF NOT EXISTS `sys_user` (
   `name`          VARCHAR(64)     NOT NULL                COMMENT '姓名（企微同步）',
   `dept_id`       VARCHAR(64)     DEFAULT NULL            COMMENT '企微部门 ID（纯属性：仅用于展示与审计，不参与权限计算）',
   `dept_name`     VARCHAR(128)    DEFAULT NULL            COMMENT '部门名称（纯属性：仅用于展示与审计，不参与权限计算）',
+  `center_name`   VARCHAR(100)    DEFAULT NULL            COMMENT '所属中心名（纯属性；敏感表跨中心判定维度：与 sec_table_level.center_name 比对，V12）',
   `email`         VARCHAR(128)    DEFAULT NULL            COMMENT '邮箱',
   `mobile`        VARCHAR(32)     DEFAULT NULL            COMMENT '手机号（PII，展示需脱敏）',
   `avatar_url`    VARCHAR(512)    DEFAULT NULL            COMMENT '头像',
