@@ -225,8 +225,16 @@ public class AdminSecLevelController {
     // 内部
     // ------------------------------------------------------------------
 
-    /** 请求体归一化：表名小写、默认中心、字面值合法性 */
+    /** 请求体归一化：表名小写、默认中心、字面值合法性；带 dsId 时以数据源 db_name 为准（V1.4 绑定） */
     private void normalize(SecLevelUpsertRequest req) {
+        // 选了所属数据源 → 库名强制取 ds_datasource.db_name（客户端传值忽略），保证判定键一致
+        if (req.dsId() != null) {
+            DsDatasource ds = dsMapper.selectById(req.dsId());
+            if (ds == null || ds.getDeletedAt() != null) {
+                throw new BizException(ErrorCode.NOT_FOUND, "数据源不存在：" + req.dsId());
+            }
+            req.setDbName(ds.getDbName());
+        }
         if (req.dsId() == null && (req.dbName() == null || req.dbName().isBlank())) {
             throw new BizException(ErrorCode.INVALID_PARAM, "dsId 与 dbName 至少提供一个（台账行也需 db_name）");
         }

@@ -54,7 +54,7 @@ public class TicketController {
     @RequiresPerm(ClientPerms.SUBMIT)
     public ApiResponse<Assessment> assess(@Valid @RequestBody AssessRequest req) {
         LoginUser me = CurrentUserHolder.require();
-        return ApiResponse.ok(ticketService.assess(me, req.dsId(), req.sql()));
+        return ApiResponse.ok(ticketService.assess(me, req.dsId(), req.sql(), req.multi(), req.delimiter()));
     }
 
     // ------------------------------------------------------------------

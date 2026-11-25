@@ -127,4 +127,49 @@ class SqlAssessorTest {
     void 分句_空SQL_返回空列表() {
         assertTrue(SqlAssessor.parse("  ; ; --only comment", NO_WHITELIST, true).isEmpty());
     }
+
+    // ==================================================================
+    // V1.4 多语句开关（multiStatement + 自定义分隔符）
+    // ==================================================================
+
+    @Test
+    void 多语句模式_自定义分隔符切分() {
+        String sql = "UPDATE t1 SET a=1 WHERE id=1 $$ UPDATE t2 SET b=2 WHERE id=2";
+        List<SqlParseItem> items = SqlAssessor.parse(sql, NO_WHITELIST, true, true, "$$");
+        assertEquals(2, items.size());
+        assertEquals("t1", items.get(0).targetTable);
+        assertEquals("t2", items.get(1).targetTable);
+    }
+
+    @Test
+    void 多语句模式_语句内含分号不被误切() {
+        // 字符串字面量/语句中间的分号：分隔符优先于语法，切分只看声明的 $$
+        String sql = "UPDATE t1 SET c='a;b' WHERE id=1 $$ INSERT INTO t2 VALUES(1)";
+        List<SqlParseItem> items = SqlAssessor.parse(sql, NO_WHITELIST, true, true, "$$");
+        assertEquals(2, items.size());
+        assertTrue(items.get(0).sqlText.contains("'a;b'"));
+    }
+
+    @Test
+    void 单语句模式_整段按一条判定_分号不切分() {
+        // multiStatement=false：含分号的整段进 jsqlparser，解析失败 fail-safe，不做分号切分
+        List<SqlParseItem> items = SqlAssessor.parse(
+                "UPDATE t1 SET c='a;b' WHERE id=1", NO_WHITELIST, true, false, null);
+        assertEquals(1, items.size());
+        assertEquals("t1", items.get(0).targetTable);
+    }
+
+    @Test
+    void 单语句模式_纯注释_返回空() {
+        assertTrue(SqlAssessor.parse("-- just a comment", NO_WHITELIST, true, false, null).isEmpty());
+    }
+
+    @Test
+    void 分隔符校验_空分隔符回退分号() {
+        // delimiter 缺失 → 回退 ";"，两条分号语句正常切分
+        List<SqlParseItem> items = SqlAssessor.parse(
+                "UPDATE t1 SET a=1 WHERE id=1; UPDATE t2 SET b=2 WHERE id=2",
+                NO_WHITELIST, true, true, " ");
+        assertEquals(2, items.size());
+    }
 }

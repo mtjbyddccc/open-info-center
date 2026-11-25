@@ -1,9 +1,9 @@
 # 02 · 工单域接口契约
 
-> **版本** V1.3 ｜ **日期** 2026-11-24
+> **版本** V1.4 ｜ **日期** 2026-11-25
 > **覆盖**：判定预检 1 + 工单 10 = **11 个接口**（`GET /tickets?scope=pending` 承载待审列表，不单设接口）。字段名以 `db/migration/V4__ticket_domain.sql` 为准（camelCase 为响应键名）。
 > **状态机**：`DRAFT→PENDING→APPROVED→EXECUTING→SUCCESS/FAILED`，`PENDING→REJECTED/CANCELED`、`APPROVED→CANCELED`、`FAILED→PENDING`（重新提审）、**`FAILED→EXECUTING`（失败重试，V1.2 新增，无需重新审批）**。非法流转一律 `40902`。
-> **实现状态（2026-11-24）**：✅ 本域 11 个接口**已全部实现**。V1.2 变更：① D14 语句放行名单增加平台级总开关（**默认关闭，所有变更语句一律走审批**）；② 执行失败（FAILED）后提交人可直接重试，无需重新审批；③ 语句判定新增 `whereNotApplicable`（INSERT 本无 WHERE 子句，属正常形态）。**V1.3 变更：新增表级安全分级集成 —— 语句判定与工单详情下发 `securityLevel`；命中敏感表 L3/L4 时审批要求就高提升；跨中心成员查询 L2+ 敏感表被拦截（见 [05-admin §7](05-admin.md#7-敏感表分级v13-新增)）。**
+> **实现状态（2026-11-24）**：✅ 本域 11 个接口**已全部实现**。V1.2 变更：① D14 语句放行名单增加平台级总开关（**默认关闭，所有变更语句一律走审批**）；② 执行失败（FAILED）后提交人可直接重试，无需重新审批；③ 语句判定新增 `whereNotApplicable`（INSERT 本无 WHERE 子句，属正常形态）。**V1.3 变更：新增表级安全分级集成 —— 语句判定与工单详情下发 `securityLevel`；命中敏感表 L3/L4 时审批要求就高提升；跨中心成员查询 L2+ 敏感表被拦截（见 [05-admin §7](05-admin.md#7-敏感表分级v13-新增)）。** **V1.4 变更（2026-11-25）：assess / submit 新增 `multiStatement` + `delimiter` 多语句开关（不勾 = 整段单语句，勾上按自定义分隔符切分），见 [§2](#2-判定预检) 请求体。**
 
 ---
 
@@ -51,7 +51,11 @@
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|:-:|---|
 | `dsId` | integer | ✔ | 目标数据源 ID（用于取 tier 与授权闸门预检） |
-| `sql` | string | ✔ | SQL 文本，支持多语句（`;` 分隔） |
+| `sql` | string | ✔ | SQL 文本。**多语句形态由 `multiStatement`/`delimiter` 决定（V1.4）** |
+| `multiStatement` | boolean | — | **V1.4 新增**：多语句开关，默认 `false`。false = 整段按**单条语句**判定，文本中的分号不作为分隔符；true = 按 `delimiter` 切分逐条判定 |
+| `delimiter` | string | △ | **V1.4 新增**：多语句分隔符，`multiStatement=true` 时必填。1~8 个可见 ASCII 字符，不得含引号 / 反斜杠 / 注释符（违反 → `42201`）。缺省回退 `;` |
+
+> **V1.4 多语句口径**：前端「多语句」勾选框勾上 → 出现分隔符输入框（必填）→ 请求带 `multiStatement=true + delimiter`；不勾 → 两个字段都不传，后端整段按单条判定。切分顺序 = **先按分隔符切割、后剥注释**（分隔符优先于 SQL 语法，语句内部的分号 / 注释符不被误伤）。预检与提交必须传同一组值，预检后修改分隔符须重新预检。
 
 **响应 `data`（Assessment）**
 
@@ -117,7 +121,9 @@
 | `dsId` | integer | ✔ | 目标数据源 |
 | `title` | string(255) | ✔ | 工单标题 |
 | `reason` | string(1024) | ✔ | 变更原因（驳回归因时审批人会对照） |
-| `sql` | string | ✔ | SQL 文本（多语句，变更与只读可混合；提交时只校验**至少 1 条变更语句**） |
+| `sql` | string | ✔ | SQL 文本（变更与只读可混合；提交时只校验**至少 1 条变更语句**）。多语句形态由 `multiStatement`/`delimiter` 决定 |
+| `multiStatement` | boolean | — | **V1.4 新增**：多语句开关，默认 `false`，语义同 [§2](#2-判定预检)。**必须与预检时传同一值**，否则判定结论与预检不一致 |
+| `delimiter` | string | △ | **V1.4 新增**：多语句分隔符，`multiStatement=true` 时必填，与预检一致 |
 | `auditorUserIds` | integer[] | ✔ | 勾选的审核人（≥ `minApprovers`；含提交人本人 → `42202`） |
 | `expectExecAt` | string\|null | — | 期望执行时间 `yyyy-MM-dd HH:mm:ss`（P1 定时执行预留） |
 

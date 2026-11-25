@@ -16,6 +16,7 @@ import cn.infocenter.ticket.assess.SecLevelRule;
 import cn.infocenter.ticket.assess.SqlAssessor;
 import cn.infocenter.ticket.assess.SqlParseItem;
 import cn.infocenter.ticket.dto.TicketDtos.*;
+import cn.infocenter.ticket.dto.TicketRequests;
 import cn.infocenter.ticket.dto.TicketRequests.*;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -111,10 +112,10 @@ public class TicketService {
      * <p>失败语义：无 {@code can_submit} → 40302；R7（存储过程 / 动态 SQL）→ 42203；
      * 语句数超限 → 42201。
      */
-    public Assessment assess(LoginUser user, Long dsId, String sql) {
+    public Assessment assess(LoginUser user, Long dsId, String sql, boolean multiStatement, String delimiter) {
         DsDatasource ds = requireEnabledDs(dsId);
         requireSubmitGrant(user.userId(), dsId, null);
-        return doAssess(user, ds, sql).assessment();
+        return doAssess(user, ds, sql, multiStatement, delimiter).assessment();
     }
 
     /**
@@ -127,9 +128,17 @@ public class TicketService {
     }
 
     /** 判定内核调用点（assess / submit 共用，保证两次结论一致） */
-    private AssessResult doAssess(LoginUser user, DsDatasource ds, String sql) {
+    private AssessResult doAssess(LoginUser user, DsDatasource ds, String sql,
+                                  boolean multiStatement, String delimiter) {
         if (sql == null || sql.isBlank()) {
             throw new BizException(ErrorCode.INVALID_PARAM, "SQL 不能为空");
+        }
+        // 多语句分隔符校验（单语句模式忽略 delimiter，恒 null）
+        String delim;
+        try {
+            delim = TicketRequests.normalizeDelimiter(multiStatement, delimiter);
+        } catch (IllegalArgumentException e) {
+            throw new BizException(ErrorCode.INVALID_PARAM, e.getMessage());
         }
         // D14 放行名单 = 平台级总开关 && 库级开关。总开关默认关闭（所有变更语句一律审批），
         // 关闭时连查库动作都不发生，历史放行资格即刻失效。
@@ -147,7 +156,7 @@ public class TicketService {
                 }
                 : null;
 
-        List<SqlParseItem> items = SqlAssessor.parse(sql, matcher, whitelistEnabled);
+        List<SqlParseItem> items = SqlAssessor.parse(sql, matcher, whitelistEnabled, multiStatement, delim);
         if (items.isEmpty()) {
             throw new BizException(ErrorCode.INVALID_PARAM, "SQL 不能为空");
         }
@@ -407,7 +416,7 @@ public class TicketService {
         requireSubmitGrant(user.userId(), req.dsId(), null);
 
         //  ② 判定链路
-        AssessResult ar = doAssess(user, ds, req.sql());
+        AssessResult ar = doAssess(user, ds, req.sql(), req.multi(), req.delimiter());
         Assessment a = ar.assessment();
         if (a.writeCount() == 0) {
             throw new BizException(ErrorCode.RULE_VIOLATION,

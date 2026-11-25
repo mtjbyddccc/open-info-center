@@ -55,7 +55,9 @@ public final class SqlAssessor {
     }
 
     /**
-     * 解析并判定整段 SQL。
+     * 解析并判定整段 SQL（兼容旧签名：按分号切分多语句）。
+     *
+     * <p>等价于 {@code parse(raw, whitelist, whitelistEnabled, true, ";")}。
      *
      * @param rawSql        原文（分号分隔多语句）
      * @param whitelist     放行名单判定器（targetTable, stmtHash）→ 是否命中
@@ -63,8 +65,23 @@ public final class SqlAssessor {
      * @return 逐条解析产物
      */
     public static List<SqlParseItem> parse(String raw, WhitelistMatcher whitelist, boolean whitelistEnabled) {
+        return parse(raw, whitelist, whitelistEnabled, true, ";");
+    }
+
+    /**
+     * 解析并判定整段 SQL（多语句开关 + 自定义分隔符）。
+     *
+     * @param raw            原文
+     * @param whitelist      放行名单判定器（targetTable, stmtHash）→ 是否命中
+     * @param whitelistEnabled 该库放行名单开关（关 = 全部语句需审批）
+     * @param multiStatement 多语句模式：true 时按 delimiter 切分逐条判定；
+     *                       false 时整段按单条语句判定（文本中的分号不作为分隔符）
+     * @param delimiter      多语句分隔符（multiStatement=true 时使用，调用方保证非空；先切分后剥注释）
+     */
+    public static List<SqlParseItem> parse(String raw, WhitelistMatcher whitelist, boolean whitelistEnabled,
+                                           boolean multiStatement, String delimiter) {
         List<SqlParseItem> items = new ArrayList<>();
-        List<String> segments = splitStatements(raw);
+        List<String> segments = multiStatement ? splitStatements(raw, delimiter) : singleStatement(raw);
         int seq = 0;
         for (String segment : segments) {
             seq++;
@@ -79,18 +96,30 @@ public final class SqlAssessor {
         return items;
     }
 
-    /** 分句：剥注释后按分号切分（字符串字面量内的分号不做处理——判定场景可接受，Executor 用 jdbc 逐条执行同样如此） */
-    static List<String> splitStatements(String raw) {
+    /**
+     * 分句：先按分隔符整体切割，再逐段剥注释（分隔符优先于 SQL 语法——
+     * 用户声明用什么分就用什么分，语句内部的分号/注释符不被误伤）。
+     * 空段跳过。
+     */
+    static List<String> splitStatements(String raw, String delimiter) {
         List<String> out = new ArrayList<>();
-        String t = SqlNormalizer.stripComments(raw == null ? "" : raw).trim();
-        if (t.isEmpty()) {
-            return out;
-        }
-        for (String s : t.split(";")) {
-            String seg = s.trim();
+        String t = raw == null ? "" : raw;
+        String d = (delimiter == null || delimiter.isBlank()) ? ";" : delimiter;
+        for (String part : t.split(java.util.regex.Pattern.quote(d), -1)) {
+            String seg = SqlNormalizer.stripComments(part).trim();
             if (!seg.isEmpty()) {
                 out.add(seg);
             }
+        }
+        return out;
+    }
+
+    /** 单语句模式：整段就是一条 SQL，只剥注释、去首尾空白，不切分 */
+    static List<String> singleStatement(String raw) {
+        List<String> out = new ArrayList<>();
+        String seg = SqlNormalizer.stripComments(raw == null ? "" : raw).trim();
+        if (!seg.isEmpty()) {
+            out.add(seg);
         }
         return out;
     }

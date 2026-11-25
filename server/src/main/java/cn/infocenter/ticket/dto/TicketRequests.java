@@ -21,24 +21,61 @@ public final class TicketRequests {
      * 判定预检请求（§2）。
      *
      * <p>纯计算、无副作用、可反复调用。
+     *
+     * <p><b>多语句（V1.4）</b>：{@code multiStatement=false}（默认）时整段按单条语句判定，
+     * 文本中的分号不作为分隔符；true 时按 {@code delimiter} 切分逐条判定，此时 delimiter 必填。
      */
     public record AssessRequest(
             @NotNull(message = "数据源不能为空") Long dsId,
-            @NotBlank(message = "SQL 不能为空") String sql) {
+            @NotBlank(message = "SQL 不能为空") String sql,
+            Boolean multiStatement,
+            String delimiter) {
+
+        /** 多语句开关（缺省 false） */
+        public boolean multi() {
+            return Boolean.TRUE.equals(multiStatement);
+        }
+    }
+
+    /** 分隔符校验：multiStatement=true 时必填、1~8 可见字符、不得含引号/反斜杠/注释符 */
+    public static String normalizeDelimiter(boolean multi, String delimiter) {
+        if (!multi) {
+            return null;
+        }
+        if (delimiter == null || delimiter.isBlank()) {
+            throw new IllegalArgumentException("多语句模式下分隔符必填");
+        }
+        String d = delimiter.trim();
+        if (d.length() > 8 || d.chars().anyMatch(c -> c <= 0x20 || c > 0x7E)) {
+            throw new IllegalArgumentException("分隔符须为 1~8 个可见 ASCII 字符");
+        }
+        if (d.contains("'") || d.contains("\"") || d.contains("\\") || d.contains("--") || d.contains("/*")) {
+            throw new IllegalArgumentException("分隔符不能包含引号、反斜杠或注释符");
+        }
+        return d;
     }
 
     /**
      * 提交工单请求（§3）。
      *
      * @param auditorUserIds 勾选的审核人；须 ≥ 服务端算出的 minApprovers，且不得含提交人本人
+     * @param multiStatement 多语句开关（V1.4，与 AssessRequest 同口径；预检与提交必须传同一值）
+     * @param delimiter      多语句分隔符（multiStatement=true 时必填，与预检一致）
      */
     public record SubmitRequest(
             @NotNull(message = "数据源不能为空") Long dsId,
             @NotBlank(message = "标题不能为空") @Size(max = 255, message = "标题不能超过 255 字") String title,
             @NotBlank(message = "变更原因不能为空") @Size(max = 1024, message = "变更原因不能超过 1024 字") String reason,
             @NotBlank(message = "SQL 不能为空") String sql,
+            Boolean multiStatement,
+            String delimiter,
             List<Long> auditorUserIds,
             String expectExecAt) {
+
+        /** 多语句开关（缺省 false） */
+        public boolean multi() {
+            return Boolean.TRUE.equals(multiStatement);
+        }
     }
 
     /**
