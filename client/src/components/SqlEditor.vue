@@ -486,42 +486,6 @@ function getStatementAtCursor(): string {
 
 /* ---------------- 编辑器生命周期 ---------------- */
 
-/**
- * 拖放列名进编辑器 → 在落点插入。
- *
- * <p><b>为什么只认自定义 MIME</b>：编辑器内部的「拖动选中文本」同样带 `text/plain`。
- * 若无脑拦下所有 drop，用户把一段代码拖到别处时会变成「插入一份副本」而原内容还在，
- * 看起来就像拖拽在复制代码。只处理带 `application/x-infocenter-column` 的拖动，
- * 内部拖拽继续交给 CodeMirror 自己处理。
- */
-const EXTERNAL_COLUMN_MIME = 'application/x-infocenter-column'
-
-const dropColumnHandler = EditorView.domEventHandlers({
-  drop(event, view) {
-    const col = event.dataTransfer?.getData(EXTERNAL_COLUMN_MIME) || ''
-    if (!col) return false
-    event.preventDefault()
-    // 落点取鼠标位置；落在行尾之外时 posAtCoords 可能返回 null，退回当前光标
-    const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.selection.main.head
-    view.dispatch({
-      changes: { from: pos, insert: col },
-      selection: { anchor: pos + col.length },
-      scrollIntoView: true,
-    })
-    view.focus()
-    return true
-  },
-  dragover(event) {
-    // 只对「从对象树拖列名」表示可放下，其余拖动不拦
-    if (event.dataTransfer?.types.includes(EXTERNAL_COLUMN_MIME)) {
-      event.preventDefault()
-      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
-      return true
-    }
-    return false
-  },
-})
-
 function makeState(doc: string): EditorState {
   return EditorState.create({
     doc,
@@ -601,7 +565,6 @@ function makeState(doc: string): EditorState {
         indentWithTab,
       ]),
       EditorView.contentAttributes.of({ spellcheck: 'false', autocapitalize: 'off' }),
-      dropColumnHandler,
       EditorView.updateListener.of((upd) => {
         // 选区变化（含光标移动、拖选、Ctrl+A）都要上报，父组件据此切换执行目标
         if (upd.selectionSet || upd.docChanged) emitSelection()

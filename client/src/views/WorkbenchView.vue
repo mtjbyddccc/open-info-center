@@ -299,59 +299,24 @@ function toggleFav(t: DsTableItem, e?: MouseEvent) {
   showTreeTip(next.has(k) ? `已收藏 ${t.table}，将置顶显示` : `已取消收藏 ${t.table}`)
 }
 
-/* ---- 展开字段（第二级） ---- */
-/** 已展开的表（键同收藏）；只按库隔离，切库不串 */
-const expandedTables = ref<Set<string>>(new Set())
-/** 表 → 字段清单缓存（展开、INSERT/UPDATE 模板、单表刷新共用，避免重复请求） */
-const tableCols = ref<Record<string, DsColumnItem[]>>({})
-const colLoading = ref<Record<string, boolean>>({})
-const colError = ref<Record<string, string>>({})
-
-/**
- * 拉取某张表的字段。
+/* ---- 字段缓存（只服务 INSERT / UPDATE 模板） ----
  *
- * <p>表名用 `t.table`（不含 schema）传参，与「结构」弹窗走同一条已验证可用的路径；
- * 后端两种写法都能处理，但没必要在这里引入差异。
+ * <p>对象树里「展开表看列」这个二级列表已移除 —— 表行上已有「结构」按钮能看
+ * 完整字段清单（含类型/可空），再叠一层展开既占高度也容易和结构弹窗混淆。
+ * 这里保留的缓存只给模板生成用，避免同一次会话反复拉同一张表的字段。
  */
-async function loadTableCols(t: DsTableItem, force = false) {
+const tableCols = ref<Record<string, DsColumnItem[]>>({})
+
+/** 取某张表的字段（有缓存就用缓存） */
+async function fetchTableCols(t: DsTableItem): Promise<DsColumnItem[]> {
   const k = tableKey(t)
-  if (!force && tableCols.value[k]) return
+  const cached = tableCols.value[k]
+  if (cached) return cached
   const dsId = dsIdByCode.value[curDs.value]
-  if (dsId == null) return
-  colLoading.value = { ...colLoading.value, [k]: true }
-  colError.value = { ...colError.value, [k]: '' }
-  try {
-    const cols = await dsHttp.listColumns(dsId, t.table)
-    tableCols.value = { ...tableCols.value, [k]: cols }
-  } catch (e) {
-    colError.value = { ...colError.value, [k]: e instanceof Error ? e.message : '字段读取失败' }
-  } finally {
-    colLoading.value = { ...colLoading.value, [k]: false }
-  }
-}
-
-function toggleTableExpand(t: DsTableItem, e?: MouseEvent) {
-  e?.stopPropagation()
-  const k = tableKey(t)
-  const next = new Set(expandedTables.value)
-  if (next.has(k)) {
-    next.delete(k)
-  } else {
-    next.add(k)
-    void loadTableCols(t)
-  }
-  expandedTables.value = next
-}
-
-/** 列名拖进编辑器时用自定义 MIME 标记来源，避免和「编辑器内拖动选中文本」抢事件 */
-const COL_DRAG_MIME = 'application/x-infocenter-column'
-
-function onColDragStart(e: DragEvent, column: string) {
-  if (!e.dataTransfer) return
-  e.dataTransfer.setData(COL_DRAG_MIME, column)
-  // 同时给 text/plain：万一拖到别的程序（记事本/浏览器地址栏）也能得到列名
-  e.dataTransfer.setData('text/plain', column)
-  e.dataTransfer.effectAllowed = 'copy'
+  if (dsId == null) throw new Error('数据源未加载完成')
+  const cols = await dsHttp.listColumns(dsId, t.table)
+  tableCols.value = { ...tableCols.value, [k]: cols }
+  return cols
 }
 
 /* ---- 表右键菜单 ---- */
@@ -389,18 +354,13 @@ function placeholderFor(c: DsColumnItem): string {
  * 而随手写个 `WHERE id = 0` 在某些表上可能真的命中数据。
  */
 async function openTemplate(t: DsTableItem, kind: 'insert' | 'update') {
-  const dsId = dsIdByCode.value[curDs.value]
-  if (dsId == null) return toast('数据源未加载完成', 'warn')
+  if (dsIdByCode.value[curDs.value] == null) return toast('数据源未加载完成', 'warn')
 
-  const k = tableKey(t)
-  let cols = tableCols.value[k]
-  if (!cols) {
-    try {
-      cols = await dsHttp.listColumns(dsId, t.table)
-      tableCols.value = { ...tableCols.value, [k]: cols }
-    } catch (e) {
-      return toast(e instanceof Error ? e.message : '字段读取失败', 'warn')
-    }
+  let cols: DsColumnItem[]
+  try {
+    cols = await fetchTableCols(t)
+  } catch (e) {
+    return toast(e instanceof Error ? e.message : '字段读取失败', 'warn')
   }
   if (!cols.length) return toast('该表没有读到字段，无法生成模板', 'warn')
 
@@ -448,27 +408,14 @@ async function refreshCurrentTables() {
   if (id == null) return
   await loadTables(id)
   if (tablesError.value) return
-  // 表清单换了：已展开的表可能已被删，字段缓存也可能过期，统一清掉重来
-  const alive = new Set(tables.value.map((t) => tableKey(t)))
-  expandedTables.value = new Set([...expandedTables.value].filter((k) => alive.has(k)))
+  // 表清单变了，字段缓存可能已过期（列改过/表重建），统一清掉重来
   tableCols.value = {}
-  colError.value = {}
   showTreeTip(`已刷新 ${curDsMeta.value?.dsName || curDs.value} 的表清单（${tables.value.length} 张）`)
 }
 
 /** 右键菜单动作分发 */
 async function treeMenuAction(
-  kind:
-    | 'select'
-    | 'schema'
-    | 'insert'
-    | 'update'
-    | 'copyName'
-    | 'copyQualified'
-    | 'expand'
-    | 'fav'
-    | 'refreshCols'
-    | 'refreshTables',
+  kind: 'select' | 'schema' | 'insert' | 'update' | 'copyName' | 'copyQualified' | 'fav' | 'refreshTables',
 ) {
   const t = treeMenu.table
   closeTreeMenu()
@@ -495,17 +442,8 @@ async function treeMenuAction(
       toast(ok ? `已复制：${q}` : '复制失败，请手动选中复制', ok ? 'ok' : 'warn')
       break
     }
-    case 'expand':
-      toggleTableExpand(t)
-      break
     case 'fav':
       toggleFav(t)
-      break
-    case 'refreshCols':
-      await loadTableCols(t, true)
-      expandedTables.value = new Set([...expandedTables.value, tableKey(t)])
-      if (colError.value[tableKey(t)]) toast(colError.value[tableKey(t)], 'warn')
-      else showTreeTip(`已刷新 ${t.table} 的字段清单`)
       break
     case 'refreshTables':
       await refreshCurrentTables()
@@ -895,6 +833,49 @@ function saveLeftWidth(w: number | null) {
 
 let vsplitStartX = 0
 let vsplitStartW = 0
+/**
+ * 拖动中的宽度预览 —— **拖动期间不改任何真实布局**。
+ *
+ * <p>为什么改成「预览线」而不是实时改宽度（实测数据）：
+ * <ul>
+ *   <li>对象树 338 行：每次改宽度，所有行的省略号都要重算 →
+ *       单次重排 5.5ms（峰值 25ms）；</li>
+ *   <li>主区更贵：CodeMirror 被 ResizeObserver 触发重测重绘 + 结果表格重排，
+ *       即使把树内容冻结（只做裁剪），一帧仍要 17.7ms —— 正好卡在 60fps 边缘，
+ *       掉一帧就是肉眼可见的「卡」。</li>
+ * </ul>
+ * 所以拖动期间只移动一条线（纯 `transform`，走合成器，不触发布局），
+ * 松手时一次成型。代价是看不到实时内容变化，换来的是任何数据量下都跟手。
+ */
+const vsplitGhostRef = ref<HTMLElement | null>(null)
+
+/** 拖动中的实时宽度（只用于更新预览线，不写进响应式状态） */
+let vsplitLiveW = 0
+/** 预览线所在的基准几何（down 时量一次；用视口坐标，避免依赖祖先定位） */
+let vsplitBaseX = 0
+let vsplitBaseY = 0
+let vsplitBaseH = 0
+/** 本次拖拽的右边界，down 时算一次（拖动中反复读 clientWidth 会强制同步布局） */
+let vsplitMaxW = MAX_LEFT_W
+let vsplitRaf = 0
+let vsplitPendingX = 0
+let vsplitMoved = false
+
+/** 更新预览线位置与数值标签（每帧最多一次，只碰 style / textContent） */
+function applyVSplitDrag() {
+  vsplitRaf = 0
+  if (!vsplitDragging.value) return
+  const raw = vsplitStartW + (vsplitPendingX - vsplitStartX)
+  const w = Math.round(Math.min(Math.max(MIN_LEFT_W, raw), vsplitMaxW))
+  if (w !== vsplitLiveW) vsplitMoved = true
+  vsplitLiveW = w
+  const g = vsplitGhostRef.value
+  if (!g) return
+  // translateX 而不是 left：只影响合成，不触发布局
+  g.style.transform = `translateX(${w}px)`
+  const label = g.querySelector('.wb-ghost-w')
+  if (label) label.textContent = `${w}px`
+}
 
 function onVSplitterDown(e: PointerEvent) {
   const pane = leftPaneRef.value
@@ -902,7 +883,18 @@ function onVSplitterDown(e: PointerEvent) {
   e.preventDefault()
   vsplitDragging.value = true
   vsplitStartX = e.clientX
-  vsplitStartW = pane.getBoundingClientRect().width
+  const rect = pane.getBoundingClientRect()
+  vsplitStartW = rect.width
+  vsplitLiveW = rect.width
+  vsplitMoved = false
+  // 预览线用视口坐标：从左侧面板左边缘起算，纵向覆盖整个工作台高度
+  vsplitBaseX = rect.left
+  vsplitBaseY = rect.top
+  vsplitBaseH = rect.height
+  const pg = pane.parentElement
+  vsplitMaxW = pg
+    ? Math.max(MIN_LEFT_W, Math.min(MAX_LEFT_W, Math.floor(pg.clientWidth * 0.55)))
+    : MAX_LEFT_W
   /*
    * 先挂监听器、再 setPointerCapture。
    *
@@ -921,22 +913,48 @@ function onVSplitterDown(e: PointerEvent) {
   // 拖拽期间禁掉文本选中和光标样式，否则鼠标扫过整片文字会泛蓝
   document.body.style.userSelect = 'none'
   document.body.style.cursor = 'col-resize'
+  const g = vsplitGhostRef.value
+  if (g) {
+    g.style.display = 'block'
+    g.style.left = `${vsplitBaseX}px`
+    g.style.top = `${vsplitBaseY}px`
+    g.style.height = `${vsplitBaseH}px`
+    applyVSplitDrag()
+  }
 }
 
 function onVSplitterMove(e: PointerEvent) {
   if (!vsplitDragging.value) return
-  leftWidth.value = clampLeftWidth(vsplitStartW + (e.clientX - vsplitStartX))
+  vsplitPendingX = e.clientX
+  // rAF 节流：高频 pointermove（部分鼠标 1000Hz）不节流会把主线程排满
+  if (vsplitRaf) return
+  vsplitRaf = window.requestAnimationFrame(applyVSplitDrag)
 }
 
 function onVSplitterUp() {
   if (!vsplitDragging.value) return
+  if (vsplitRaf) {
+    window.cancelAnimationFrame(vsplitRaf)
+    vsplitRaf = 0
+    applyVSplitDrag()
+  }
   vsplitDragging.value = false
   window.removeEventListener('pointermove', onVSplitterMove)
   window.removeEventListener('pointerup', onVSplitterUp)
   window.removeEventListener('pointercancel', onVSplitterUp)
   document.body.style.userSelect = ''
   document.body.style.cursor = ''
-  saveLeftWidth(leftWidth.value)
+  const g = vsplitGhostRef.value
+  if (g) g.style.display = 'none'
+  /*
+   * 松手才提交到响应式状态 —— 这次布局只发生一次。
+   * 没真正拖动过（只是点了一下分隔条）就不提交，
+   * 否则原本的「CSS 默认弹性比例」会被钉成固定像素。
+   */
+  if (vsplitMoved) {
+    leftWidth.value = vsplitLiveW
+    saveLeftWidth(leftWidth.value)
+  }
 }
 
 /** 双击竖直分隔条：回到 CSS 默认宽度 */
@@ -964,6 +982,9 @@ const splitDragging = ref(false)
 const MIN_EDITOR_H = 120
 const MIN_RESULT_H = 120
 
+/** 上下拖动的预览线 */
+const splitGhostRef = ref<HTMLElement | null>(null)
+
 const editorPaneStyle = computed(() =>
   editorHeight.value == null ? undefined : { flex: `0 0 ${editorHeight.value}px` },
 )
@@ -984,6 +1005,16 @@ function clampEditorHeight(h: number): number {
 
 let splitStartY = 0
 let splitStartH = 0
+/** 拖动中的实时高度（只用于更新预览线，不写响应式 —— 理由同左右分隔条） */
+let splitLiveH = 0
+let splitMaxH = 0
+let splitRaf = 0
+let splitPendingY = 0
+let splitMoved = false
+/** 预览线基准几何（视口坐标） */
+let splitBaseX = 0
+let splitBaseY = 0
+let splitBaseW = 0
 
 function onSplitterDown(e: PointerEvent) {
   const pane = editorPaneRef.value
@@ -991,7 +1022,18 @@ function onSplitterDown(e: PointerEvent) {
   e.preventDefault()
   splitDragging.value = true
   splitStartY = e.clientY
-  splitStartH = pane.getBoundingClientRect().height
+  const rect = pane.getBoundingClientRect()
+  splitStartH = rect.height
+  splitLiveH = rect.height
+  splitMoved = false
+  splitBaseX = rect.left
+  splitBaseY = rect.top
+  splitBaseW = rect.width
+  // 上限在 down 时算一次：拖动中每帧读 getBoundingClientRect 会强制同步布局
+  const main = mainRef.value
+  splitMaxH = main
+    ? Math.max(MIN_EDITOR_H, Math.floor(main.getBoundingClientRect().bottom - rect.top - 10 - MIN_RESULT_H))
+    : splitStartH
   // 先挂监听再 capture：capture 抛异常时不会留下「dragging=true 但收不到 move」的卡死态
   window.addEventListener('pointermove', onSplitterMove)
   window.addEventListener('pointerup', onSplitterUp)
@@ -1004,23 +1046,58 @@ function onSplitterDown(e: PointerEvent) {
   // 拖拽期间禁掉文本选中和光标样式，否则鼠标扫过整片文字会泛蓝
   document.body.style.userSelect = 'none'
   document.body.style.cursor = 'row-resize'
+  const g = splitGhostRef.value
+  if (g) {
+    g.style.display = 'block'
+    g.style.left = `${splitBaseX}px`
+    g.style.top = `${splitBaseY}px`
+    g.style.width = `${splitBaseW}px`
+    applySplitDrag()
+  }
+}
+
+/** 每帧最多算一次；只移动预览线，不触发布局 */
+function applySplitDrag() {
+  splitRaf = 0
+  if (!splitDragging.value) return
+  // 向下拖（clientY 变大）编辑器变高、结果区变矮
+  const raw = splitStartH + (splitPendingY - splitStartY)
+  const h = Math.round(Math.min(Math.max(MIN_EDITOR_H, raw), splitMaxH))
+  if (h !== splitLiveH) splitMoved = true
+  splitLiveH = h
+  const g = splitGhostRef.value
+  if (!g) return
+  g.style.transform = `translateY(${h}px)`
+  const label = g.querySelector('.wb-ghost-w')
+  if (label) label.textContent = `${h}px`
 }
 
 function onSplitterMove(e: PointerEvent) {
   if (!splitDragging.value) return
-  // 向上拖（clientY 变小）编辑器变矮、结果区变高
-  editorHeight.value = clampEditorHeight(splitStartH + (e.clientY - splitStartY))
+  splitPendingY = e.clientY
+  if (splitRaf) return
+  splitRaf = window.requestAnimationFrame(applySplitDrag)
 }
 
 function onSplitterUp() {
   if (!splitDragging.value) return
+  if (splitRaf) {
+    window.cancelAnimationFrame(splitRaf)
+    splitRaf = 0
+    applySplitDrag()
+  }
   splitDragging.value = false
   window.removeEventListener('pointermove', onSplitterMove)
   window.removeEventListener('pointerup', onSplitterUp)
   window.removeEventListener('pointercancel', onSplitterUp)
   document.body.style.userSelect = ''
   document.body.style.cursor = ''
+  const g = splitGhostRef.value
+  if (g) g.style.display = 'none'
+  // 松手才提交；没拖动就不提交，不把弹性比例钉成固定像素
+  if (splitMoved) editorHeight.value = splitLiveH
 }
+
 
 /** 双击分隔条：回到默认弹性比例 */
 function resetSplit() {
@@ -2338,60 +2415,33 @@ async function reloadDatasources() {
 
             <div class="tbl-tip">
               单击表名 → 生成查询（选中 *）　·　Alt+单击 → 只插入表名<br />
-              右键表名 → 模板 / 复制 / 收藏　·　点 ▸ 展开字段，列名可拖进编辑器
+              右键表名 → 模板 / 复制 / 收藏　·　点「结构」看字段与类型
             </div>
 
             <div v-if="tablesLoading" class="hint">正在从目标库读取表清单…</div>
             <div v-else-if="tablesError" class="hint" style="color: var(--red)">{{ tablesError }}</div>
             <div v-else-if="!tables.length" class="hint">该库未读到任何表</div>
             <template v-else>
-              <template v-for="t in filteredTables" :key="t.table">
-                <div
-                  class="tbl"
-                  :class="{ fav: isFav(t), open: expandedTables.has(tableKey(t)) }"
-                  :title="`${t.table}（${t.columnCount} 列）\n单击：生成可执行查询（选中 *）\nAlt+单击：只插入表名\n右键：模板 / 复制 / 收藏`"
-                  @click="onTableClick(t, $event)"
-                  @contextmenu.prevent="openTableMenu($event, t)"
+              <div
+                v-for="t in filteredTables"
+                :key="t.table"
+                class="tbl"
+                :class="{ fav: isFav(t) }"
+                :title="`${t.table}（${t.columnCount} 列）\n单击：生成可执行查询（选中 *）\nAlt+单击：只插入表名\n右键：模板 / 复制 / 收藏`"
+                @click="onTableClick(t, $event)"
+                @contextmenu.prevent="openTableMenu($event, t)"
+              >
+                <span class="tbl-name">{{ t.table }}</span>
+                <span class="rows">{{ t.columnCount }}</span>
+                <span
+                  class="star"
+                  :class="{ on: isFav(t) }"
+                  :title="isFav(t) ? '取消收藏' : '收藏并置顶'"
+                  @click.stop="toggleFav(t, $event)"
+                  >{{ isFav(t) ? '★' : '☆' }}</span
                 >
-                  <span
-                    class="tbl-caret"
-                    :class="{ open: expandedTables.has(tableKey(t)) }"
-                    title="展开/折叠字段"
-                    @click.stop="toggleTableExpand(t, $event)"
-                    >▸</span
-                  >
-                  <span class="tbl-name">{{ t.table }}</span>
-                  <span class="rows">{{ t.columnCount }}</span>
-                  <span
-                    class="star"
-                    :class="{ on: isFav(t) }"
-                    :title="isFav(t) ? '取消收藏' : '收藏并置顶'"
-                    @click.stop="toggleFav(t, $event)"
-                    >{{ isFav(t) ? '★' : '☆' }}</span
-                  >
-                  <span class="st" title="查看表结构" @click.stop="openSchema(t.table)">结构</span>
-                </div>
-
-                <!-- 第二级：字段清单（列名可拖进编辑器，DBeaver 的经典操作） -->
-                <div v-if="expandedTables.has(tableKey(t))" class="cols">
-                  <div v-if="colLoading[tableKey(t)]" class="col-hint">读取字段中…</div>
-                  <div v-else-if="colError[tableKey(t)]" class="col-hint err">{{ colError[tableKey(t)] }}</div>
-                  <template v-else>
-                    <div
-                      v-for="c in tableCols[tableKey(t)] || []"
-                      :key="c.column"
-                      class="col"
-                      draggable="true"
-                      :title="`${c.column} ${c.dataType}${c.nullable ? '' : ' NOT NULL'} · 可拖入编辑器`"
-                      @dragstart="onColDragStart($event, c.column)"
-                    >
-                      <span class="col-name">{{ c.column }}</span>
-                      <span class="col-type">{{ c.dataType }}</span>
-                    </div>
-                    <div v-if="!(tableCols[tableKey(t)] || []).length" class="col-hint">该表没有读到字段</div>
-                  </template>
-                </div>
-              </template>
+                <span class="st" title="查看表结构（字段名 / 类型 / 可空）" @click.stop="openSchema(t.table)">结构</span>
+              </div>
               <div v-if="!filteredTables.length" class="hint">没有匹配「{{ tableFilter }}」的表</div>
             </template>
           </div>
@@ -2752,7 +2802,7 @@ async function reloadDatasources() {
                     <span v-else style="color: var(--text-3)">—</span>
                   </td>
                   <td class="nowrap">
-                    <button class="btn sm" type="button" title="把这条 SQL 载入新标签页" @click="loadHistoryToTab(h)">
+                    <button class="btn btn-sm" type="button" title="把这条 SQL 载入新标签页" @click="loadHistoryToTab(h)">
                       载入
                     </button>
                   </td>
@@ -2792,6 +2842,20 @@ async function reloadDatasources() {
       </div>
     </Teleport>
 
+    <!--
+      拖动预览线：拖动期间只移动这两条线（纯 transform，走合成器），
+      松手才真正改宽度。见 onVSplitterDown 的注释说明为什么不能用实时改宽。
+      Teleport 到 body：用 position:fixed + 视口坐标，不受任何祖先 overflow/定位影响。
+    -->
+    <Teleport to="body">
+      <div ref="vsplitGhostRef" class="wb-ghost v" style="display: none">
+        <span class="wb-ghost-w"></span>
+      </div>
+      <div ref="splitGhostRef" class="wb-ghost h" style="display: none">
+        <span class="wb-ghost-w"></span>
+      </div>
+    </Teleport>
+
     <!-- 表右键菜单 -->
     <Teleport to="body">
       <div
@@ -2804,9 +2868,6 @@ async function reloadDatasources() {
         <div class="ctx-hd">{{ treeMenu.table.table }}（{{ treeMenu.table.columnCount }} 列）</div>
         <div class="ctx-item" @click="treeMenuAction('select')">查询前 100 行</div>
         <div class="ctx-item" @click="treeMenuAction('schema')">查看表结构</div>
-        <div class="ctx-item" @click="treeMenuAction('expand')">
-          {{ expandedTables.has(tableKey(treeMenu.table)) ? '折叠字段' : '展开字段' }}
-        </div>
         <div class="ctx-sep"></div>
         <div class="ctx-item" @click="treeMenuAction('insert')">生成 INSERT 模板</div>
         <div class="ctx-item" @click="treeMenuAction('update')">生成 UPDATE 模板</div>
@@ -2817,7 +2878,6 @@ async function reloadDatasources() {
         <div class="ctx-item" @click="treeMenuAction('fav')">
           {{ isFav(treeMenu.table) ? '取消收藏' : '收藏并置顶' }}
         </div>
-        <div class="ctx-item" @click="treeMenuAction('refreshCols')">刷新该表字段</div>
         <div class="ctx-item" @click="treeMenuAction('refreshTables')">刷新本库表清单</div>
       </div>
     </Teleport>

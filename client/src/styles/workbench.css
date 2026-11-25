@@ -57,20 +57,13 @@
 .tree .tbl-tip{padding:0 8px 5px 22px;font-size:10.5px;color:var(--text-3);line-height:1.5}
 
 /* 表行：加大点击区域，结构按钮常显（原来 hover 才出现，发现性差） */
-.tree .tbl{display:flex;align-items:center;gap:5px;padding:5px 8px 5px 8px;border-radius:4px;
+.tree .tbl{display:flex;align-items:center;gap:6px;padding:5px 8px 5px 22px;border-radius:4px;
   cursor:pointer;color:var(--text-2);user-select:none;transition:background .12s,color .12s}
 .tree .tbl:hover{background:var(--primary-bg);color:var(--primary)}
 .tree .tbl:active{background:var(--blue-bg)}
-/* 展开字段的表行给个淡底，能让「下面的列属于哪张表」一眼对上 */
-.tree .tbl.open{background:#f3f7ff}
-.tree .tbl.open:hover{background:var(--primary-bg)}
 /* 收藏的表：左侧一条竖线标记 + 名字加粗，置顶后仍然能区分「为什么它在最上面」 */
-.tree .tbl.fav{box-shadow:inset 2px 0 0 var(--amber, #d99a2b)}
+.tree .tbl.fav{box-shadow:inset 2px 0 0 var(--amber)}
 .tree .tbl.fav .tbl-name{font-weight:600;color:var(--text)}
-.tree .tbl-caret{flex:none;width:12px;font-size:10px;color:var(--text-3);
-  display:inline-block;transition:transform .15s;transform-origin:50% 50%}
-.tree .tbl-caret:hover{color:var(--primary)}
-.tree .tbl-caret.open{transform:rotate(90deg)}
 .tree .tbl-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tree .tbl .rows{flex:none;font-size:10.5px;color:var(--text-3);font-family:var(--mono);
   background:var(--gray-bg);border-radius:3px;padding:0 4px;min-width:22px;text-align:center}
@@ -80,17 +73,6 @@
 .tree .tbl .st{flex:none;font-size:11px;color:var(--text-3);border:1px solid var(--border);
   border-radius:3px;padding:0 5px;line-height:16px;background:#fff}
 .tree .tbl .st:hover{color:var(--primary);border-color:var(--primary);background:var(--primary-bg)}
-
-/* 第二级：字段清单（列名可拖进编辑器） */
-.tree .cols{padding:2px 8px 4px 25px}
-.tree .col{display:flex;align-items:center;gap:6px;padding:2px 6px;border-radius:3px;
-  font:11.5px/1.6 var(--mono);color:var(--text-2);cursor:grab;user-select:none}
-.tree .col:hover{background:#eef4ff;color:var(--primary)}
-.tree .col:active{cursor:grabbing}
-.tree .col-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tree .col-type{flex:none;font-size:10px;color:var(--text-3)}
-.tree .col-hint{padding:3px 6px;font-size:11px;color:var(--text-3)}
-.tree .col-hint.err{color:var(--red)}
 
 .tree .hint{padding:10px;color:var(--text-3);font-size:11.5px;line-height:1.7;border-top:1px dashed var(--border);margin-top:6px}
 
@@ -350,6 +332,27 @@
 .ctx-item{padding:5px 9px;border-radius:5px;cursor:pointer}
 .ctx-item:hover{background:#eef4ff;color:var(--primary)}
 .ctx-sep{height:1px;background:var(--border);margin:3px 4px}
+
+/* ---------- 分隔条拖动预览线 ----------
+   拖动期间只移动这两条线，不改变任何真实布局（改宽度会触发 338 行表重排 +
+   CodeMirror 重测重绘，实测每帧 17ms 以上，正好卡在 60fps 边缘）。
+   transform 只走合成器，不触发 layout / paint。 */
+.wb-ghost{
+  position:fixed;z-index:8000;pointer-events:none;
+  background:var(--primary);opacity:.85;
+  will-change:transform;
+}
+.wb-ghost.v{width:2px;left:0;top:0}
+.wb-ghost.h{height:2px;left:0;top:0}
+.wb-ghost .wb-ghost-w{
+  position:absolute;padding:1px 6px;border-radius:4px;
+  background:var(--primary);color:#fff;
+  font:600 11px/1.6 var(--mono);white-space:nowrap;
+}
+/* 竖线：数值标签贴在线的右侧、垂直居中附近 */
+.wb-ghost.v .wb-ghost-w{left:5px;top:12px}
+/* 横线：数值标签贴在线的下方、水平居中附近 */
+.wb-ghost.h .wb-ghost-w{left:50%;top:5px;transform:translateX(-50%)}
 
 /* 重命名输入框（标签页右键 → 重命名） */
 .rename-input{
