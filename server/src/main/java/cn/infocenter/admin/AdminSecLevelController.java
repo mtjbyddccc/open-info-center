@@ -233,14 +233,15 @@ public class AdminSecLevelController {
         if (SecurityLevel.of(req.securityLevel()) == null) {
             throw new BizException(ErrorCode.INVALID_PARAM, "securityLevel 只能是 L1~L4");
         }
-        for (String v : List.of(req.hasPersonalInfo(), req.hasSensitiveInfo(), req.hasTradeSecret())) {
+        // 分项依据允许为空（NULL=无该部分），List.of 不收 null → 显式流式遍历
+        for (String v : java.util.stream.Stream.of(req.hasPersonalInfo(), req.hasSensitiveInfo(), req.hasTradeSecret()).toList()) {
             if (v != null && !v.isBlank() && SecurityLevel.of(v) == null) {
                 throw new BizException(ErrorCode.INVALID_PARAM, "分项依据只能是 L2/L3/L4 或空");
             }
         }
         // 分项就高不得高于最终等级（最终等级 = 分项就高，可手动上调不可下调）
         int basisMax = 0;
-        for (String v : List.of(req.hasPersonalInfo(), req.hasSensitiveInfo(), req.hasTradeSecret())) {
+        for (String v : java.util.stream.Stream.of(req.hasPersonalInfo(), req.hasSensitiveInfo(), req.hasTradeSecret()).toList()) {
             SecurityLevel l = SecurityLevel.of(v);
             if (l != null) {
                 basisMax = Math.max(basisMax, l.rank());
