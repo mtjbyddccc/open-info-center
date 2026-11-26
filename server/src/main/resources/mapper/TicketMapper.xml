@@ -198,6 +198,27 @@
     </update>
 
     <!--
+      重提携带修正语句（V1.4）：状态复位之外，整体替换判定快照——
+      新 SQL 重跑判定链路后 min_approvers / require_owner / stmt_class /
+      est_affected_rows / is_full_table / danger_snapshot 都以新结论为准。
+      title / reason 可选修正（传了才更新）。
+    -->
+    <update id="markResubmittedWithSnapshot">
+        UPDATE `ticket`
+        SET `status` = 'PENDING', `approved_count` = 0, `rejected_count` = 0,
+            `submitted_at` = NOW(3), `error_msg` = NULL,
+            `approved_at` = NULL, `executed_at` = NULL,
+            `title` = COALESCE(#{title}, `title`),
+            `reason` = COALESCE(#{reason}, `reason`),
+            `stmt_class` = #{stmtClass}, `min_approvers` = #{minApprovers},
+            `require_owner` = #{requireOwner}, `est_affected_rows` = #{estAffectedRows},
+            `est_scan_rows` = #{estScanRows}, `is_full_table` = #{isFullTable},
+            `danger_snapshot` = #{dangerSnapshot},
+            `approver_count` = #{approverCount}
+        WHERE `id` = #{id} AND `status` = 'FAILED'
+    </update>
+
+    <!--
       卡死恢复：EXECUTING 是唯一的「中间态」，必须在有限时间内离开。
       服务启动时执行一次，把上次进程异常退出留下的 EXECUTING 统一落 FAILED，
       让提交人能走「重新提审」自救，而不是变成无法操作的死数据。

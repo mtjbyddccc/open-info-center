@@ -156,9 +156,10 @@ public class TicketController {
     @PostMapping("/tickets/{ticketNo}/resubmit")
     @RequiresPerm(ClientPerms.SUBMIT)
     public ApiResponse<TicketView> resubmit(@PathVariable String ticketNo,
+                                            @RequestBody(required = false) ResubmitRequest req,
                                             HttpServletRequest request) {
         LoginUser me = CurrentUserHolder.require();
-        return ApiResponse.ok(ticketService.resubmit(me, ticketNo,
+        return ApiResponse.ok(ticketService.resubmit(me, ticketNo, req,
                 ClientIp.of(request), me.clientVersion()));
     }
 

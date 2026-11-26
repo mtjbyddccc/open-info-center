@@ -979,9 +979,17 @@ public class TicketService {
      *
      * <p>会签全部重置：{@code approvedCount/rejectedCount} 清零、审批人回 {@code PENDING}、
      * 语句执行结果清空；{@code execBatchNo} <b>保留累计</b>（重试次数是可审计事实）。
+     *
+     * <p><b>V1.4 携带修正语句</b>：请求体带 {@code sql} 时整单重跑判定链路并替换语句快照——
+     * SQL 写错导致执行失败时，提交人修正语句后直接重新送审（工单号与流转历史不断）。
+     * 此时：① 新判定结论（stmtClass/minApprovers/requireOwner/危险快照）覆盖旧快照；
+     * ② {@code ticket_sql} 全删重写（旧语句摘要记入审计 extra）；③ 审批人全删重写
+     * （旧勾选可能不满足新 SQL 的审批要求，须重新勾选）；④ 30 秒防重冷却同样适用。
+     * 不带 {@code sql} 时行为与旧行为一致（只重置会签）。
      */
     @Transactional
-    public TicketView resubmit(LoginUser user, String ticketNo, String ip, String clientVersion) {
+    public TicketView resubmit(LoginUser user, String ticketNo, ResubmitRequest req,
+                               String ip, String clientVersion) {
         Ticket t = requireTicket(ticketNo);
         if (!user.userId().equals(t.getCreatedBy())) {
             throw new BizException(ErrorCode.PERM_DENIED, "只有提交人本人可以重新提审");
@@ -990,16 +998,117 @@ public class TicketService {
             throw new BizException(ErrorCode.STATE_CONFLICT,
                     "工单当前状态为「" + t.getStatus().getDesc() + "」，只有执行失败可以重新提审");
         }
-        int updated = ticketMapper.markResubmitted(t.getId());
+        boolean withNewSql = req != null && req.hasNewSql();
+
+        String oldSqlDigest = sqlDigestOf(ticketSqlMapper.selectByTicketId(t.getId()));
+
+        if (!withNewSql) {
+            // 旧行为：只重置会签与执行结果
+            int updated = ticketMapper.markResubmitted(t.getId());
+            if (updated == 0) {
+                throw new BizException(ErrorCode.STATE_CONFLICT, "工单状态已变更，请刷新后重试");
+            }
+            approverMapper.resetAllToPending(t.getId());
+            ticketSqlMapper.resetExecResult(t.getId());
+            auditService.recordTicket(t, AuditAction.RESUBMIT, TicketStatus.FAILED, TicketStatus.PENDING,
+                    user.userId(), user.name(), user.deptName(), operatorRoleOf(user),
+                    "执行失败后重新提审，会签重置，等待审批");
+            return toView(ticketMapper.selectById(t.getId()));
+        }
+
+        // ---- V1.4：携带修正语句 ----
+        DsDatasource ds = requireEnabledDs(t.getDsId());
+        requireSubmitGrant(user.userId(), t.getDsId(), null);
+
+        // 新 SQL 完整重跑判定（含敏感表就高提升），结论以新为准——改后的 SQL 可能更危险
+        AssessResult ar = doAssess(user, ds, req.sql(), req.multi(), req.delimiter());
+        Assessment a = ar.assessment();
+        if (a.writeCount() == 0) {
+            throw new BizException(ErrorCode.RULE_VIOLATION,
+                    "工单内至少需要 1 条变更语句；纯查询请直接在 SQL 工作台执行");
+        }
+
+        // 30 秒防重（与 submit 同口径）
+        String ckey = user.userId() + "|" + t.getDsId() + "|"
+                + String.valueOf(a.stmts().isEmpty() ? 0 : a.stmts().get(0).sqlText().hashCode());
+        long now = System.currentTimeMillis();
+        Long last = lastSubmitAt.get(ckey);
+        if (last != null && now - last < RESUBMIT_COOLDOWN_MS) {
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
+                    "30 秒内不能重复提交相同 SQL，请稍后再试");
+        }
+        lastSubmitAt.put(ckey, now);
+
+        // 审批人必须重新勾选：旧名单可能不满足新 SQL 的 minApprovers/requireOwner
+        List<Long> picked = req.auditorUserIds() == null ? List.of() : req.auditorUserIds();
+        Map<Long, AuditorKind> kindOf = validateApprovers(user, t.getDsId(), picked,
+                a.minApprovers(), a.requireOwner());
+
+        boolean autoApprove = a.minApprovers() == 0;
+
+        // 状态守卫复位 + 判定快照整体替换（title/reason 传了才改）
+        String newTitle = req.title() == null || req.title().isBlank() ? null : req.title().trim();
+        String newReason = req.reason() == null || req.reason().isBlank() ? null : req.reason().trim();
+        int updated = ticketMapper.markResubmittedWithSnapshot(t.getId(),
+                newTitle, newReason,
+                a.stmtClass(), a.minApprovers(), a.requireOwner(),
+                a.estAffectedRows(), a.estScanRows(), a.isFullTable(),
+                toJson(snapshotOf(a)), autoApprove ? 0 : picked.size());
         if (updated == 0) {
             throw new BizException(ErrorCode.STATE_CONFLICT, "工单状态已变更，请刷新后重试");
         }
-        approverMapper.resetAllToPending(t.getId());
-        ticketSqlMapper.resetExecResult(t.getId());
-        auditService.recordTicket(t, AuditAction.RESUBMIT, TicketStatus.FAILED, TicketStatus.PENDING,
-                user.userId(), user.name(), user.deptName(), operatorRoleOf(user),
-                "执行失败后重新提审，会签重置，等待审批");
-        return toView(ticketMapper.selectById(t.getId()));
+
+        // 语句行全删重写（新模板/新 hash/新敏感分级快照；执行结果自然清空）
+        ticketSqlMapper.deleteByTicketId(t.getId());
+        writeSqlRows(t, a, ar.items());
+
+        // 审批人行全删重写（免审批不写审批人行）
+        approverMapper.deleteByTicketId(t.getId());
+        if (!autoApprove) {
+            Map<Long, SysUser> userMap = loadUsers(picked);
+            int seq = 0;
+            for (Long uid : picked) {
+                seq++;
+                SysUser u = userMap.get(uid);
+                approverMapper.insert(TicketApprover.builder()
+                        .ticketId(t.getId())
+                        .userId(uid)
+                        .userNameSnapshot(u == null ? null : u.getName())
+                        .deptNameSnapshot(u == null ? null : u.getDeptName())
+                        .auditorKind(kindOf.getOrDefault(uid, AuditorKind.AUDITOR))
+                        .seqNo(seq)
+                        .status(ApproverStatus.PENDING)
+                        .build());
+            }
+        } else {
+            // 修正后语句可能落进免审批档（minApprovers=0）——直接置 APPROVED
+            ticketMapper.markApproved(t.getId());
+        }
+
+        Ticket fresh = ticketMapper.selectById(t.getId());
+        String detail = "执行失败后重新提审（修正语句），会签重置，等待审批；"
+                + "语句 " + oldSqlDigest + " → " + sqlDigestOf(ticketSqlMapper.selectByTicketId(t.getId()))
+                + "，新判定 minApprovers=" + a.minApprovers()
+                + (a.requireOwner() ? " + Owner" : "");
+        auditService.recordTicket(fresh, AuditAction.RESUBMIT, TicketStatus.FAILED, fresh.getStatus(),
+                user.userId(), user.name(), user.deptName(), operatorRoleOf(user), detail);
+        return toView(fresh);
+    }
+
+    /** 语句行摘要（审计用）：条数 + 每条模板前 40 字符，避免 extra 里塞全文 */
+    private String sqlDigestOf(List<TicketSql> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return "(空)";
+        }
+        StringBuilder sb = new StringBuilder("[");
+        for (TicketSql r : rows) {
+            if (sb.length() > 1) {
+                sb.append(", ");
+            }
+            String tpl = r.getStmtTemplate() == null ? r.getSqlText() : r.getStmtTemplate();
+            sb.append(tpl == null ? "?" : tpl.substring(0, Math.min(40, tpl.length())));
+        }
+        return sb.append("]").toString();
     }
 
     // ==================================================================

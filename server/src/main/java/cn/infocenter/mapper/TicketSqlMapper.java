@@ -87,4 +87,11 @@ public interface TicketSqlMapper {
      * @return 受影响行数
      */
     int resetExecResult(@Param("ticketId") Long ticketId);
+
+    /**
+     * 重新提审（携带修正语句）时删除工单的全部语句行（旧语句留痕走审计 extra）。
+     *
+     * @return 受影响行数
+     */
+    int deleteByTicketId(@Param("ticketId") Long ticketId);
 }

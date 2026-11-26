@@ -97,4 +97,30 @@ public final class TicketRequests {
      */
     public record RevokeWhitelistRequest(String reason) {
     }
+
+    /**
+     * 重新提审请求（§8.2，V1.4 起支持携带修正后的语句）。
+     *
+     * <p><b>全部字段可选</b>：空请求体 = 与旧行为一致（只重置会签，语句不变）；
+     * 带 {@code sql} = 整单重跑判定链路并替换语句快照（SQL 写错导致执行失败时修正后重新送审）。
+     * 此时 {@code auditorUserIds} 也须重新勾选（旧勾选可能不满足新 SQL 的审批要求）。
+     */
+    public record ResubmitRequest(
+            String sql,
+            Boolean multiStatement,
+            String delimiter,
+            String title,
+            String reason,
+            List<Long> auditorUserIds) {
+
+        /** 是否携带修正后的语句 */
+        public boolean hasNewSql() {
+            return sql != null && !sql.isBlank();
+        }
+
+        /** 多语句开关（缺省 false） */
+        public boolean multi() {
+            return Boolean.TRUE.equals(multiStatement);
+        }
+    }
 }

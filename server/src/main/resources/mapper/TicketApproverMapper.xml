@@ -88,4 +88,9 @@
         WHERE `ticket_id` = #{ticketId}
     </update>
 
+    <!-- 重提携带修正语句：审批人按新 SQL 的审批要求重新勾选，旧行删除（旧名单记入审计 extra） -->
+    <delete id="deleteByTicketId">
+        DELETE FROM `ticket_approver` WHERE `ticket_id` = #{ticketId}
+    </delete>
+
 </mapper>

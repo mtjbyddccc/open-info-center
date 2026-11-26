@@ -86,4 +86,9 @@
         WHERE `ticket_id` = #{ticketId}
     </update>
 
+    <!-- 重提携带修正语句：整单换语句快照，旧行删除（旧语句摘要记入审计 extra） -->
+    <delete id="deleteByTicketId">
+        DELETE FROM `ticket_sql` WHERE `ticket_id` = #{ticketId}
+    </delete>
+
 </mapper>

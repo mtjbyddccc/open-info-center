@@ -93,4 +93,7 @@ public interface TicketApproverMapper {
 
     /** 重新提审：该工单全部审批人重置为 PENDING 并清空意见/归因/时间 */
     int resetAllToPending(@Param("ticketId") Long ticketId);
+
+    /** 重新提审（携带修正语句）时删除工单的全部审批人行（旧审批人留痕走审计 extra） */
+    int deleteByTicketId(@Param("ticketId") Long ticketId);
 }
