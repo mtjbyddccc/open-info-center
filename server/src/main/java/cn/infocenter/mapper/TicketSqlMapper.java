@@ -94,6 +94,9 @@ public interface TicketSqlMapper {
      * <p>删除而不是「逐条更新」：语句条数可能增减（多条变一条 / 一条变多条），
      * 逐条对位更新会残留旧行或序号错乱，而 {@code seq_no} 就是执行顺序。
      *
+     * <p>旧语句留痕：删行前把语句摘要写进审计 {@code detail}（见
+     * {@code TicketService.sqlDigestOf}），否则改完语句后旧 SQL 就再也查不到了。
+     *
      * @return 被删除的行数
      */
     int deleteByTicketId(@Param("ticketId") Long ticketId);

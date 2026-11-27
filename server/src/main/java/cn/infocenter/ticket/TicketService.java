@@ -997,6 +997,9 @@ public class TicketService {
      *   <li>带 {@code auditorUserIds} → 全量替换审核人（新 SQL 的审批要求可能已变，
      *       沿用旧名单会留下一单永远满足不了条件的工单）。</li>
      * </ol>
+     *
+     * <p>旧语句会先摘成一句话写进审计 {@code detail}（见 {@link #sqlDigestOf}）：
+     * {@code ticket_sql} 行改完后会被整单重建，不记摘要的话旧 SQL 就再也查不到了。
      */
     @Transactional
     public TicketView resubmit(LoginUser user, String ticketNo, ResubmitRequest req,
@@ -1012,6 +1015,9 @@ public class TicketService {
 
         boolean changeSql = req != null && req.hasSql();
         boolean changeApprovers = req != null && req.auditorUserIds() != null;
+
+        // 改语句前先摘一份旧语句摘要：ticket_sql 行马上会被整单重建，不记就查不到了
+        String oldSqlDigest = changeSql ? sqlDigestOf(ticketSqlMapper.selectByTicketId(t.getId())) : null;
 
         // ---------- ① 先把所有校验做完（失败即中止，不留半成品） ----------
         Assessment a = null;
@@ -1077,6 +1083,10 @@ public class TicketService {
             throw new BizException(ErrorCode.STATE_CONFLICT, "工单状态已变更，请刷新后重试");
         }
 
+        if (updated == 0) {
+            throw new BizException(ErrorCode.STATE_CONFLICT, "工单状态已变更，请刷新后重试");
+        }
+
         if (changeSql) {
             String title = (req.title() == null || req.title().isBlank()) ? t.getTitle() : req.title().trim();
             String reason = (req.reason() == null || req.reason().isBlank()) ? t.getReason() : req.reason().trim();
@@ -1133,15 +1143,53 @@ public class TicketService {
         }
 
         // ---------- ③ 审计 ----------
-        String detail = !changeSql && !changeApprovers
-                ? "执行失败后重新提审，会签重置，等待审批"
-                : "执行失败后重新提审" + (changeSql ? "（已修改语句）" : "")
-                        + (changeApprovers ? "（已更换审核人，" + picked.size() + " 人）" : "")
-                        + (autoApprove ? "；新判定免审批，直接进入待执行" : "；会签重置，等待审批");
+        // 改了语句时把新旧语句摘要都写进 detail：ticket_sql 行已整单重建，
+        // 不记摘要的话「改之前是什么」就再也查不到了（审计对不上是安全事件）。
+        String newSqlDigest = changeSql ? sqlDigestOf(ticketSqlMapper.selectByTicketId(t.getId())) : null;
+        StringBuilder detail = new StringBuilder();
+        if (!changeSql && !changeApprovers) {
+            detail.append("执行失败后重新提审，会签重置，等待审批");
+        } else {
+            detail.append("执行失败后重新提审");
+            if (changeSql) {
+                detail.append("（已修改语句）");
+            }
+            if (changeApprovers) {
+                detail.append("（已更换审核人，").append(picked.size()).append(" 人）");
+            }
+            detail.append(autoApprove ? "；新判定免审批，直接进入待执行" : "；会签重置，等待审批");
+        }
+        if (changeSql) {
+            detail.append("；语句 ").append(oldSqlDigest).append(" → ").append(newSqlDigest)
+                    .append("，新判定 minApprovers=").append(minApprovers)
+                    .append(requireOwner ? " + Owner" : "");
+        }
         Ticket fresh = ticketMapper.selectById(t.getId());
         auditService.recordTicket(t, AuditAction.RESUBMIT, TicketStatus.FAILED, fresh.getStatus(),
-                user.userId(), user.name(), user.deptName(), operatorRoleOf(user), detail);
+                user.userId(), user.name(), user.deptName(), operatorRoleOf(user), detail.toString());
         return toView(fresh);
+    }
+
+    /**
+     * 语句行摘要（审计用）：每条模板前 40 字符。
+     *
+     * <p>为什么不用全文：{@code audit_change_log.detail} 只有 500 字，
+     * 一条多语句工单塞全文会直接被截断，反而看不出改了什么；
+     * 完整 SQL 的归属是 {@code ticket_sql}，这里只用于「新旧对比」定位。
+     */
+    private String sqlDigestOf(List<TicketSql> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return "(空)";
+        }
+        StringBuilder sb = new StringBuilder("[");
+        for (TicketSql r : rows) {
+            if (sb.length() > 1) {
+                sb.append(", ");
+            }
+            String tpl = r.getStmtTemplate() == null ? r.getSqlText() : r.getStmtTemplate();
+            sb.append(tpl == null ? "?" : tpl.substring(0, Math.min(40, tpl.length())));
+        }
+        return sb.append("]").toString();
     }
 
     // ==================================================================

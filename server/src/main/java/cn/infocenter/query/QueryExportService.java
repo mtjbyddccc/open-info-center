@@ -184,7 +184,9 @@ public class QueryExportService {
             if (it.targetTable != null && !"unknown".equals(it.targetTable)) {
                 requireQueryGrant(user.userId(), req.dsId(), it.targetTable);
             }
-            // 敏感表跨中心拦截：非本中心成员查询 L2+ 表 → 42203 引导提工单（V12）
+            // 敏感表跨中心拦截：非本中心成员查询 L2+ 表 → 42203 引导提工单（V12）。
+            // data 携带跳转上下文（V1.4）：客户端拦截提示上点「去提工单」时，
+            // 建单页据此预填数据源（继承当前库）与表名，不用用户手选。
             cn.infocenter.domain.entity.SecTableLevel secRow =
                     secLevelRule.find(req.dsId(), ds.getDbName(), it.targetTable);
             if (secRow != null
