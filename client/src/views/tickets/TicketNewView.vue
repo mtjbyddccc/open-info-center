@@ -14,7 +14,9 @@ import AppModal from '@/components/AppModal.vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
 import DsSelect from '@/components/DsSelect.vue'
 import MultiSelect, { type MultiSelectOption } from '@/components/MultiSelect.vue'
+import MultiStmtOption from '@/components/MultiStmtOption.vue'
 import SecLevelBadge from '@/components/SecLevelBadge.vue'
+import { validateDelimiter } from '@/core/multistmt'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import { useColumnHints } from '@/composables/useColumnHints'
@@ -38,6 +40,32 @@ const title = ref('')
 const reason = ref('')
 const sql = ref('')
 
+/** V1.4 多语句开关（默认关 = 整段按一条语句判定，分号不切分） */
+const multiStatement = ref(false)
+const delimiter = ref(';')
+
+/**
+ * 预检时的「判定入参快照」。
+ *
+ * <p><b>为什么必须记快照</b>：服务端提交时会**重跑**判定链路。如果用户在预检后
+ * 改了 SQL / 勾选状态 / 分隔符，提交时的判定就与看到的预检结论不一致 ——
+ * 会出现「预检说 1 人，提交却要 2 人」或「预检说只读、提交却被判写」的错位。
+ * 有快照才能明确告诉用户「你改过内容，结论已失效，请重新预检」。
+ */
+const precheckKey = ref('')
+
+function currentAssessKey() {
+  return JSON.stringify({
+    sql: sql.value,
+    multi: multiStatement.value,
+    delim: multiStatement.value ? delimiter.value : null,
+  })
+}
+
+/** 预检结论是否已因内容变更而失效 */
+const precheckStale = computed(
+  () => !!precheck.value && precheckKey.value !== '' && precheckKey.value !== currentAssessKey(),
+)
 const pool = ref<AuditorPool | null>(null)
 const pickedAuditors = ref<number[]>([])
 
@@ -155,6 +183,7 @@ async function loadPool() {
 
 watch(dsId, () => {
   precheck.value = null
+  precheckKey.value = ''
   // 换库后补全缓存失效（同名表在不同库里列不同）
   resetHintColumns()
   tableNames.value = []
@@ -168,18 +197,29 @@ watch(dsId, () => {
 async function runPrecheck() {
   if (dsId.value == null) return toast('请先选择数据源', 'warn')
   if (!sql.value.trim()) return toast('请先填写变更 SQL', 'warn')
+  const dErr = validateDelimiter(multiStatement.value, delimiter.value)
+  if (dErr) return toast(dErr, 'warn')
   checking.value = true
+  // 先记快照再请求：请求期间的输入变更也算「预检之后改过」
+  const key = currentAssessKey()
   try {
-    precheck.value = await ticketApi.assess(dsId.value, sql.value)
+    precheck.value = await ticketApi.assess(
+      dsId.value,
+      sql.value,
+      multiStatement.value,
+      multiStatement.value ? delimiter.value : null,
+    )
+    precheckKey.value = key
     if (isUnparsableStmts(precheck.value)) {
       toast('SQL 无法解析：请填写完整可执行的语句（如 SELECT / UPDATE / DELETE / INSERT）', 'warn')
     } else if (precheck.value.writeCount === 0) {
       toast('当前 SQL 全是只读语句，工单至少需要 1 条变更语句', 'warn')
     } else {
-      toast('预检完成')
+      toast(`预检完成 · 识别 ${precheck.value.stmtCount} 条语句`)
     }
   } catch (e) {
     precheck.value = null
+    precheckKey.value = ''
     toast(e instanceof Error ? e.message : '预检失败', 'warn')
   } finally {
     checking.value = false
@@ -194,6 +234,9 @@ function submit() {
   if (!reason.value.trim()) return toast('请填写变更原因', 'warn')
   if (!sql.value.trim()) return toast('请填写变更 SQL', 'warn')
   if (!precheck.value) return toast('请先运行预检', 'warn')
+  if (precheckStale.value) {
+    return toast('预检后 SQL 或多语句设置已变更，判定结论已失效 —— 请重新运行预检', 'warn')
+  }
   if (unparsable.value) {
     return toast('SQL 无法解析，请先补全成完整可执行的语句（如 SELECT / UPDATE / DELETE / INSERT）', 'warn')
   }
@@ -231,6 +274,8 @@ async function doSubmit() {
       reason: reason.value.trim(),
       sql: sql.value,
       auditorUserIds: exempt.value ? [] : pickedAuditors.value,
+      multiStatement: multiStatement.value,
+      delimiter: multiStatement.value ? delimiter.value : undefined,
     })
     if (t.status === 'APPROVED') {
       toast('工单已免审批通过，进入待执行（请到详情页点击执行）')
@@ -247,19 +292,56 @@ async function doSubmit() {
 
 /* ---------------- 初始化 ---------------- */
 
+/**
+ * 从工作台拦截弹窗带过来的「表级提示」（V1.3）。
+ *
+ * <p>只做提示、不做判定：真正的审批要求仍以预检结果为准。
+ * 它的作用是让用户在建单页就知道「这张表是 L3，人数会被就高提升」，
+ * 而不是等预检出结果才发现要多选人、还得回头找审核人。
+ */
+const fromTable = ref('')
+const fromSecLevel = ref('')
+
 onMounted(async () => {
   await loadDs()
-  // 从工作台「转为工单」带入
+  // 从工作台「转为工单」/「去提工单」带入
   const qSql = route.query.sql as string | undefined
   const qDs = route.query.ds as string | number | undefined
+  const qTable = route.query.table as string | undefined
+  const qSec = route.query.sec as string | undefined
+  if (qTable) fromTable.value = qTable
+  if (qSec) fromSecLevel.value = qSec
   if (qDs != null) {
     const n = Number(qDs)
     if (Number.isFinite(n) && dsList.value.some((d) => d.id === n)) dsId.value = n
   }
   if (qSql) sql.value = qSql
+  /*
+   * 从工作台带过来的往往是「SELECT …; UPDATE …」这样的多语句。
+   * 若保持「不勾多语句」，服务端会把整段当成一条语句 → 解析失败 →
+   * 预检直接判「无法解析 / 高危 / 2 人」并把提交按钮禁用 ——
+   * 用户明明是被引导来提工单的，落地却是一堵墙。
+   * 所以带进来的 SQL 只要看起来是多条，就自动勾上多语句（分隔符默认 `;`），
+   * 让首屏预检就能得出正确结论；用户仍可自行关掉。
+   */
+  if (qSql && looksMultiStatement(qSql)) {
+    multiStatement.value = true
+    delimiter.value = ';'
+  }
   await loadPool()
   if (sql.value) await runPrecheck()
 })
+
+/**
+ * 粗略判断是否多条语句：分号后面还有非空白内容。
+ *
+ * <p>只看分号、不做完整语法分析（那是服务端的职责）；即使误判，
+ * 用户也能手动取消勾选，代价很小 —— 反之漏判则会落进「无法解析」的死路。
+ */
+function looksMultiStatement(s: string): boolean {
+  const body = s.replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ')
+  return /;\s*[^\s;]/.test(body)
+}
 </script>
 
 <template>
@@ -273,6 +355,18 @@ onMounted(async () => {
       <div v-if="loadError" class="hit-strip miss" style="margin-bottom: 10px">
         <span class="ic">!</span>
         <div>{{ loadError }}</div>
+      </div>
+
+      <!-- 从工作台拦截跳转过来的表级提示（只提示，判定仍以预检为准） -->
+      <div v-if="fromTable" class="hit-strip miss" style="margin-bottom: 10px">
+        <span class="ic">i</span>
+        <div>
+          从工作台跳转带入：表 <code>{{ fromTable }}</code>
+          <template v-if="fromSecLevel">
+            　为 <b>{{ fromSecLevel }}</b> 级数据 —— 审批要求将<b>按表级就高</b>
+          </template>
+          。预检结果以下方服务端判定为准。
+        </div>
       </div>
 
       <div class="d-grid">
@@ -344,7 +438,9 @@ onMounted(async () => {
               <div class="field">
                 <label>
                   变更 SQL <span class="req">*</span>　
-                  <span style="color: var(--text-3); font-weight: 400">支持多条，以 ; 分隔</span>
+                  <span style="color: var(--text-3); font-weight: 400">
+                    变更与只读可混写；多条语句请勾选「多语句」并指定分隔符
+                  </span>
                 </label>
                 <div class="editor" style="flex: none; height: 190px">
                   <SqlEditor
@@ -356,6 +452,13 @@ onMounted(async () => {
                     hint="在此输入变更 SQL · Ctrl+Enter 预检 · Ctrl+Space 唤出补全"
                     @run="runPrecheck"
                     @tables-detected="onTablesDetected"
+                  />
+                </div>
+                <div style="margin-top: 7px">
+                  <MultiStmtOption
+                    v-model:multi="multiStatement"
+                    v-model:delimiter="delimiter"
+                    :disabled="checking || submitting"
                   />
                 </div>
               </div>
@@ -382,6 +485,18 @@ onMounted(async () => {
                 <span style="font-size: 12px">服务端将独立解析 SQL（不信任客户端结论）</span>
               </div>
               <template v-else>
+                <!--
+                  预检后改了 SQL / 勾选状态 / 分隔符：服务端提交时会重跑判定，
+                  看到的结论就不再代表将要执行的东西 —— 必须显式拦下来。
+                -->
+                <div v-if="precheckStale" class="hit-strip miss" style="margin-bottom: 8px">
+                  <span class="ic">!</span>
+                  <div>
+                    <b>预检结论已过期</b>：SQL 或多语句设置改过了。
+                    提交时服务端会重新判定，结论可能与上面不同 —— 请先重新运行预检。
+                  </div>
+                </div>
+
                 <!--
                   整单一条能识别的语句都没有：服务端会保守判成「OTHER 高危」，
                   那是 fail-safe 的结果，不是真的高危变更。这里必须把真正原因讲清楚，
@@ -478,8 +593,14 @@ onMounted(async () => {
               <button class="btn" @click="router.push({ name: 'tickets' })">取消</button>
               <button
                 class="btn btn-primary"
-                :disabled="submitting || checking || unparsable"
-                :title="unparsable ? 'SQL 无法解析，请先补全语句' : ''"
+                :disabled="submitting || checking || unparsable || precheckStale"
+                :title="
+                  unparsable
+                    ? 'SQL 无法解析，请先补全语句'
+                    : precheckStale
+                      ? '预检结论已过期，请重新运行预检'
+                      : ''
+                "
                 @click="submit"
               >
                 {{ submitting ? '提交中…' : '提交审核' }}

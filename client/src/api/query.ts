@@ -49,6 +49,37 @@ export interface CostConfirmPayload {
   expireInSec: number
 }
 
+/**
+ * 查询被拦截时服务端下发的「跳转上下文」（V1.3）。
+ *
+ * <ul>
+ *   <li>{@code WRITE_IN_QUERY}（42202）：语句里混了写操作，应去提工单；</li>
+ *   <li>{@code SEC_LEVEL_CROSS_CENTER}（42203）：跨部门访问敏感表，需审批；</li>
+ * </ul>
+ *
+ * <p>字段全部可空：老后端或其它错误不带 data，客户端应回退为「手动选库」，
+ * 不能因为缺字段而把「去提工单」整个藏掉 —— 用户至少还能自己走建单页。
+ */
+export interface QueryBlockContext {
+  reason: 'WRITE_IN_QUERY' | 'SEC_LEVEL_CROSS_CENTER' | string
+  dsId?: number
+  dsName?: string
+  dbName?: string
+  tableName?: string
+  /** 命中表的表级分级 L2~L4（仅 SEC_LEVEL_CROSS_CENTER 有） */
+  secLevel?: string
+}
+
+/** 判断错误响应里的 data 是否是跳转上下文 */
+export function asBlockContext(data: unknown): QueryBlockContext | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  // 成本熔断的 data 有 confirmToken，不是拦截上下文
+  if (typeof d.confirmToken === 'string') return null
+  if (typeof d.reason !== 'string') return null
+  return d as unknown as QueryBlockContext
+}
+
 /* ---------------- 导出 ---------------- */
 
 /** ALLOW 直接导出 / NEED_APPROVAL 需走导出审批工单 / DENY 拒绝 */

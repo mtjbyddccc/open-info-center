@@ -21,7 +21,13 @@ import NiceSelect, { type NiceOption } from '@/components/NiceSelect.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import dsHttp, { TIER_LABEL, type DsColumnItem, type DsTableItem } from '@/api/ds'
-import queryApi, { sha256Hex, type CostConfirmPayload, type QueryHistoryItem } from '@/api/query'
+import queryApi, {
+  asBlockContext,
+  sha256Hex,
+  type CostConfirmPayload,
+  type QueryBlockContext,
+  type QueryHistoryItem,
+} from '@/api/query'
 import ticketApi, {
   RULE_LABEL,
   STMT_CLASS,
@@ -1808,6 +1814,7 @@ async function runSQL(mode?: 'stmt' | 'all') {
 }
 
 /* ---------------- 执行参数（行数上限 / 超时，可配 + 本地记忆） ----------------
+
    原来写死 1000 行 / 30s：小表嫌少、大表又不敢放宽，每次都得改代码。
    放到顶栏之后，同一个浏览器记住你的选择（存 localStorage，不含任何业务数据）。 */
 const EXEC_OPTS_KEY = 'infocenter.workbench.execOpts'
@@ -1855,6 +1862,47 @@ function onTimeoutChange(v: string | number | boolean | null) {
   execOpts.timeoutSec = TIMEOUT_PRESETS.includes(n) ? n : 30
 }
 
+/**
+ * 查询被服务端拦截时的「去提工单」上下文（V1.3）。
+ *
+ * <p>被拦后最自然的下一步就是提工单。只弹一句报错的话，用户得自己回想
+ * 「刚才查的是哪个库、哪段 SQL」，再去建单页手动选一遍 —— 选错库很容易发生。
+ * 服务端现在把上下文一起下发（`data.reason/dsId/tableName/secLevel`），
+ * 这里据此给一个按钮，点一下就把「库 + SQL」带到建单页。
+ */
+const blockedCtx = ref<QueryBlockContext | null>(null)
+/** 触发拦截的那段 SQL（跳转时要原样带过去） */
+let blockedSql = ''
+
+/** 拦截文案：按 reason 区分「为什么拦」和「下一步做什么」 */
+const blockedText = computed(() => {
+  const c = blockedCtx.value
+  if (!c) return { title: '', desc: '' }
+  if (c.reason === 'SEC_LEVEL_CROSS_CENTER') {
+    const tbl = c.tableName ? `表 ${c.tableName} ` : ''
+    const lv = c.secLevel ? `为 ${c.secLevel} 级敏感数据，` : '为敏感数据，'
+    return {
+      title: '跨部门访问敏感表，已被拦截',
+      desc: `${tbl}${lv}跨部门获取需提交审批工单。提交时审批要求会按表级就高（L3 → 至少 1 人；L4 → 至少 2 人且须含 Owner）。`,
+    }
+  }
+  return {
+    title: 'SQL 里混入了变更语句',
+    desc: '查询通道只接受 SELECT。变更语句必须走工单，由服务端用变更账号执行并留痕。',
+  }
+})
+
+/** 去建单页，带上库 / SQL / 表级提示（缺字段时建单页照常可用，只是要手动选库） */
+function goTicketFromBlock() {
+  const c = blockedCtx.value
+  blockedCtx.value = null
+  const query: Record<string, string> = { sql: blockedSql }
+  if (c?.dsId != null) query.ds = String(c.dsId)
+  if (c?.tableName) query.table = c.tableName
+  if (c?.secLevel) query.sec = c.secLevel
+  router.push({ name: 'ticket-new', query })
+}
+
 /** 只读查询执行（含成本熔断的二次确认） */
 async function execReadOnly(dsId: number, text: string, confirmToken?: string) {
   running.value = true
@@ -1886,8 +1934,26 @@ async function execReadOnly(dsId: number, text: string, confirmToken?: string) {
         statusText.value = '该查询无 WHERE 过滤（全表扫描），等待确认'
         return
       }
+    }
+    /*
+     * 被拦截且服务端给了跳转上下文（42202 混入写语句 / 42203 跨中心敏感表）：
+     * 弹一个带「去提工单」的弹窗，并把「库 + 这段 SQL」带过去。
+     * 老后端不带 data 时走下面的 toast 兜底，不会因此丢掉提示。
+     */
+    const ctx = asBlockContext(err.data)
+    if (ctx && (err.code === 42202 || err.code === 42203)) {
+      blockedCtx.value = ctx
+      blockedSql = text
+      pushMsg(`[已拦截] ${err.message || blockedText.value.desc}`)
+      statusText.value = '该查询被拦截 · 可转为工单提交审批'
+      cols.value = []
+      rows.value = []
+      runState.value = 'fail'
+      return
+    }
+    if (err.code === 42203) {
       /*
-       * 不带 confirmToken 的 42203 = 表级敏感分级拦截（跨中心访问 L2+ 表）。
+       * 不带 confirmToken 的 42203 = 表级敏感分级拦截（老后端未带 data）。
        * 服务端 message 已是完整中文说明，直接 toast 让用户立刻看到原因 ——
        * 只写进「消息」页签的话，用户会以为查询卡住了。
        */
@@ -3127,6 +3193,46 @@ async function reloadDatasources() {
       <template #footer>
         <button class="btn" @click="confirmShow = false">取消，我去改 SQL</button>
         <button class="btn btn-primary" @click="confirmHighCost">确认执行全表扫描</button>
+      </template>
+    </AppModal>
+
+    <!--
+      ============ 查询被拦截 → 去提工单（V1.3 上下文继承） ============
+      服务端在 42202 / 42203 的 data 里给了 dsId / tableName / secLevel，
+      点「去提工单」就把库与这段 SQL 带到建单页，不用再手动选一遍。
+    -->
+    <AppModal
+      :show="!!blockedCtx"
+      title="查询被拦截"
+      title-color="var(--amber)"
+      @close="blockedCtx = null"
+    >
+      <div class="scope-box">
+        <div class="t">{{ blockedText.title }}</div>
+        <div>{{ blockedText.desc }}</div>
+        <div v-if="blockedCtx" style="margin-top: 8px; font-size: 12px; color: var(--text-2)">
+          <template v-if="blockedCtx.dsName">
+            目标数据源：<b>{{ blockedCtx.dsName }}</b>
+            <span v-if="blockedCtx.dbName"> · 库 {{ blockedCtx.dbName }}</span>
+          </template>
+          <template v-if="blockedCtx.tableName">
+            <br />涉及表：<code>{{ blockedCtx.tableName }}</code>
+            <template v-if="blockedCtx.secLevel">
+              　· 表级 <b>{{ blockedCtx.secLevel }}</b>（审批要求按表级就高）
+            </template>
+          </template>
+        </div>
+      </div>
+      <div class="risk-line risk-MID" style="margin-top: 10px">
+        <b style="flex: none">说明</b>
+        <span>
+          「去提工单」会把当前这段 SQL 与数据源一起带过去，你只需补标题与变更原因；
+          审核通过后由你点击执行。
+        </span>
+      </div>
+      <template #footer>
+        <button class="btn" @click="blockedCtx = null">留在这里改 SQL</button>
+        <button class="btn btn-primary" @click="goTicketFromBlock">去提工单</button>
       </template>
     </AppModal>
   </section>

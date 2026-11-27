@@ -198,7 +198,26 @@
     </update>
 
     <!--
-      卡死恢复：EXECUTING 是唯一的「中间态」，必须在有限时间内离开。
+      重新提审并修改语句：把新的判定快照写回工单。
+      守卫 status='PENDING' —— markResubmitted 已把状态推到 PENDING，
+      这里是同一事务内的后续更新，状态不符说明并发已变，不该覆盖。
+    -->
+    <update id="updateResubmitContent">
+        UPDATE `ticket`
+        SET `title` = #{title},
+            `reason` = #{reason},
+            `stmt_class` = #{stmtClass},
+            `min_approvers` = #{minApprovers},
+            `require_owner` = #{requireOwner},
+            `est_affected_rows` = #{estAffectedRows},
+            `est_scan_rows` = #{estScanRows},
+            `is_full_table` = #{isFullTable},
+            `danger_snapshot` = #{dangerSnapshot},
+            `approver_count` = #{approverCount}
+        WHERE `id` = #{id} AND `status` = 'PENDING'
+    </update>
+
+    <!-- 卡死恢复：EXECUTING 是唯一的「中间态」，必须在有限时间内离开。
       服务启动时执行一次，把上次进程异常退出留下的 EXECUTING 统一落 FAILED，
       让提交人能走「重新提审」自救，而不是变成无法操作的死数据。
     -->

@@ -91,6 +91,40 @@ public final class TicketRequests {
     }
 
     /**
+     * 重新提审请求（§8.2，V1.4）。
+     *
+     * <p><b>全部字段可选</b>：
+     * <ul>
+     *   <li>只传空对象 {@code {}} = 旧行为：原语句重走一轮会签，语句与标题/原因都不动；</li>
+     *   <li>传了 {@code sql}：按新语句重跑判定，<b>审批人数按新判定校验</b>，
+     *       并把新的判定快照与逐条语句写回工单；</li>
+     *   <li>传了 {@code auditorUserIds}：全量替换审核人（旧名单不该被沿用 ——
+     *       新 SQL 的审批要求可能已经变了）。</li>
+     * </ul>
+     *
+     * <p>不传 {@code auditorUserIds} 但改了 {@code sql} 时，沿用现有审核人，
+     * 并按新判定的人数下限校验，不足直接 {@code 42202}。
+     */
+    public record ResubmitRequest(
+            String sql,
+            Boolean multiStatement,
+            String delimiter,
+            String title,
+            String reason,
+            List<Long> auditorUserIds) {
+
+        /** 多语句开关（缺省 false） */
+        public boolean multi() {
+            return Boolean.TRUE.equals(multiStatement);
+        }
+
+        /** 是否真的带了新 SQL（空串视为「不改语句」） */
+        public boolean hasSql() {
+            return sql != null && !sql.isBlank();
+        }
+    }
+
+    /**
      * 撤销放行请求（§8.3）。
      *
      * <p>{@code reason} 可选，写入审计 {@code detail} 便于事后追溯。

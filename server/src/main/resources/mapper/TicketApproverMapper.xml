@@ -88,4 +88,9 @@
         WHERE `ticket_id` = #{ticketId}
     </update>
 
+    <!-- 重新提审换名单：删光旧审批人行（新判定的人数/Owner 要求可能已变，旧名单会不满足） -->
+    <delete id="deleteByTicketId">
+        DELETE FROM `ticket_approver` WHERE `ticket_id` = #{ticketId}
+    </delete>
+
 </mapper>

@@ -148,6 +148,26 @@ public interface TicketMapper {
     int markResubmitted(@Param("id") Long id);
 
     /**
+     * 重新提审并修改语句：把新的判定快照（标题/原因/等级/审批要求）写回工单。
+     *
+     * <p>守卫 {@code status='PENDING'}：本方法在 {@link #markResubmitted} 之后、
+     * 同一事务内调用，状态不符说明并发已变，不该覆盖别人的改动。
+     *
+     * @return 受影响行数（0 = 状态冲突）
+     */
+    int updateResubmitContent(@Param("id") Long id,
+                              @Param("title") String title,
+                              @Param("reason") String reason,
+                              @Param("stmtClass") String stmtClass,
+                              @Param("minApprovers") Integer minApprovers,
+                              @Param("requireOwner") Boolean requireOwner,
+                              @Param("estAffectedRows") Long estAffectedRows,
+                              @Param("estScanRows") Long estScanRows,
+                              @Param("isFullTable") Boolean isFullTable,
+                              @Param("dangerSnapshot") String dangerSnapshot,
+                              @Param("approverCount") Integer approverCount);
+
+    /**
      * <b>卡死工单恢复</b>：把所有停留在 {@code EXECUTING} 的工单强制落 {@code FAILED}。
      *
      * <p>为什么需要它：执行是「先置 EXECUTING，再连目标库，最后落终态」的三段式，

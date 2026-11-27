@@ -521,12 +521,6 @@ const grantedGroups = computed<DsGrantGroup[]>(() => {
   return out
 })
 
-/** 尚未授权的数据源 —— 「添加授权」弹窗的候选 */
-const ungrantedDs = computed(() => {
-  const have = new Set(activeGrantRows.value.map((g) => g.dsId))
-  return dsList.value.filter((d) => !have.has(d.dsId))
-})
-
 async function loadUserGrants() {
   if (!grantUserId.value) {
     grantRows.value = []
@@ -541,6 +535,19 @@ async function loadUserGrants() {
   } finally {
     grantLoading.value = false
   }
+}
+
+/**
+ * 该数据源的授权是否**只有查询**（拿不到任何提单权限）。
+ *
+ * <p>这是「用户查询口子」的核心标识：`canQuery=1 / canSubmit=0` 的行必须显眼，
+ * 否则管理员看到「可查询 已开」会以为他能提单，实际提交时被拒 ——
+ * 权限状态必须一眼可辨，不能让人去点开关才知道。
+ */
+function isQueryOnly(g: DsGrantGroup): boolean {
+  const rows = [...(g.star ? [g.star] : []), ...g.tables].filter((r) => r.canQuery || r.canSubmit)
+  if (!rows.length) return false
+  return rows.every((r) => r.canQuery && !r.canSubmit)
 }
 
 /**
@@ -575,58 +582,94 @@ async function toggleGrant(g: DsGrantGroup, kind: 'q' | 't') {
   }
 }
 
-/* ---------------- 添加授权 ---------------- */
+/* ---------------- 新增授权（单条：用户 → 数据源 → 表名 → 权限） ---------------- */
+
+/**
+ * 新增授权弹窗的形态。
+ *
+ * <p><b>为什么从「多选数据源批量开整库」改成「单条精确指定」</b>：
+ * 真实诉求里最常见的一种是「让他只能查这一个库的这几张表」——
+ * 批量勾选只能开整库（`*`），表达不了表级范围；而表级授权恰恰是
+ * 「用户查询口子」的关键形态（`canQuery=1 / canSubmit=0`）。
+ * 一次一条虽然多点几下，但每一次都是明确的、可审计的授权意图。
+ */
 const grantAddShow = ref(false)
-/** dsId → 拟授予的权限（只放「已勾选」的库） */
-const grantAddPicked = ref<Record<number, { canQuery: boolean; canSubmit: boolean }>>({})
+/** 目标数据源（必选） */
+const grantAddDsId = ref<string | number>('')
+/** 表名：默认 `*` = 整库 */
+const grantAddTable = ref('*')
+const grantAddCanQuery = ref(true)
+const grantAddCanSubmit = ref(false)
 const grantAddSubmitting = ref(false)
 
-const grantAddCount = computed(() => Object.keys(grantAddPicked.value).length)
+/** 当前选中的数据源（弹窗内展示分级/库名用） */
+const grantAddDs = computed(() => dsList.value.find((d) => d.dsId === Number(grantAddDsId.value)) || null)
+
+/**
+ * 该项在该数据源下是否已存在同范围的行。
+ *
+ * <p>存在就提示「将覆盖」而不是静默重复写 —— 服务端是 upsert，
+ * 但用户以为在「新增」时其实在改旧值，是很容易误配的场景。
+ */
+const grantAddExisting = computed(() => {
+  if (!grantAddDs.value) return null
+  const t = grantAddTable.value.trim() || '*'
+  return activeGrantRows.value.find((r) => r.dsId === grantAddDs.value!.dsId && r.tableName === t) || null
+})
+
+/** 两项都关 = 收回该行，不该从「新增」入口做 */
+const grantAddBothOff = computed(() => !grantAddCanQuery.value && !grantAddCanSubmit.value)
 
 function openGrantAdd() {
   if (!grantUserId.value) return toast('请先选择用户', 'warn')
-  if (!ungrantedDs.value.length) return toast('该用户已拥有平台全部数据源的权限', 'warn')
-  grantAddPicked.value = {}
+  if (!dsList.value.length) return toast('平台尚未纳管任何数据源', 'warn')
+  grantAddDsId.value = dsList.value[0].dsId
+  grantAddTable.value = '*'
+  // 默认只给「可查询」：查询口子是常规诉求，提单属于放大权限，必须显式打开
+  grantAddCanQuery.value = true
+  grantAddCanSubmit.value = false
   grantAddShow.value = true
 }
 
-/** 勾选 / 取消。默认给「可查询」，需要提单再点开 —— 提单必须显式打开，避免顺手放大权限 */
-function toggleAddPick(dsId: number) {
-  if (grantAddPicked.value[dsId]) {
-    delete grantAddPicked.value[dsId]
-  } else {
-    grantAddPicked.value[dsId] = { canQuery: true, canSubmit: false }
-  }
-}
-
-function setAddPick(dsId: number, kind: 'q' | 't') {
-  const cur = grantAddPicked.value[dsId]
-  if (!cur) return
+/**
+ * 权限联动（与服务端口径一致，真正裁决仍在服务端）：
+ *  - 开「可提单」→ 自动点亮「可查询」
+ *  - 关「可查询」→ 自动关掉「可提单」
+ */
+function setGrantAddPick(kind: 'q' | 't') {
   if (kind === 'q') {
-    // 关查询联动关提单，与服务端口径一致（真正裁决仍在服务端）
-    const canQuery = !cur.canQuery
-    grantAddPicked.value[dsId] = { canQuery, canSubmit: canQuery ? cur.canSubmit : false }
+    grantAddCanQuery.value = !grantAddCanQuery.value
+    if (!grantAddCanQuery.value) grantAddCanSubmit.value = false
   } else {
-    const canSubmit = !cur.canSubmit
-    grantAddPicked.value[dsId] = { canQuery: canSubmit ? true : cur.canQuery, canSubmit }
+    grantAddCanSubmit.value = !grantAddCanSubmit.value
+    if (grantAddCanSubmit.value) grantAddCanQuery.value = true
   }
 }
 
 async function submitGrantAdd() {
   if (!grantUserId.value) return
-  if (!grantAddCount.value) return toast('请至少勾选一个数据源', 'warn')
+  if (!grantAddDs.value) return toast('请选择数据源', 'warn')
+  if (grantAddBothOff.value) return toast('两项权限都关闭等于收回，请改用行内「收回」按钮', 'warn')
   if (!opReason.value.trim()) return toast('请填写变更原因（审计留痕）', 'warn')
+  const tableName = grantAddTable.value.trim() || '*'
   grantAddSubmitting.value = true
   try {
-    const items = Object.entries(grantAddPicked.value).map(([dsId, v]) => ({
-      userId: grantUserId.value as number,
-      dsId: Number(dsId),
-      tableName: '*',
-      canQuery: v.canQuery,
-      canSubmit: v.canSubmit,
-    }))
-    await adminApi.updateGrants(items, opReason.value.trim())
-    toast(`已添加 ${items.length} 个数据源授权`)
+    await adminApi.updateGrants(
+      [
+        {
+          userId: grantUserId.value,
+          dsId: grantAddDs.value.dsId,
+          tableName,
+          canQuery: grantAddCanQuery.value,
+          canSubmit: grantAddCanSubmit.value,
+        },
+      ],
+      opReason.value.trim(),
+    )
+    toast(
+      `已授权「${grantAddDs.value.dsName}${tableName === '*' ? '' : ' / ' + tableName}」` +
+        (grantAddCanSubmit.value ? '（可查询 + 可提单）' : '（仅查询）'),
+    )
     grantAddShow.value = false
     await loadUserGrants()
   } catch (e) {
@@ -1430,15 +1473,32 @@ function openSecEdit(r: SecLevelItem) {
     deptCode: r.deptCode || '',
     remark: r.remark || '',
   })
+  // 已纳管行：库名交给数据源决定（存量行即使当年手填过也纠正回数据源口径）
+  syncSecDbName()
   secShow.value = true
 }
 
-/** 选了已纳管的库就带出其库名，省得手填错（仍可改，台账行必填） */
+/**
+ * 库名与数据源绑定。
+ *
+ * <p><b>为什么选完数据源就把库名锁死</b>：表级分级的判定键是「库名 + 表名」，
+ * 而 `securityLevel` 是按 `(ds_id, db_name, table_name)` 匹配的。若允许手填一个
+ * 与数据源 `db_name` 不一致的库名，记录能存进去却永远匹配不上运行时查询 ——
+ * 界面显示「已分级」，实际一点拦截都不生效，是最难排查的那种错。
+ *
+ * <p>因此：选了数据源 → 自动带入其 `db_name` 并且只读；只有「未纳管台账行」
+ * （不选数据源）才允许手填，那是给平台上还没纳管的库留的口子。
+ */
 function syncSecDbName() {
   if (secForm.dsId === '') return
   const ds = dsList.value.find((d) => d.dsId === Number(secForm.dsId))
-  if (ds?.dbName && !secForm.dbName.trim()) secForm.dbName = ds.dbName
+  // 切数据源必须**覆盖**而不是「空才填」：否则从 A 库切到 B 库时库名仍是 A 的，
+  // 存下去就是一条永远匹配不上的脏记录
+  secForm.dbName = ds?.dbName || ''
 }
+
+/** 库名是否只读（选了数据源就由数据源决定） */
+const secDbNameLocked = computed(() => secForm.dsId !== '')
 
 async function saveSecLevel() {
   if (!secForm.tableName.trim()) return toast('请填写表名', 'warn')
@@ -1800,7 +1860,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               :disabled="!grantUserId || grantLoading"
               @click="openGrantAdd"
             >
-              ＋ 添加数据源授权
+              ＋ 新增授权
             </button>
 
             <span v-if="grantLoading" style="font-size: 12px; color: var(--text-2)">加载中…</span>
@@ -1841,6 +1901,15 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
                     :title="`仅授权以下表：${g.tables.map((t) => t.tableName).join('、')}`"
                   >
                     表级 {{ g.tables.length }} 张
+                  </span>
+                  <!-- 「仅查询」必须显眼：否则看到「可查询 已开」会误以为能提单 -->
+                  <span
+                    v-if="isQueryOnly(g)"
+                    class="badge b-amber"
+                    style="margin-left: 4px"
+                    title="只有查询权限，不能提交变更工单"
+                  >
+                    仅查询
                   </span>
                 </td>
                 <td style="text-align: center">
@@ -2441,8 +2510,17 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
         </div>
 
         <div class="field">
-          <label>库名 <span v-if="secForm.dsId === ''" class="req">*</span></label>
-          <input v-model="secForm.dbName" class="input" placeholder="如 wms_us / ctd_test" />
+          <label>库名 <span v-if="!secDbNameLocked" class="req">*</span></label>
+          <input
+            v-model="secForm.dbName"
+            class="input"
+            :readonly="secDbNameLocked"
+            :disabled="secDbNameLocked"
+            :placeholder="secDbNameLocked ? '由数据源自动带入' : '如 wms_us / ctd_test'"
+          />
+          <div v-if="secDbNameLocked" style="font-size: 11.5px; color: var(--text-3); margin-top: 4px">
+            已锁定为数据源的 <code>db_name</code>（判定按「库名 + 表名」匹配，手填不一致会永远不生效）
+          </div>
         </div>
 
         <div class="field">
@@ -2525,74 +2603,107 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
       </template>
     </AppModal>
 
-    <!-- 添加数据源授权弹窗 -->
-    <AppModal :show="grantAddShow" wide title="添加数据源授权" @close="grantAddShow = false">
-      <div class="grant-add-head">
+    <!-- 新增授权弹窗：用户 → 数据源 → 表名（默认 * 整库）→ 权限 -->
+    <AppModal :show="grantAddShow" title="新增授权" @close="grantAddShow = false">
+      <div class="grant-add-head" style="margin-bottom: 10px">
         <span>
           用户
           <b>{{ grantUserOptions.find((u) => u.userId === grantUserId)?.name || grantUserId }}</b>
-          · 勾选要开通的数据源（默认「可查询」，需要改数据再点开「可提单」）
+          · 精确指定「哪个库的哪张表」能做什么
         </span>
-        <span class="grant-add-cnt">已选 <b>{{ grantAddCount }}</b> / {{ ungrantedDs.length }}</span>
       </div>
 
-      <div v-if="!ungrantedDs.length" class="loading-cell">该用户已拥有平台全部数据源的权限</div>
-      <div v-else class="grant-add-list">
-        <div
-          v-for="d in ungrantedDs"
-          :key="d.dsId"
-          class="grant-add-item"
-          :class="{ picked: !!grantAddPicked[d.dsId] }"
-          @click="toggleAddPick(d.dsId)"
-        >
-          <input type="checkbox" :checked="!!grantAddPicked[d.dsId]" @click.stop="toggleAddPick(d.dsId)" />
-          <div class="gi-main">
-            <b>{{ d.dsName }}</b>
-            <span class="ds-code">{{ d.dsCode }}</span>
-          </div>
-          <DsTierBadge :tier="d.tier" short />
-          <span class="gi-db num">{{ d.dbName || '—' }}</span>
-          <!-- 未勾选时开关不可点，避免「看着开了其实没提交」 -->
-          <div class="gi-perms" @click.stop>
-            <span
-              class="switch-wrap sm"
-              :class="{ on: !!grantAddPicked[d.dsId]?.canQuery, disabled: !grantAddPicked[d.dsId] }"
-              role="switch"
-              :aria-checked="!!grantAddPicked[d.dsId]?.canQuery"
-              :title="grantAddPicked[d.dsId] ? '可查询（关掉会同时关提单）' : '请先勾选该数据源'"
-              @click="setAddPick(d.dsId, 'q')"
-            >
-              <span class="switch" :class="{ on: !!grantAddPicked[d.dsId]?.canQuery }"></span>
-              <span class="sw-txt">查询</span>
-            </span>
-            <span
-              class="switch-wrap sm"
-              :class="{ on: !!grantAddPicked[d.dsId]?.canSubmit, disabled: !grantAddPicked[d.dsId] }"
-              role="switch"
-              :aria-checked="!!grantAddPicked[d.dsId]?.canSubmit"
-              :title="grantAddPicked[d.dsId] ? '可提单（开它会自动开查询）' : '请先勾选该数据源'"
-              @click="setAddPick(d.dsId, 't')"
-            >
-              <span class="switch" :class="{ on: !!grantAddPicked[d.dsId]?.canSubmit }"></span>
-              <span class="sw-txt">提单</span>
-            </span>
-          </div>
+      <div class="field">
+        <label>数据源 <span class="req">*</span></label>
+        <DsSelect
+          v-model="grantAddDsId"
+          :options="dsFilterOptions"
+          placeholder="请选择数据源"
+          empty-text="平台尚未纳管任何数据源"
+          style="width: 100%"
+        />
+        <div v-if="grantAddDs" style="margin-top: 6px; display: flex; align-items: center; gap: 8px">
+          <DsTierBadge :tier="grantAddDs.tier" short />
+          <span class="ds-code">{{ grantAddDs.dsCode }}</span>
+          <span class="num" style="font-size: 12px; color: var(--text-3)">库：{{ grantAddDs.dbName || '—' }}</span>
         </div>
+      </div>
+
+      <div class="field">
+        <label>表名</label>
+        <input
+          v-model="grantAddTable"
+          class="input"
+          placeholder="* = 整库；也可填单表名，如 sys_user"
+        />
+        <div style="font-size: 11.5px; color: var(--text-3); margin-top: 4px">
+          默认 <code>*</code> 授权整库；填具体表名则只放行那张表（表级收紧优先于 <code>*</code> 行）
+        </div>
+      </div>
+
+      <div class="field">
+        <label>权限</label>
+        <div style="display: flex; align-items: center; gap: 18px; padding: 2px 0">
+          <span
+            class="switch-wrap"
+            :class="{ on: grantAddCanQuery }"
+            role="switch"
+            :aria-checked="grantAddCanQuery"
+            tabindex="0"
+            title="只读查询权限"
+            @click="setGrantAddPick('q')"
+            @keydown.enter.prevent="setGrantAddPick('q')"
+            @keydown.space.prevent="setGrantAddPick('q')"
+          >
+            <span class="switch" :class="{ on: grantAddCanQuery }"></span>
+            <span class="sw-txt">可查询</span>
+          </span>
+          <span
+            class="switch-wrap"
+            :class="{ on: grantAddCanSubmit }"
+            role="switch"
+            :aria-checked="grantAddCanSubmit"
+            tabindex="0"
+            title="提交变更工单的权限（开启会自动点亮可查询）"
+            @click="setGrantAddPick('t')"
+            @keydown.enter.prevent="setGrantAddPick('t')"
+            @keydown.space.prevent="setGrantAddPick('t')"
+          >
+            <span class="switch" :class="{ on: grantAddCanSubmit }"></span>
+            <span class="sw-txt">可提单</span>
+          </span>
+          <span class="badge" :class="grantAddBothOff ? 'b-gray' : grantAddCanSubmit ? 'b-green' : 'b-blue'">
+            {{ grantAddBothOff ? '无权限' : grantAddCanSubmit ? '查询 + 提单' : '仅查询' }}
+          </span>
+        </div>
+      </div>
+
+      <div v-if="grantAddExisting" class="hit-strip miss" style="margin: 8px 0 0">
+        <span class="ic">!</span>
+        <div>
+          该用户在此范围（<code>{{ grantAddExisting.tableName }}</code>）已有授权，
+          提交后将<b>覆盖</b>为本次勾选的结果。
+        </div>
+      </div>
+
+      <div v-if="grantAddBothOff" class="hit-strip miss" style="margin: 8px 0 0">
+        <span class="ic">!</span>
+        <div>两项权限都关闭等于<b>收回</b>该范围授权 —— 请改用列表里的「收回」按钮。</div>
       </div>
 
       <div class="field" style="margin-top: 12px; margin-bottom: 0">
         <label>变更原因 <span class="req">*</span></label>
-        <input v-model="opReason" class="input" placeholder="写入审计日志，如：新同事入职开通测试库" />
+        <input v-model="opReason" class="input" placeholder="写入审计日志，如：为其开通 XX 库只读查询" />
       </div>
 
       <template #footer>
         <button class="btn" @click="grantAddShow = false">取消</button>
         <button
           class="btn btn-primary"
-          :disabled="!grantAddCount || grantAddSubmitting"
+          :disabled="grantAddSubmitting || grantAddBothOff"
           @click="submitGrantAdd"
         >
-          {{ grantAddSubmitting ? '提交中…' : `确认授权（${grantAddCount}）` }}
+          {{ grantAddSubmitting ? '提交中…' : '确认授权' }}
         </button>
       </template>
     </AppModal>

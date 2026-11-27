@@ -87,4 +87,14 @@ public interface TicketSqlMapper {
      * @return 受影响行数
      */
     int resetExecResult(@Param("ticketId") Long ticketId);
+
+    /**
+     * 重新提审并替换语句：先删光旧语句行，再按新判定重新写。
+     *
+     * <p>删除而不是「逐条更新」：语句条数可能增减（多条变一条 / 一条变多条），
+     * 逐条对位更新会残留旧行或序号错乱，而 {@code seq_no} 就是执行顺序。
+     *
+     * @return 被删除的行数
+     */
+    int deleteByTicketId(@Param("ticketId") Long ticketId);
 }
