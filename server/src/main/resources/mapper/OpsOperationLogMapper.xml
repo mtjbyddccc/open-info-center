@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  ops_operation_log 数据访问 —— 运维操作留痕（V14）。
+  写入方：仅服务端（OPS 工单审批通过的物化钩子），客户端只有查询接口。
+-->
+<mapper namespace="cn.infocenter.mapper.OpsOperationLogMapper">
+
+    <sql id="cols">
+        `id`, `ticket_id`, `ticket_no`, `op_title`, `op_desc`, `op_sql`,
+        `ds_id`, `ds_name`, `op_time`, `related_tickets`, `approvers_snapshot`,
+        `user_id`, `user_name`, `dept_name`, `ip`, `remark`, `created_at`, `updated_at`
+    </sql>
+
+    <resultMap id="opsMap" type="cn.infocenter.domain.entity.OpsOperationLog">
+        <id property="id" column="id"/>
+        <result property="ticketId" column="ticket_id"/>
+        <result property="ticketNo" column="ticket_no"/>
+        <result property="opTitle" column="op_title"/>
+        <result property="opDesc" column="op_desc"/>
+        <result property="opSql" column="op_sql"/>
+        <result property="dsId" column="ds_id"/>
+        <result property="dsName" column="ds_name"/>
+        <result property="opTime" column="op_time"/>
+        <result property="relatedTickets" column="related_tickets"/>
+        <result property="approversSnapshot" column="approvers_snapshot"/>
+        <result property="userId" column="user_id"/>
+        <result property="userName" column="user_name"/>
+        <result property="deptName" column="dept_name"/>
+        <result property="ip" column="ip"/>
+        <result property="remark" column="remark"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <!-- 按来源工单查（物化幂等守卫） -->
+    <select id="selectByTicketId" resultMap="opsMap">
+        SELECT <include refid="cols"/> FROM `ops_operation_log` WHERE `ticket_id` = #{ticketId}
+    </select>
+
+    <select id="selectById" resultMap="opsMap">
+        SELECT <include refid="cols"/> FROM `ops_operation_log` WHERE `id` = #{id}
+    </select>
+
+    <sql id="pageWhere">
+        <where>
+            <if test="dsId != null">AND `ds_id` = #{dsId}</if>
+            <if test="userId != null">AND `user_id` = #{userId}</if>
+            <if test="keyword != null and keyword != ''">
+                AND (`op_title` LIKE CONCAT('%', #{keyword}, '%')
+                     OR `op_desc` LIKE CONCAT('%', #{keyword}, '%'))
+            </if>
+            <if test="startTime != null and startTime != ''">AND `op_time` &gt;= #{startTime}</if>
+            <if test="endTime != null and endTime != ''">AND `op_time` &lt;= #{endTime}</if>
+        </where>
+    </sql>
+
+    <select id="selectPage" resultMap="opsMap">
+        SELECT <include refid="cols"/>
+        FROM `ops_operation_log`
+        <include refid="pageWhere"/>
+        ORDER BY `op_time` DESC, `id` DESC
+        LIMIT #{offset}, #{size}
+    </select>
+
+    <select id="countPage" resultType="long">
+        SELECT COUNT(*) FROM `ops_operation_log`
+        <include refid="pageWhere"/>
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `ops_operation_log`
+          (`ticket_id`, `ticket_no`, `op_title`, `op_desc`, `op_sql`,
+           `ds_id`, `ds_name`, `op_time`, `related_tickets`, `approvers_snapshot`,
+           `user_id`, `user_name`, `dept_name`, `ip`, `remark`)
+        VALUES
+          (#{ticketId}, #{ticketNo}, #{opTitle}, #{opDesc}, #{opSql},
+           #{dsId}, #{dsName}, #{opTime}, #{relatedTickets}, #{approversSnapshot},
+           #{userId}, #{userName}, #{deptName}, #{ip}, #{remark})
+    </insert>
+
+    <!--
+      全平台持某权限点的用户（运维审计审核人候选等场景）。
+      口径：在职在用（deleted=0 AND status=1，共享表状态语义见 SysUserMapper.xml）
+      且其任一角色绑定了该权限点（sys_role_permission，V11）。
+      列别名与 SysUserMapper.cols 对齐（self-contained，避免跨 mapper include 耦合）。
+    -->
+    <select id="selectUsersByPerm" resultMap="cn.infocenter.mapper.SysUserMapper.sysUserMap">
+        SELECT DISTINCT u.`id`, u.`username`, u.`wecom_userid`, u.`nickname` AS name,
+               u.`dept_code` AS dept_id, u.`deptname` AS dept_name,
+               u.`center_name`, u.`phone` AS mobile, u.`icon` AS avatar_url,
+               u.`create_time` AS created_at, u.`update_time` AS updated_at,
+               CASE WHEN u.`deleted` = 1 THEN 'LEFT'
+                    WHEN u.`status` = 0 THEN 'DISABLED'
+                    ELSE 'ACTIVE' END AS status_text
+        FROM `sys_user` u
+        JOIN `sys_user_role` ur ON ur.`user_id` = u.`id`
+        JOIN `sys_role_permission` rp ON rp.`role_id` = ur.`role_id`
+        WHERE rp.`perm_code` = #{permCode}
+          AND u.`deleted` = 0 AND u.`status` = 1
+        ORDER BY u.`id`
+    </select>
+
+</mapper>

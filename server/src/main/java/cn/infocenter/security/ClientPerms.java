@@ -44,11 +44,16 @@ public final class ClientPerms {
     public static final String AUDITOR = "auditor";
     /** 系统参数 */
     public static final String CFG = "cfg";
+    /** 运维审计（运维操作报备的审核与查看） */
+    public static final String OPSAUDIT = "opsaudit";
+    /** 数据治理（指标口径台账维护 + OM 同步） */
+    public static final String GOVERNANCE = "governance";
 
     /** 全部权限点（有序，与客户端字典顺序一致） */
     public static final List<String> ALL = List.of(
             WB, EXPORT, SUBMIT, APPROVE, AUDIT,
-            USERMGR, ROLE, GRANT, DS, AUDITOR, CFG);
+            USERMGR, ROLE, GRANT, DS, AUDITOR, CFG,
+            OPSAUDIT, GOVERNANCE);
 
     /** 短码 → 中文描述 */
     private static final Map<String, String> DESCRIPTIONS = new LinkedHashMap<>();
@@ -65,6 +70,8 @@ public final class ClientPerms {
         DESCRIPTIONS.put(DS, "数据源管理");
         DESCRIPTIONS.put(AUDITOR, "审核人配置");
         DESCRIPTIONS.put(CFG, "系统参数");
+        DESCRIPTIONS.put(OPSAUDIT, "运维审计（运维操作报备的审核与查看）");
+        DESCRIPTIONS.put(GOVERNANCE, "数据治理（指标口径台账维护）");
     }
 
     /** 取中文描述，未登记的短码原样返回 */

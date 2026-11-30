@@ -123,4 +123,20 @@ public final class TicketRequests {
             return Boolean.TRUE.equals(multiStatement);
         }
     }
+
+    /**
+     * 运维操作报备请求（V14，biz_type='OPS'）。
+     *
+     * <p>内容主体是自然语言描述（很多操作没有 SQL、定位不到具体库），
+     * {@code dsId} 可空；审核人从全平台持 {@code opsaudit} 权限者中勾选 ≥1 人。
+     */
+    public record OpsApplyRequest(
+            @NotBlank(message = "操作标题不能为空") @Size(max = 255, message = "操作标题不能超过 255 字") String opTitle,
+            @NotBlank(message = "操作描述不能为空") @Size(max = 5000, message = "操作描述不能超过 5000 字") String opDesc,
+            String opSql,
+            Long dsId,
+            String opTime,
+            @Size(max = 255, message = "关联工单号不能超过 255 字") String relatedTickets,
+            @NotNull(message = "请勾选审核人") List<Long> auditorUserIds) {
+    }
 }

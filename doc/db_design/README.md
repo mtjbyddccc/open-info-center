@@ -18,6 +18,7 @@
 | [05-审计域.md](05-审计域.md) | `audit_query_log` `audit_change_log` `audit_export_log` |
 | [06-通用规范与流程.md](06-通用规范与流程.md) | 通用规范 · ER 图 · 关键流程字段流转 · 索引与性能 · 待确认点 |
 | **[07-敏感表分级域.md](07-敏感表分级域.md)** | `sec_table_level` 表级安全分级 L1~L4 + 跨中心判定 + 前端待实现清单（V12） |
+| **[08-运维审计与口径审计域.md](08-运维审计与口径审计域.md)** | `ops_operation_log` 运维操作报备留痕（OPS 工单物化）+ `gov_metric` 指标口径台账与 OM 异步同步（需求 10 已实现 / 需求 11 契约先行，V14/V15） |
 | **[sql/](sql/)** | **可执行的 MySQL 8.0 DDL + 种子数据（6 个脚本）** |
 
 > **想直接建库？** 跳过所有 md，按顺序执行 `sql/001` → `sql/006` 即可（已验证：零错误零告警、可重复执行）。
@@ -101,7 +102,7 @@ SQL 请求过来 ──► ① 授权闸门：这个人能不能碰这张表？
 
 ---
 
-## 2. 表清单总表（15 张）
+## 2. 表清单总表（16 张）
 
 | # | 表名 | 中文名 | 域 | 核心用途 | 需求编号 |
 |---|---|---|---|---|---|
@@ -123,6 +124,7 @@ SQL 请求过来 ──► ① 授权闸门：这个人能不能碰这张表？
 | 11 | `ticket_approver` | 审批人 | T | 每人独立意见与进度 | FR-4.17 |
 | **数据安全** | | | | | |
 | 8b | `sec_table_level` | 敏感表分级 | P | 表级安全分级 L1~L4（公开/内部/秘密/机密）+ 运维等级预留（**V12 新增**） | FR-6.6 / 分级机制 |
+| 8c | `ops_operation_log` | 运维操作留痕 | A | 运维高权限操作报备的归档（OPS 工单审批通过后物化，含审批快照；**V14 新增**） | 开发文档db.md §10 |
 | **审计** | | | | | |
 | 12 | `audit_query_log` | 查询日志 | A | 查询行为（6 个月） | FR-5.2 |
 | 13 | `audit_change_log` | 变更日志 | A | 工单全生命周期 + 流转日志 + 权限变更（3 年） | FR-5.1 |
@@ -142,8 +144,11 @@ SQL 请求过来 ──► ① 授权闸门：这个人能不能碰这张表？
 | 006 | `sql/006_seed_data.sql` | 角色 3 · 用户 5 · 用户角色 7 · 数据源 4 · 审核人 6 · 授权 7 · 策略矩阵 9 | — |
 | V11 | `db/migration/V11__role_permission.sql`（Flyway） | `sys_role_permission` + 内置角色权限点种子（自定义角色依赖） | 1 |
 | V12 | `db/migration/V12__table_sensitivity.sql`（Flyway） | `sec_table_level` 敏感表分级（表级安全分级 L1~L4 + 运维等级预留） | 1 |
+| V13 | `db/migration/V13__flip_ds_tier_direction.sql`（Flyway） | 库级 tier 方向统一：L1 开发测试 / L3 核心生产（数据行互换，无表结构变更） | — |
+| V14 | `db/migration/V14__ops_audit.sql`（Flyway） | `ops_operation_log` 运维操作留痕 + `ticket.ops_payload` 列 + 权限点种子（opsaudit / governance → ADMIN） | 1 |
 
 > V12 部署后需执行 `server/scripts/import_sec_level.sql` 导入首批 141 个表的分级清单（详见 [07-敏感表分级域.md §5](07-敏感表分级域.md)）。
+> V14 后运维审计 / 口径审计的权限点（opsaudit / governance）由管理员在自定义角色中按需勾配（[08 域](08-运维审计与口径审计域.md) §0）。
 
 **执行方式**
 

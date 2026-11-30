@@ -85,7 +85,8 @@ public class TicketService {
                          TicketExecutor executor,
                          ObjectMapper objectMapper,
                          InfocenterProperties infocenterProps,
-                         SecLevelRule secLevelRule) {
+                         SecLevelRule secLevelRule,
+                         OpsAuditService opsAuditService) {
         this.ticketMapper = ticketMapper;
         this.ticketSqlMapper = ticketSqlMapper;
         this.approverMapper = approverMapper;
@@ -100,7 +101,11 @@ public class TicketService {
         this.objectMapper = objectMapper;
         this.infocenterProps = infocenterProps;
         this.secLevelRule = secLevelRule;
+        this.opsAuditService = opsAuditService;
     }
+
+    /** 运维操作报备（V14）：审核人候选查询 + 审批通过物化钩子（单向依赖，无环） */
+    private final OpsAuditService opsAuditService;
 
     // ==================================================================
     // §2 判定预检（不落库）
@@ -629,6 +634,101 @@ public class TicketService {
         return toView(fresh);
     }
 
+    // ==================================================================
+    // §3.2 运维操作报备（V14，biz_type='OPS'）
+    // ==================================================================
+
+    /**
+     * 运维操作报备提交：生成 OPS 工单走会签，审批通过后由 {@link OpsAuditService}
+     * 物化 {@code ops_operation_log}（在 {@link #tryFinishApproval} 钩子触发）。
+     *
+     * <p>与变更工单的差异：无 SQL 判定（等级固定 READ_ONLY）、审批人数固定 1、
+     * 不查矩阵、不执行；审核人须全部持 {@code opsaudit}（OpsAuditService 强校验）。
+     */
+    @Transactional
+    public TicketView submitOpsApply(LoginUser user, OpsApplyRequest req, String ip) {
+        if (req.auditorUserIds() == null || req.auditorUserIds().isEmpty()) {
+            throw new BizException(ErrorCode.INVALID_PARAM, "请至少勾选 1 名审核人（须持运维审计权限）");
+        }
+        List<Long> picked = req.auditorUserIds().stream().distinct().toList();
+
+        // 审核人资格逐个校验（操作留痕的审核是权限资格，不是库归属）
+        for (Long uid : picked) {
+            if (uid.equals(user.userId())) {
+                throw new BizException(ErrorCode.INVALID_PARAM, "不能勾选自己作为审核人");
+            }
+            if (!opsAuditService.holdsOpsAuditPerm(uid)) {
+                throw new BizException(ErrorCode.INVALID_PARAM,
+                        "审核人 " + uid + " 未持运维审计权限（opsaudit），请从候选列表中选择");
+            }
+        }
+
+        // 目标库可空（很多操作定位不到库）；传了必须存在
+        DsDatasource ds = null;
+        if (req.dsId() != null) {
+            ds = requireEnabledDs(req.dsId());
+        }
+
+        LocalDateTime opTime = parseDateTime(req.opTime());
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("opTitle", req.opTitle().trim());
+        payload.put("opDesc", req.opDesc().trim());
+        payload.put("opSql", req.opSql() == null || req.opSql().isBlank() ? null : req.opSql().trim());
+        payload.put("dsId", req.dsId());
+        payload.put("opTime", opTime == null ? null : opTime.format(DATE_TIME));
+        payload.put("relatedTickets", req.relatedTickets());
+
+        Ticket t = Ticket.builder()
+                .ticketNo(nextTicketNo())
+                .bizType(TicketBizType.OPS)
+                .dsId(req.dsId())
+                .dsNameSnapshot(ds == null ? null : ds.getDsName())
+                .dbTypeSnapshot(ds == null ? null : ds.getDbType())
+                .title("运维报备：" + req.opTitle().trim())
+                .reason(req.opDesc().trim())
+                .status(TicketStatus.DRAFT)
+                // 运维报备无 SQL 判定：等级固定只读语义；审批人数固定 1（OPS 留痕不查矩阵）
+                .stmtClass(StmtClass.READ_ONLY)
+                .minApprovers(1)
+                .requireOwner(false)
+                .isFullTable(false)
+                .dangerSnapshot(toJson(Map.of("bizType", "OPS", "minApprovers", 1)))
+                .opsPayload(toJson(payload))
+                .approverCount(picked.size())
+                .approvedCount(0)
+                .rejectedCount(0)
+                .createdBy(user.userId())
+                .build();
+        ticketMapper.insert(t);
+
+        Map<Long, SysUser> userMap = loadUsers(picked);
+        int seq = 0;
+        for (Long uid : picked) {
+            seq++;
+            SysUser u = userMap.get(uid);
+            approverMapper.insert(TicketApprover.builder()
+                    .ticketId(t.getId())
+                    .userId(uid)
+                    .userNameSnapshot(u == null ? null : u.getName())
+                    .deptNameSnapshot(u == null ? null : u.getDeptName())
+                    .auditorKind(AuditorKind.AUDITOR)
+                    .seqNo(seq)
+                    .status(ApproverStatus.PENDING)
+                    .build());
+        }
+
+        ticketMapper.markSubmitted(t.getId());
+
+        Ticket fresh = ticketMapper.selectById(t.getId());
+        auditService.recordTicket(fresh, AuditAction.SUBMIT,
+                TicketStatus.DRAFT, TicketStatus.PENDING,
+                user.userId(), user.name(), user.deptName(), operatorRoleOf(user),
+                "运维操作报备提交审核：" + req.opTitle().trim() + "，勾选 " + picked.size() + " 名审核人");
+        return toView(fresh);
+    }
+
+
     /**
      * 查询授权校验（导出场景用：能导的前提是能查）。
      *
@@ -858,6 +958,10 @@ public class TicketService {
                 TicketStatus.PENDING, TicketStatus.APPROVED,
                 operator.userId(), operator.name(), operator.deptName(), operatorRoleOf(operator),
                 "会签全部通过（" + approvedCount + "/" + need + "），等待提交人执行");
+        // OPS 工单没有执行环节：审批通过即完成留痕，物化 ops_operation_log（幂等）
+        if (t.getBizType() == TicketBizType.OPS) {
+            opsAuditService.materializeIfOps(ticketMapper.selectById(t.getId()));
+        }
     }
 
     // ==================================================================

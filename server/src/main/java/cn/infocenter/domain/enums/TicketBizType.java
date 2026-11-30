@@ -11,7 +11,9 @@ public enum TicketBizType {
     /** 变更工单 */
     CHANGE("变更工单"),
     /** 导出审批工单（复用同一套表，D10） */
-    EXPORT("导出审批");
+    EXPORT("导出审批"),
+    /** 运维操作报备工单（V14：运维高权限操作留痕，无 SQL 环节，审批通过即归档 ops_operation_log） */
+    OPS("运维操作报备");
 
     private final String desc;
 

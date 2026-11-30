@@ -96,6 +96,9 @@ public class Ticket {
     /** biz_type=EXPORT 时的申请内容（JSON 原文） */
     private String exportPayload;
 
+    /** biz_type=OPS 时的申请内容（V14，JSON 原文：opTitle/opDesc/opSql/dsId/opTime/relatedTickets） */
+    private String opsPayload;
+
     /** 期望执行时间 */
     private LocalDateTime expectExecAt;
 

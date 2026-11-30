@@ -573,3 +573,32 @@ flowchart LR
 | `prototype/js/data.js` | 全部演示数据（用户 / 角色 / 数据源 / 授权台账 / 敏感表） |
 | `doc/img/_render.js` | 图片再生成脚本（改 Mermaid 源码后 `node doc/img/_render.js`） |
 | `doc/img/_check.js` | Mermaid 语法校验脚本（`node doc/img/_check.js <md文件>`，校验文档里的图能否渲染） |
+
+---
+
+## 10. 运维审计
+需求分析：
+数据库审计客户端左侧SQL工作台那块区域新增运维审计模块，该功能为了给运维人员直接用高权限账号操作数据库的操作留痕，比如需要刷新销售记录相关广告费，该操作可能就是一段描述没有SQL语句的验证，然后我这边需要留痕做一个日志方便以后追责，需要你对已有的审计表看下能否结合。如果不能的话就需要设计新的物理表。
+运维人员在运维审计模块申请
+新建表 ops_operation_log
+新增opsaudit 同时也需要工单审核那一套，目前的话可以简单点，提交的话user就可以提交申请但是审核人必须是至少一个opsaudit
+保留期暂时不限制
+你再评审下
+---
+## 11.口径审计
+需求分析：
+数据库审计客户端左侧SQL工作台区域新增口径审计模块，该功能为了让技术人员修改口径后能够及时反映在数据治理相关表里并且同步到openmetadata数据治理平台。目前我们的指标规范数据是例如
+指标名称	存储位置	来源库	来源表	指标类型	owner	域	聚合类型	计量单位	更新周期	指标描述	业务缩写(派生/衍生=维度缩写_原子指标)	分析维度	计算公式	过滤条件	指标来源表	依赖字段	适用场景	反面口径	指标状态									
+大存储层库位	192.168.3.91	dws	dws_inv_main_wh_detail_d	派生指标	dhy	inv	Sum	Count	Day	存储层大尺寸的空库位	big_loc	wh	sum(1)	LocationType = 2 and LocationSizeType=1		LocationType，LocationSizeType	仓储	财务	active									
+要求：
+指标类型分为：原子指标，派生指标，衍生指标
+聚合类型分为：Average，Count，Max，Median，Min，Mo后者de，Other，Percentage，Ratio，Standard Deviation，Variance，Sum
+计量单位分为：Count，Dollars，Events，Percentage，Requests，Size，Timestamp，Transactions,无单位，标识，编号
+更新周期分为：Day，Second，Minute，Hour，Week，Month，Quarter，Year
+服务状态分为：active，draft，deprecated
+
+后续需要根据该表内容对openmetadata的指标部分做更改，其中描述部分展示，目前openmetadata部分的内容请参考E:\Gitlabprojects\Myproject\OpenMetaData下的om_metrics,om_metrics_columns,om_metrics_domain,om_metrics_lineage,om_metrics_tags
+
+放在center_security，需要满足创建指标，修改指标，删除指标的功能
+同步方式我的想法是审计日志产生和修改OM是一条线做的，例如A要修改口径，口径修改后center_security留下审计表，同时会根据审计表gov_metric对口径进行更改，对om的操作可以异步，需要在前端显示一个状态，例如正在上传OM，上传成功。
+需求我想都在一个服务里，然后在这个项目页面申请了，同时后台对OM操作，数据安全页面能够反映当前口径修改状态，
