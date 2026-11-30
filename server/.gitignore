@@ -1,0 +1,16 @@
+# Maven 构建产物
+target/
+!.mvn/wrapper/maven-wrapper.jar
+
+# 本地配置覆盖（含口令，禁入仓）
+application-local-secret.yml
+application-*.local.yml
+.local/
+.env
+.env.*
+!.env.example
+
+# IDE
+.idea/
+*.iml
+.vscode/
