@@ -3,7 +3,7 @@
 > **版本** V1.4 ｜ **日期** 2026-11-25
 > **覆盖**：判定预检 1 + 工单 10 = **11 个接口**（`GET /tickets?scope=pending` 承载待审列表，不单设接口）。字段名以 `db/migration/V4__ticket_domain.sql` 为准（camelCase 为响应键名）。
 > **状态机**：`DRAFT→PENDING→APPROVED→EXECUTING→SUCCESS/FAILED`，`PENDING→REJECTED/CANCELED`、`APPROVED→CANCELED`、`FAILED→PENDING`（重新提审）、**`FAILED→EXECUTING`（失败重试，V1.2 新增，无需重新审批）**。非法流转一律 `40902`。
-> **实现状态（2026-11-24）**：✅ 本域 11 个接口**已全部实现**。V1.2 变更：① D14 语句放行名单增加平台级总开关（**默认关闭，所有变更语句一律走审批**）；② 执行失败（FAILED）后提交人可直接重试，无需重新审批；③ 语句判定新增 `whereNotApplicable`（INSERT 本无 WHERE 子句，属正常形态）。**V1.3 变更：新增表级安全分级集成 —— 语句判定与工单详情下发 `securityLevel`；命中敏感表 L3/L4 时审批要求就高提升；跨中心成员查询 L2+ 敏感表被拦截（见 [05-admin §7](05-admin.md#7-敏感表分级v13-新增)）。** **V1.4 变更（2026-11-25）：assess / submit 新增 `multiStatement` + `delimiter` 多语句开关（不勾 = 整段单语句，勾上按自定义分隔符切分），见 [§2](#2-判定预检) 请求体；重新提审（§8.2）支持携带修正后的 SQL 整单重判（SQL 写错场景无需弃单重提），见 [§8.2](#82-重新提审)。**
+> **实现状态（2026-11-24）**：✅ 本域 11 个接口**已全部实现**。V1.2 变更：① D14 语句放行名单增加平台级总开关（**默认关闭，所有变更语句一律走审批**）；② 执行失败（FAILED）后提交人可直接重试，无需重新审批；③ 语句判定新增 `whereNotApplicable`（INSERT 本无 WHERE 子句，属正常形态）。**V1.3 变更：新增表级安全分级集成 —— 语句判定与工单详情下发 `securityLevel`；命中敏感表 L3/L4 时审批要求就高提升；跨中心成员查询 L2+ 敏感表被拦截（见 [05-admin §7](05-admin.md#7-敏感表分级v13-新增)）。** **V1.4 变更（2026-11-25）：① assess / submit 新增 `multiStatement` + `delimiter` 多语句开关（不勾 = 整段单语句，勾上按自定义分隔符切分），见 [§2](#2-判定预检) 请求体；② `resubmit` 新增可选请求体 —— 可携带修正后的 SQL 整单重判（SQL 写错场景无需弃单重提），同时可修正标题 / 原因 / 审核人，见 [§8.2](#82-重新提审)。**
 
 ---
 
@@ -366,27 +366,39 @@
 
 权限点：`submit`。仅提交人，且工单处于 `FAILED`。
 
-**请求体（可选，V1.4）**——空请求体（或 `{}`）= 旧行为：只重置会签，语句不变。
+**请求体（V1.4，全部字段可选）**
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|:-:|---|
-| `sql` | string | △ | **修正后的 SQL 文本**。带此字段 = 整单重跑判定链路并替换语句快照 |
-| `multiStatement` / `delimiter` | — | △ | 多语句开关与分隔符，语义同 [§2](#2-判定预检)，须与新 `sql` 配套 |
-| `title` / `reason` | string | — | 可选修正工单标题 / 变更原因（传空串视为不修改） |
-| `auditorUserIds` | integer[] | △ | **带 `sql` 时必填**（旧勾选可能不满足新 SQL 的审批要求，须重新勾选；规则同 §3：≥ 新 `minApprovers`、`requireOwner` 时含 Owner、不含提交人） |
+| `sql` | string | — | 修正后的 SQL。**传了就走「改语句」路径**：服务端重跑判定（同 §2），审批人数按新判定校验，并把新的判定快照与逐条语句写回 |
+| `multiStatement` | boolean | — | 多语句开关，语义同 §2；`sql` 变更时须与预检一致 |
+| `delimiter` | string\|null | — | 多语句分隔符，`multiStatement=true` 时必填（违反 → `42201`） |
+| `title` | string(255) | — | 新标题，不传则沿用原值 |
+| `reason` | string(1024) | — | 新原因，不传则沿用原值 |
+| `auditorUserIds` | integer[] | — | 全量替换审核人。**改了语句却没传**时沿用现有名单，但按新判定校验，人数不足直接 `42202` |
 
-**带 `sql` 的服务端动作（V1.4）**：
+> 只传空对象 `{}` = 旧行为：原语句重走一轮会签，内容一字不改。
 
-1. 状态守卫 `FAILED→PENDING`（行级守卫防并发），同时**判定快照整体替换**：新 SQL 重跑判定链路（含敏感表就高提升），`stmtClass / minApprovers / requireOwner / estAffectedRows / isFullTable / dangerSnapshot` 以新结论为准——**改后的 SQL 可能更危险，审批要求只按新结论，不继承旧的**
-2. `ticket_sql` **全删重写**（新模板 / 新 hash / 新敏感分级快照；旧语句摘要记入审计 detail）
-3. `ticket_approver` **全删重写**（按新勾选）；新 SQL 落入 `minApprovers=0` 免审批档时直接 `APPROVED`
-4. `title` / `reason` 可选修正（传了才更新）
-5. 写 `audit_change_log(action='RESUBMIT')`，detail 含新旧语句摘要与新判定结论
-6. 30 秒防重冷却与 submit 同口径（同库同 SQL 首条语句 30 秒内重复 → `42901`）
+**改语句（带 `sql`）时的服务端动作**：
 
-**不带 `sql` 的服务端动作**（旧行为）：`FAILED→PENDING`，`approvedCount/rejectedCount` 清零，全部 `ticket_approver` 重置 `PENDING`；`ticket_sql` 的 `exec_*` 清空；写 `audit_change_log(action='RESUBMIT')`。**`execBatchNo` 保留累计值。**
+1. 状态守卫 `FAILED→PENDING`（行级守卫防并发），同时**判定快照整体替换**：新 SQL 重跑判定链路（含敏感表就高提升），`stmtClass / minApprovers / requireOwner / estAffectedRows / estScanRows / isFullTable / dangerSnapshot` 以新结论为准 —— **改后的 SQL 可能更危险，审批要求只按新结论，不继承旧的**
+2. `ticket_sql` **整单重建**（条数可能增减，逐条对位会更新会残留或串位）：新模板 / 新 hash / 新敏感分级快照；**旧语句先摘成摘要写进审计 detail**（`ticket_sql` 一重建旧 SQL 就查不到了）
+3. `ticket_approver` **全删重写**（按新名单）；新 SQL 落入 `minApprovers=0` 免审批档时直接 `APPROVED`
+4. `title` / `reason` 传了才更新，不传沿用原值
+5. 写 `audit_change_log(action='RESUBMIT')`，detail 含新旧语句摘要与新判定结论（`minApprovers` / 是否需 Owner）
+6. 30 秒防重冷却与 submit 同口径：**冷却只在真正落库成功后才记录**（早先「进方法就记」会让用户补选审核人后撞上自己失败尝试留下的窗口）
 
-**失败语义**：`40301` 非提交人；`40902` 非 FAILED 态或并发冲突；`42201` 分隔符非法；`42202` 审批人数不足 / 纯查询无变更语句 / 勾选含本人；`42901` 防重冷却。
+**不改语句（不带 `sql`）时的服务端动作**（旧行为）：`FAILED→PENDING`，`approvedCount/rejectedCount` 清零，全部 `ticket_approver` 重置 `PENDING`（`auditorUserIds` 也传了则整批重建）；`ticket_sql` 的 `exec_*` 清空。**`execBatchNo` 保留累计值**（重试次数是可审计事实）。
+
+**失败语义**
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 403 | 40301 | 非提交人 |
+| 409 | 40902 | 不在 `FAILED` 态 |
+| 422 | 42201 | 分隔符非法 |
+| 422 | 42202 | 新判定人数不足 / 纯只读语句 / 含本人 / 不在候选池 / 缺 Owner |
+| 429 | 42901 | 30 秒内重复提交相同 SQL |
 
 > **V1.2 定位变化**：8.1 已支持 FAILED 直接重试（无需重新审批），本接口降级为「想重走一轮完整会签」的可选路径。**V1.4 再升级**：失败原因是 SQL 写错时，修正语句后走本接口直接重审（工单号与流转历史不断，不必弃单重提）。前端两个按钮并存：「重新执行」走 8.1，「重新提审」走本接口（弹窗可改 SQL + 重选审核人）。
 

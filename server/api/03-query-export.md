@@ -75,10 +75,20 @@
 | 403 | 40301 | 无 `wb` 权限点 |
 | 403 | 40302 | 数据源未授权（`can_query=0`）或已停用 |
 | 422 | 42201 | SQL 为空 |
-| 422 | 42202 | 混入写语句 / 超语句数上限。**V1.4 起「混入写语句」场景的 `data` 携带跳转上下文**：`{reason: "WRITE_IN_QUERY", dsId, dsName, dbName, tableName?}`——引导去提变更工单时建单页预填当前数据源与表名 |
-| 422 | 42203 | **两种场景**：① EXPLAIN 扫描行数超熔断阈值且未带确认 token（`data` = `{confirmRequired: true, estScanRows, confirmToken}`，token 5 分钟有效）；② **V1.2 跨中心敏感表拦截**——非本中心成员查询 L2+ 敏感表（msg 说明等级与「需提交审批工单」引导）。**V1.4 起场景 ② 的 `data` 携带跳转上下文**：`{reason: "SEC_LEVEL_CROSS_CENTER", dsId, dsName, dbName, tableName?, secLevel}`——客户端拦截提示上点「去提工单」时，建单页据此**预填数据源（继承当前库）与表名**，不用用户手选 |
+| 422 | 42202 | 混入写语句 / 超语句数上限。**V1.3 起「混入写语句」场景的 `data` 携带跳转上下文**：`{reason: "WRITE_IN_QUERY", dsId, dsName, dbName, tableName?}`——引导去提变更工单时建单页预填当前数据源与表名 |
+| 422 | 42203 | **两种场景**：① EXPLAIN 扫描行数超熔断阈值且未带确认 token（`data` = `{confirmRequired: true, estScanRows, confirmToken}`，token 5 分钟有效）；② **跨中心敏感表拦截**——非本中心成员查询 L2+ 敏感表（msg 说明等级与「需提交审批工单」引导）。**V1.3 起场景 ② 的 `data` 携带跳转上下文**：`{reason: "SEC_LEVEL_CROSS_CENTER", dsId, dsName, dbName, tableName?, secLevel}`——客户端拦截提示上点「去提工单」时，建单页据此**预填数据源（继承当前库）与表名**，不用用户手选 |
 | 429 | 42901 | 超过单用户并发 1（FR-3.9） |
 | 500 | 50000 | 目标库连接失败（msg 含原因） |
+
+> **V1.3 跳转上下文（`data`）**：被拦截时下发的「去提工单」上下文，客户端据此在拦截提示上放一个按钮，
+> 点一下就把**库 + 这段 SQL**带到建单页，免去手动选库（选错库是高频误操作）。
+>
+> | reason | 触发 | data 字段 |
+> |---|---|---|
+> | `WRITE_IN_QUERY` | 42202：混入写语句 | `{reason, dsId, dsName, dbName, tableName?}` |
+> | `SEC_LEVEL_CROSS_CENTER` | 42203：跨中心敏感表 | `{reason, dsId, dsName, dbName, tableName?, secLevel}` |
+>
+> 兼容：`data` 缺失（老后端 / 其它错误）时客户端回退为「手动选库」，不会因为缺字段而少一个出口。
 
 ### 2.4 查询历史
 

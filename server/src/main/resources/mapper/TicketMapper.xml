@@ -198,24 +198,23 @@
     </update>
 
     <!--
-      重提携带修正语句（V1.4）：状态复位之外，整体替换判定快照——
-      新 SQL 重跑判定链路后 min_approvers / require_owner / stmt_class /
-      est_affected_rows / is_full_table / danger_snapshot 都以新结论为准。
-      title / reason 可选修正（传了才更新）。
+      重新提审并修改语句：把新的判定快照写回工单。
+      守卫 status='PENDING' —— markResubmitted 已把状态推到 PENDING，
+      这里是同一事务内的后续更新，状态不符说明并发已变，不该覆盖。
     -->
-    <update id="markResubmittedWithSnapshot">
+    <update id="updateResubmitContent">
         UPDATE `ticket`
-        SET `status` = 'PENDING', `approved_count` = 0, `rejected_count` = 0,
-            `submitted_at` = NOW(3), `error_msg` = NULL,
-            `approved_at` = NULL, `executed_at` = NULL,
-            `title` = COALESCE(#{title}, `title`),
-            `reason` = COALESCE(#{reason}, `reason`),
-            `stmt_class` = #{stmtClass}, `min_approvers` = #{minApprovers},
-            `require_owner` = #{requireOwner}, `est_affected_rows` = #{estAffectedRows},
-            `est_scan_rows` = #{estScanRows}, `is_full_table` = #{isFullTable},
+        SET `title` = #{title},
+            `reason` = #{reason},
+            `stmt_class` = #{stmtClass},
+            `min_approvers` = #{minApprovers},
+            `require_owner` = #{requireOwner},
+            `est_affected_rows` = #{estAffectedRows},
+            `est_scan_rows` = #{estScanRows},
+            `is_full_table` = #{isFullTable},
             `danger_snapshot` = #{dangerSnapshot},
             `approver_count` = #{approverCount}
-        WHERE `id` = #{id} AND `status` = 'FAILED'
+        WHERE `id` = #{id} AND `status` = 'PENDING'
     </update>
 
     <!--

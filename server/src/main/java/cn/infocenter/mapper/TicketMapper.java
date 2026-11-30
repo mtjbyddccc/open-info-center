@@ -148,23 +148,24 @@ public interface TicketMapper {
     int markResubmitted(@Param("id") Long id);
 
     /**
-     * 重新提审（携带修正语句，V1.4）：守卫 FAILED → PENDING，并整体替换判定快照
-     * （新 SQL 重跑判定后的 stmt_class / min_approvers / require_owner / 预估行数 /
-     * 全表标记 / 危险快照 / 审批人数），title / reason 可选修正（null 不更新）。
+     * 重新提审并修改语句：把新的判定快照（标题/原因/等级/审批要求）写回工单。
      *
-     * @return 受影响行数（0 = 状态已变更，并发冲突）
+     * <p>守卫 {@code status='PENDING'}：本方法在 {@link #markResubmitted} 之后、
+     * 同一事务内调用，状态不符说明并发已变，不该覆盖别人的改动。
+     *
+     * @return 受影响行数（0 = 状态冲突）
      */
-    int markResubmittedWithSnapshot(@Param("id") Long id,
-                                    @Param("title") String title,
-                                    @Param("reason") String reason,
-                                    @Param("stmtClass") String stmtClass,
-                                    @Param("minApprovers") int minApprovers,
-                                    @Param("requireOwner") boolean requireOwner,
-                                    @Param("estAffectedRows") Long estAffectedRows,
-                                    @Param("estScanRows") Long estScanRows,
-                                    @Param("isFullTable") boolean isFullTable,
-                                    @Param("dangerSnapshot") String dangerSnapshot,
-                                    @Param("approverCount") int approverCount);
+    int updateResubmitContent(@Param("id") Long id,
+                              @Param("title") String title,
+                              @Param("reason") String reason,
+                              @Param("stmtClass") String stmtClass,
+                              @Param("minApprovers") Integer minApprovers,
+                              @Param("requireOwner") Boolean requireOwner,
+                              @Param("estAffectedRows") Long estAffectedRows,
+                              @Param("estScanRows") Long estScanRows,
+                              @Param("isFullTable") Boolean isFullTable,
+                              @Param("dangerSnapshot") String dangerSnapshot,
+                              @Param("approverCount") Integer approverCount);
 
     /**
      * <b>卡死工单恢复</b>：把所有停留在 {@code EXECUTING} 的工单强制落 {@code FAILED}。

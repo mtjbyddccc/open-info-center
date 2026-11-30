@@ -190,6 +190,25 @@ export interface SubmitTicketPayload {
   sql: string
   auditorUserIds: number[]
   expectExecAt?: string
+  /** V1.4：多语句开关，默认 false（整段按单条语句判定）；必须与预检值一致 */
+  multiStatement?: boolean
+  /** V1.4：多语句分隔符，multiStatement=true 时必填 */
+  delimiter?: string
+}
+
+/**
+ * 重新提审请求体（V1.4，字段全部可选）。
+ *
+ * <p>只传 `{}` = 旧行为（原语句重走会签）；传了 `sql` 就按新语句重跑判定，
+ * 此时审核人人数按**新判定**校验。
+ */
+export interface ResubmitPayload {
+  sql?: string
+  multiStatement?: boolean
+  delimiter?: string | null
+  title?: string
+  reason?: string
+  auditorUserIds?: number[]
 }
 
 function qs(params: Record<string, unknown>): string {
@@ -203,8 +222,11 @@ function qs(params: Record<string, unknown>): string {
 
 export const ticketApi = {
   /** 判定预检（不落库，纯计算） */
-  assess(dsId: number, sql: string): Promise<Assessment> {
-    return request<Assessment>('/tickets/assess', { method: 'POST', body: { dsId, sql } })
+  assess(dsId: number, sql: string, multiStatement?: boolean, delimiter?: string | null): Promise<Assessment> {
+    return request<Assessment>('/tickets/assess', {
+      method: 'POST',
+      body: { dsId, sql, multiStatement: multiStatement ?? false, delimiter: multiStatement ? delimiter : null },
+    })
   },
 
   /** 提交工单 */
@@ -264,11 +286,11 @@ export const ticketApi = {
     })
   },
 
-  /** 执行失败后重新提审（会签重置，execBatchNo 保留累计） */
-  resubmit(ticketNo: string): Promise<TicketView> {
+  /** 执行失败后重新提审（会签重置；可带新 SQL / 标题 / 原因 / 审核人） */
+  resubmit(ticketNo: string, payload: ResubmitPayload = {}): Promise<TicketView> {
     return request<TicketView>(`/tickets/${encodeURIComponent(ticketNo)}/resubmit`, {
       method: 'POST',
-      body: {},
+      body: payload,
     })
   },
 

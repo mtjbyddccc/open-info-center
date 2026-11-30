@@ -94,6 +94,13 @@ public interface TicketApproverMapper {
     /** 重新提审：该工单全部审批人重置为 PENDING 并清空意见/归因/时间 */
     int resetAllToPending(@Param("ticketId") Long ticketId);
 
-    /** 重新提审（携带修正语句）时删除工单的全部审批人行（旧审批人留痕走审计 extra） */
+    /**
+     * 重新提审并更换审核人：删光旧审批人行，再按新名单重写。
+     *
+     * <p>为什么不能「重置为 PENDING」了事：改过 SQL 之后新判定的人数/Owner 要求
+     * 可能已经变了，旧名单未必满足，留着就是一单永远过不了（或人数不够却显示可审）的工单。
+     *
+     * @return 被删除的行数
+     */
     int deleteByTicketId(@Param("ticketId") Long ticketId);
 }

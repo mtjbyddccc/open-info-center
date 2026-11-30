@@ -86,7 +86,8 @@
         WHERE `ticket_id` = #{ticketId}
     </update>
 
-    <!-- 重提携带修正语句：整单换语句快照，旧行删除（旧语句摘要记入审计 extra） -->
+    <!-- 重提改语句：整单语句行重建（条数可能增减，逐条对位更新会残留/串位）。
+         旧语句摘要已提前写入审计 detail，此处删除不会丢痕迹。 -->
     <delete id="deleteByTicketId">
         DELETE FROM `ticket_sql` WHERE `ticket_id` = #{ticketId}
     </delete>

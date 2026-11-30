@@ -173,19 +173,12 @@ public class QueryExportService {
             }
             if (it.statementType != StatementType.SELECT) {
                 // 混入任何非 SELECT 都整批拒绝 —— 不做「过滤掉写语句、只执行 SELECT」的静默降级。
-                // data 携带跳转上下文（V1.4）：引导去提变更工单时建单页预填当前数据源
-                Map<String, Object> ctx = new LinkedHashMap<>();
-                ctx.put("reason", "WRITE_IN_QUERY");
-                ctx.put("dsId", req.dsId());
-                ctx.put("dsName", ds.getDsName());
-                ctx.put("dbName", ds.getDbName());
-                if (it.targetTable != null && !"unknown".equals(it.targetTable)) {
-                    ctx.put("tableName", it.targetTable);
-                }
+                // 附带跳转上下文（V1.3）：客户端据此在拦截提示上直接给「去提工单」按钮，
+                // 并带着这个库 + 这段 SQL 跳过去，省掉「再手选一遍库」的重复劳动。
                 throw new BizException(ErrorCode.RULE_VIOLATION,
                         "查询通道只接受 SELECT 语句，第 " + it.seqNo + " 条是 "
                                 + it.statementType + "；变更语句请走工单（提交变更工单）")
-                        .withData(ctx);
+                        .withData(jumpContext("WRITE_IN_QUERY", ds, it.targetTable, null));
             }
             // 每条 SELECT 也要有该表的查询授权（表级收紧优先于 * 行）
             if (it.targetTable != null && !"unknown".equals(it.targetTable)) {
@@ -200,19 +193,12 @@ public class QueryExportService {
                     && !cn.infocenter.ticket.assess.SecLevelRule.isInternalUser(secRow, user.centerName())
                     && secRow.getSecurityLevel() != null
                     && secRow.getSecurityLevel().rank() >= cn.infocenter.domain.enums.SecurityLevel.L2.rank()) {
-                Map<String, Object> ctx = new LinkedHashMap<>();
-                ctx.put("reason", "SEC_LEVEL_CROSS_CENTER");
-                ctx.put("dsId", req.dsId());
-                ctx.put("dsName", ds.getDsName());
-                ctx.put("dbName", ds.getDbName());
-                if (it.targetTable != null && !"unknown".equals(it.targetTable)) {
-                    ctx.put("tableName", it.targetTable);
-                }
-                ctx.put("secLevel", secRow.getSecurityLevel().name());
+                // 跨中心访问敏感表：带跳转上下文（含表级分级），客户端可展示「表 xx 为 xx 级」
                 throw new BizException(ErrorCode.HIGH_RISK_BLOCKED,
                         "表 " + it.targetTable + " 为" + secRow.getSecurityLevel().getDesc()
                                 + "数据（" + secRow.getSecurityLevel() + "），跨部门获取需提交审批工单")
-                        .withData(ctx);
+                        .withData(jumpContext("SEC_LEVEL_CROSS_CENTER", ds, it.targetTable,
+                                secRow.getSecurityLevel().name()));
             }
         }
 
@@ -341,6 +327,33 @@ public class QueryExportService {
      *
      * <p>MySQL 与 SQL Server 的系统对象前缀不同，这里统一小写匹配，两种方言共用。
      */
+    /**
+     * 构造「被拦截 → 去提工单」的跳转上下文（V1.3）。
+     *
+     * <p><b>为什么后端要主动给这几个字段</b>：客户端被拦后最自然的下一步是去建单，
+     * 但如果只给一句报错文字，用户得自己回想「刚才是哪个库、哪张表、什么语句」，
+     * 再去建单页手动选一遍库 —— 选错库是很容易发生的事。把上下文一并带过去，
+     * 建单页就能直接预填，还能提示「这张表是 L3，审批要求按表级就高」。
+     *
+     * <p>字段全部可空：老后端 / 其它错误场景没有 data，客户端回退为「手动选库」。
+     */
+    private Map<String, Object> jumpContext(String reason, DsDatasource ds, String tableName, String secLevel) {
+        Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("reason", reason);
+        if (ds != null) {
+            m.put("dsId", ds.getId());
+            m.put("dsName", ds.getDsName());
+            m.put("dbName", ds.getDbName());
+        }
+        if (tableName != null && !tableName.isBlank() && !"unknown".equals(tableName)) {
+            m.put("tableName", tableName);
+        }
+        if (secLevel != null && !secLevel.isBlank()) {
+            m.put("secLevel", secLevel);
+        }
+        return m;
+    }
+
     private boolean isSystemObjectQuery(String rawSql) {
         if (rawSql == null || rawSql.isBlank()) {
             return false;

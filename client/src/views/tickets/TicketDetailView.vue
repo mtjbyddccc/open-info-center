@@ -14,6 +14,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AppModal from '@/components/AppModal.vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
 import NiceSelect, { type NiceOption } from '@/components/NiceSelect.vue'
+import ResubmitTicketModal from '@/components/ResubmitTicketModal.vue'
 import SecLevelBadge from '@/components/SecLevelBadge.vue'
 import SqlBlock from '@/components/SqlBlock.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -38,6 +39,9 @@ const auth = useAuthStore()
 const t = ref<TicketView | null>(null)
 const flow = ref<FlowItem[]>([])
 const loading = ref(true)
+
+/** 重新提审弹窗（V1.4：可改语句 / 换审核人 / 先看新判定） */
+const resubmitShow = ref(false)
 const busy = ref(false)
 
 const ticketNo = computed(() => String(route.params.no || ''))
@@ -172,16 +176,16 @@ async function doCancel() {
 }
 
 async function doResubmit() {
-  busy.value = true
-  try {
-    await ticketApi.resubmit(ticketNo.value)
-    await load()
-    toast('已重新提审，会签进度已重置')
-  } catch (e) {
-    toast(e instanceof Error ? e.message : '重新提审失败', 'warn')
-  } finally {
-    busy.value = false
-  }
+  // 重新提审改为弹窗（可修正语句 / 换审核人 / 先看新判定），
+  // 弹窗提交成功后会回调 onResubmitted 刷新详情。
+  resubmitShow.value = true
+}
+
+/** 弹窗内提交完成：关窗 + 用返回值直接刷新（省一次往返） */
+function onResubmitted(fresh: TicketView) {
+  resubmitShow.value = false
+  if (fresh) t.value = fresh
+  toast('已重新提审，会签进度已重置')
 }
 
 const revokeShow = ref(false)
@@ -487,5 +491,13 @@ async function doRevoke() {
         <button class="btn btn-primary" :disabled="busy" @click="doRevoke">确认撤销</button>
       </template>
     </AppModal>
+
+    <!-- 重新提审弹窗（V1.4：可改语句 / 换审核人 / 先看新判定） -->
+    <ResubmitTicketModal
+      :show="resubmitShow"
+      :ticket="t"
+      @close="resubmitShow = false"
+      @done="onResubmitted"
+    />
   </section>
 </template>
