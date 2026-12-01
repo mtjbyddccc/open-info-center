@@ -11,7 +11,11 @@ public enum AuditorKind {
     /** 候选审核人 */
     AUDITOR("审核人"),
     /** 数据 Owner */
-    OWNER("数据Owner");
+    OWNER("数据Owner"),
+    /** 运维审核（平台级池 ds_id=0，V16：运维操作报备的审核资格） */
+    OPSAUDIT("运维审核"),
+    /** 口径审核（平台级池 ds_id=0，V16：指标口径交叉审核） */
+    CALIBER("口径审核");
 
     private final String desc;
 

@@ -1,8 +1,8 @@
 # 05 · 管理台接口契约
 
-> **版本** V1.4 ｜ **日期** 2026-11-25
+> **版本** V1.5 ｜ **日期** 2026-12-01
 > **覆盖**：管理台 **22 个接口**。全部为 ADMIN 专属，逐接口 `@RequiresPerm` 二次校验（客户端菜单显隐仅为体验层）。
-> **实现状态（2026-11-24）**：✅ 已实现 22 个——§2.0 建档、§2.1 用户列表、§2.2 调角色、§2.3 启停、§2.4 角色清单、§2.5 角色增删改、§3.1 数据源清单、§3.2/§3.3 登记/修改数据源、§3.4 凭证轮换与查询、§4.1 授权清单、§4.2 批量授权、§5.1/§5.2 候选池查改、§6.1/§6.2 策略矩阵查改、**§7.1~§7.4 敏感表分级查改（V1.3 新增，`AdminSecLevelController`）**。**V1.4（2026-11-25）**：§7.2/§7.3 传 `dsId` 时 `dbName` 强制取数据源 `db_name`（前端选数据源即锁定库名）；§7 分项为空（NULL）的行此前编辑报 500 的缺陷已修复。
+> **实现状态（2026-11-24）**：✅ 已实现 22 个——§2.0 建档、§2.1 用户列表、§2.2 调角色、§2.3 启停、§2.4 角色清单、§2.5 角色增删改、§3.1 数据源清单、§3.2/§3.3 登记/修改数据源、§3.4 凭证轮换与查询、§4.1 授权清单、§4.2 批量授权、§5.1/§5.2 候选池查改、§6.1/§6.2 策略矩阵查改、**§7.1~§7.4 敏感表分级查改（V1.3 新增，`AdminSecLevelController`）**。**V1.4（2026-11-25）**：§7.2/§7.3 传 `dsId` 时 `dbName` 强制取数据源 `db_name`（前端选数据源即锁定库名）；§7 分项为空（NULL）的行此前编辑报 500 的缺陷已修复。**V1.5（2026-12-01，V16）**：§5 审核人配置扩 `dsId=0` **平台级候选池**（`auditorKind=OPSAUDIT` 运维审核 / `CALIBER` 口径审核），接口无新增，`auditorKind` 取值扩展（见 §5 前言）。
 > **与契约的实现差异**：① §5.2 审核人调整响应为 `{changed: n}` 而非全量 `DsAuditorItem[]`；② 移除候选池成员为**置停用**（`is_active=0`）而非删行；③ 状态变更审计按枚举缺口声明落 `PERMISSION/ROLE_UPDATE`；④ §3.1 管理视图暂无 `credentials` 聚合与 `auditorCount` 字段。
 > **核心原则**：**权限跟随人，不跟随部门**（D13）——本域所有授权 / 角色接口的主体都是 `userId`，没有任何按部门的参数。
 > **审计要求**：本域**每个写动作**都要写 `audit_change_log`，`category` / `action` 取值严格按 [05 域 §2 枚举字典](../../doc/db_design/05-审计域.md)，不自造值。
@@ -339,18 +339,24 @@
 
 ## 5. 审核人配置
 
+> **V16 平台级候选池**：`dsId=0` 表示**平台级池**（不挂库，复用 `ds_auditor` 表）——
+> `auditorKind=OPSAUDIT` 为**运维审核池**（运维操作报备的审核人候选），
+> `auditorKind=CALIBER` 为**口径审核池**（指标口径交叉审核的审核人候选）。
+> 查看与维护接口同 §5.1/§5.2（`GET/PUT /api/v1/admin/datasources/0/auditors`），
+> `auditorKind` 取值扩为 `AUDITOR` / `OWNER` / `OPSAUDIT` / `CALIBER`；平台池无「Owner 至少 1 人」校验。
+
 ### 5.1 查看候选池
 
 #### GET `/api/v1/admin/datasources/{dsId}/auditors`
 
-权限点：`auditor`。返回该库全部候选审核人（含停用）。
+权限点：`auditor`。返回该库全部候选审核人（含停用）；`dsId=0` 返回平台级池（运维审核 + 口径审核）。
 
 **响应 `data`（DsAuditorItem[]）**
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `userId` / `name` / `deptName` | | |
-| `auditorKind` | string | `AUDITOR` / `OWNER` |
+| `auditorKind` | string | `AUDITOR` / `OWNER` / `OPSAUDIT`（运维审核，仅平台池）/ `CALIBER`（口径审核，仅平台池） |
 | `isActive` | boolean | 停用后不再出现在提单候选 |
 | `createdAt` | string | |
 
@@ -370,7 +376,7 @@
 **校验**：
 
 - 同一 `userId` 不可重复（`uk_ds_user`）
-- `auditorKind='OWNER'` 至少 1 人（L3 核心生产库 `require_owner=1` 依赖 Owner 在池中；不足时返回 `42202`，msg 提示「L3 库候选池必须含数据 Owner」）
+- `auditorKind='OWNER'` 至少 1 人（L3 核心生产库 `require_owner=1` 依赖 Owner 在池中；不足时返回 `42202`，msg 提示「L3 库候选池必须含数据 Owner」）；**`dsId=0` 平台池无此校验**
 - 提交人本人若在池中，不影响——自审禁止在**提单时**由服务端剔除
 
 **服务端动作**：diff 新增 / 移除 / 改 kind；写 `audit_change_log(category='AUDITOR', action='ADD'/'REMOVE'/'UPDATE', bizType='AUDITOR')`。
@@ -541,6 +547,6 @@
 | `PUT /admin/datasources/{dsId}` | FR-2.5（启停）、FR-DS-4（分级变更留痕 + L3→L1 二次确认） |
 | `POST /admin/datasources/{dsId}/credentials/rotate` | FR-2.8（凭证轮换） |
 | `GET /admin/grants` / `PUT /admin/grants` | §7.8.2（用户×数据源授权：可查询/可提单、联动规则、三处生效） |
-| `GET/PUT /admin/datasources/{dsId}/auditors` | FR-6.3（候选池 ≥1 人 + Owner） |
+| `GET/PUT /admin/datasources/{dsId}/auditors` | FR-6.3（候选池 ≥1 人 + Owner）；V16 扩 `dsId=0` 平台级池（OPSAUDIT 运维审核 / CALIBER 口径审核） |
 | `GET /admin/policy-matrix` / `PUT /admin/policy-matrix/{id}` | D1/D6（矩阵即策略）、FR-6.4（阈值类参数 Phase 1 为代码常量，矩阵是唯一可配策略） |
 | `GET/POST/PUT /admin/sec-table-levels`、`PUT .../status` | FR-6.6（敏感表清单维护，表级打标）；FR-EX-3（敏感表禁导出的数据基础）；《数据安全项目分级机制》审查措施映射 |

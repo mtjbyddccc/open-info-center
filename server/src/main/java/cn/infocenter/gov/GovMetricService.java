@@ -4,12 +4,30 @@ import cn.infocenter.audit.AuditService;
 import cn.infocenter.common.api.PageResult;
 import cn.infocenter.common.error.BizException;
 import cn.infocenter.common.error.ErrorCode;
+import cn.infocenter.domain.entity.DsAuditor;
 import cn.infocenter.domain.entity.DsDatasource;
 import cn.infocenter.domain.entity.GovMetric;
+import cn.infocenter.domain.entity.SysUser;
+import cn.infocenter.domain.entity.Ticket;
+import cn.infocenter.domain.entity.TicketApprover;
+import cn.infocenter.domain.enums.AuditAction;
+import cn.infocenter.domain.enums.AuditBizType;
+import cn.infocenter.domain.enums.AuditCategory;
+import cn.infocenter.domain.enums.ApproverStatus;
+import cn.infocenter.domain.enums.AuditorKind;
+import cn.infocenter.domain.enums.OperatorRole;
+import cn.infocenter.domain.enums.StmtClass;
+import cn.infocenter.domain.enums.TicketBizType;
+import cn.infocenter.domain.enums.TicketStatus;
+import cn.infocenter.domain.enums.UserStatus;
+import cn.infocenter.mapper.DsAuditorMapper;
 import cn.infocenter.mapper.DsDatasourceMapper;
 import cn.infocenter.mapper.GovMetricMapper;
-import cn.infocenter.security.ClientPerms;
+import cn.infocenter.mapper.SysUserMapper;
+import cn.infocenter.mapper.TicketApproverMapper;
+import cn.infocenter.mapper.TicketMapper;
 import cn.infocenter.security.LoginUser;
+import cn.infocenter.ticket.dto.TicketDtos.TicketView;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,6 +36,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +60,7 @@ import java.util.concurrent.Executors;
 public class GovMetricService {
 
     private static final Logger log = LoggerFactory.getLogger(GovMetricService.class);
+    private static final java.time.format.DateTimeFormatter TICKET_NO_DATE = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd");
 
     private static final Set<String> METRIC_TYPES = Set.of("atomic", "derived", "derivative");
     private static final Set<String> AGG_TYPES = Set.of("Average", "Count", "Max", "Median", "Min", "Mode",
@@ -55,6 +75,11 @@ public class GovMetricService {
     private final AuditService auditService;
     private final OmMetricPushService pushService;
     private final ObjectMapper objectMapper;
+    private final cn.infocenter.mapper.DsAuditorMapper dsAuditorMapper;
+    private final cn.infocenter.mapper.TicketMapper ticketMapper;
+    private final cn.infocenter.mapper.TicketApproverMapper approverMapper;
+    private final cn.infocenter.mapper.SysUserMapper userMapper;
+    private final cn.infocenter.ticket.TicketService ticketService;
 
     /** OM 推送专用单线程（串行防打爆；任务内自捕获异常） */
     private final ExecutorService pushExecutor = Executors.newSingleThreadExecutor(r -> {
@@ -67,12 +92,22 @@ public class GovMetricService {
                             DsDatasourceMapper dsMapper,
                             AuditService auditService,
                             OmMetricPushService pushService,
-                            ObjectMapper objectMapper) {
+                            ObjectMapper objectMapper,
+                            cn.infocenter.mapper.DsAuditorMapper dsAuditorMapper,
+                            cn.infocenter.mapper.TicketMapper ticketMapper,
+                            cn.infocenter.mapper.TicketApproverMapper approverMapper,
+                            cn.infocenter.mapper.SysUserMapper userMapper,
+                            cn.infocenter.ticket.TicketService ticketService) {
         this.govMetricMapper = govMetricMapper;
         this.dsMapper = dsMapper;
         this.auditService = auditService;
         this.pushService = pushService;
         this.objectMapper = objectMapper;
+        this.dsAuditorMapper = dsAuditorMapper;
+        this.ticketMapper = ticketMapper;
+        this.approverMapper = approverMapper;
+        this.userMapper = userMapper;
+        this.ticketService = ticketService;
     }
 
     // ==================================================================
@@ -93,97 +128,215 @@ public class GovMetricService {
         return requireRow(id);
     }
 
+    /**
+     * 口径审核人候选（V16）：平台级口径审核池（ds_id=0, kind=CALIBER, is_active=1）
+     * 的在职在用成员，供提交审核工单时勾选（与 OpsAuditService.listOpsAuditors 同构）。
+     */
+    public List<SysUser> listCaliberAuditors() {
+        List<DsAuditor> pool = dsAuditorMapper.selectActivePlatformPool(AuditorKind.CALIBER.name());
+        if (pool.isEmpty()) {
+            return List.of();
+        }
+        List<SysUser> users = new ArrayList<>();
+        for (DsAuditor a : pool) {
+            SysUser u = userMapper.selectById(a.getUserId());
+            if (u != null && u.getStatus() == UserStatus.ACTIVE) {
+                users.add(u);
+            }
+        }
+        return users;
+    }
+
     // ==================================================================
-    // §2 增 / 改 / 删（同事务留审计 + AFTER_COMMIT 异步推 OM）
+    // §2 写操作一律交叉审核（V16）：新增 / 修改 / 删除都建 biz_type='CALIBER' 工单，
+    //     会签全通过后由 {@link #applyApprovedChange} 自动落库 + 留审计 + 异步推 OM。
+    //     governance 权限只控制提交资格，不等于免审。
     // ==================================================================
 
+    /** 提交「新增指标」审核工单 */
     @Transactional
-    public GovMetric create(LoginUser me, GovMetric req) {
+    public TicketView applyCreate(LoginUser me, GovMetric req, List<Long> auditorUserIds) {
         validate(req, null);
         if (govMetricMapper.selectByName(req.getMetricName().trim()) != null) {
             throw new BizException(ErrorCode.INVALID_PARAM, "指标已存在：" + req.getMetricName().trim());
         }
-        GovMetric row = new GovMetric(
-                null,
-                req.getMetricName().trim(), req.getBusinessAbbr(), req.getMetricDesc(),
-                req.getDsId(), req.getDbName(), req.getTableName() == null ? null : req.getTableName().trim().toLowerCase(),
-                req.getStorageLocation(),
-                req.getMetricType(), req.getAggType(), req.getUnit(), req.getCustomUnit(),
-                req.getUpdateCycle(), req.getStatus(),
-                req.getOwner(), req.getDomain(), req.getScene(), req.getAnalysisDims(),
-                req.getExpression(), req.getFilterCondition(), req.getSourceTable(),
-                req.getDepFields(), req.getAntiCaliber(),
-                null, null, GovMetric.SYNC_PENDING, null, null,
-                me.userId(), null, null);
-        govMetricMapper.insert(row);
-
-        auditService.recordConfig(cn.infocenter.domain.enums.AuditCategory.DATASOURCE,
-                "METRIC_CREATE", cn.infocenter.domain.enums.AuditBizType.DATASOURCE,
-                row.getId(), row.getMetricName(), row.getDsId(), null,
-                null, row.getStatus(), null, toJson(extraOf(row)), me);
-
-        // 事务提交后异步推 OM（失败不影响台账）
-        schedulePush(row.getId());
-        return govMetricMapper.selectById(row.getId());
+        GovMetric normalized = normalize(req, null);
+        return createCaliberTicket(me, "CREATE", null, normalized, auditorUserIds);
     }
 
+    /** 提交「修改指标」审核工单（快照含修改后全量值） */
     @Transactional
-    public GovMetric update(LoginUser me, Long id, GovMetric req) {
+    public TicketView applyUpdate(LoginUser me, Long id, GovMetric req, List<Long> auditorUserIds) {
         GovMetric before = requireRow(id);
         validate(req, id);
-        if (govMetricMapper.selectByName(req.getMetricName().trim()) != null
-                && !govMetricMapper.selectByName(req.getMetricName().trim()).getId().equals(id)) {
+        GovMetric byName = govMetricMapper.selectByName(req.getMetricName().trim());
+        if (byName != null && !byName.getId().equals(id)) {
             throw new BizException(ErrorCode.INVALID_PARAM, "指标已存在：" + req.getMetricName().trim());
         }
-        GovMetric row = new GovMetric(
-                id,
-                req.getMetricName().trim(), req.getBusinessAbbr(), req.getMetricDesc(),
-                req.getDsId(), req.getDbName(), req.getTableName() == null ? null : req.getTableName().trim().toLowerCase(),
-                req.getStorageLocation(),
-                req.getMetricType(), req.getAggType(), req.getUnit(), req.getCustomUnit(),
-                req.getUpdateCycle(), req.getStatus(),
-                req.getOwner(), req.getDomain(), req.getScene(), req.getAnalysisDims(),
-                req.getExpression(), req.getFilterCondition(), req.getSourceTable(),
-                req.getDepFields(), req.getAntiCaliber(),
-                before.getOmMetricFqn(), before.getOmMetricId(), GovMetric.SYNC_PENDING,
-                before.getSyncedAt(), null,
-                me.userId(), null, null);
-        govMetricMapper.update(row);
-
-        auditService.recordConfig(cn.infocenter.domain.enums.AuditCategory.DATASOURCE,
-                "METRIC_CHANGE", cn.infocenter.domain.enums.AuditBizType.DATASOURCE,
-                id, row.getMetricName(), row.getDsId(), null,
-                before.getStatus(), row.getStatus(), null,
-                toJson(Map.of("from", extraOf(before), "to", extraOf(row))), me);
-
-        schedulePush(id);
-        return govMetricMapper.selectById(id);
+        GovMetric normalized = normalize(req, id);
+        return createCaliberTicket(me, "UPDATE", before, normalized, auditorUserIds);
     }
 
+    /** 提交「删除指标」审核工单（快照 = 当前值） */
     @Transactional
-    public Map<String, Object> delete(LoginUser me, Long id) {
+    public TicketView applyDelete(LoginUser me, Long id, List<Long> auditorUserIds) {
         GovMetric before = requireRow(id);
-        govMetricMapper.deleteById(id);
+        return createCaliberTicket(me, "DELETE", before, before, auditorUserIds);
+    }
 
-        auditService.recordConfig(cn.infocenter.domain.enums.AuditCategory.DATASOURCE,
-                "METRIC_DELETE", cn.infocenter.domain.enums.AuditBizType.DATASOURCE,
-                before.getId(), before.getMetricName(), before.getDsId(), null,
-                before.getStatus(), "DELETED", null, toJson(extraOf(before)), me);
-
-        // OM 侧删除也走异步（失败不影响台账删除；审计已留痕，可后续手工清理 OM）
-        boolean omDeleted = false;
-        String omError = null;
-        if (pushService.isEnabled()) {
-            try {
-                omDeleted = pushService.deleteFromOm(before);
-            } catch (Exception e) {
-                omError = e.getMessage();
+    /**
+     * 建 CALIBER 审核工单。
+     *
+     * <p>审核人须全部在平台级口径审核池（ds_id=0, kind=CALIBER, is_active=1）；
+     * 通过后由 {@link #applyApprovedChange} 自动落库（见 applyPayload）。
+     */
+    private TicketView createCaliberTicket(LoginUser me, String op, GovMetric before, GovMetric target,
+                                           List<Long> auditorUserIds) {
+        if (auditorUserIds == null || auditorUserIds.isEmpty()) {
+            throw new BizException(ErrorCode.INVALID_PARAM, "请至少勾选 1 名审核人（须在口径审核池中）");
+        }
+        List<Long> picked = auditorUserIds.stream().distinct().toList();
+        for (Long uid : picked) {
+            if (uid.equals(me.userId())) {
+                throw new BizException(ErrorCode.INVALID_PARAM, "不能勾选自己作为审核人");
+            }
+            if (dsAuditorMapper.selectPlatformPoolMember(AuditorKind.CALIBER.name(), uid) == null) {
+                throw new BizException(ErrorCode.INVALID_PARAM,
+                        "审核人 " + uid + " 不在口径审核池中，请联系管理员在「审核人配置」添加");
             }
         }
-        return new LinkedHashMap<>(java.util.Map.of(
-                "deleted", true,
-                "omDeleted", omDeleted,
-                "omError", omError == null ? "" : omError));
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("op", op);
+        payload.put("metricId", target.getId());
+        payload.put("metricName", target.getMetricName());
+        payload.put("before", before == null ? null : extraOf(before));
+        payload.put("after", op.equals("DELETE") ? null : extraOf(target));
+        if (op.equals("DELETE")) {
+            payload.put("deleteSnapshot", extraOf(target));   // 删除时完整快照（含 OM id，供 OM 清理）
+        }
+        // 新增/修改：完整目标值快照（落库需要全部字段）
+        if (!op.equals("DELETE")) {
+            payload.put("target", fullSnapshot(target));
+        }
+
+        String title = switch (op) {
+            case "CREATE" -> "口径审核：新增指标「" + target.getMetricName() + "」";
+            case "UPDATE" -> "口径审核：修改指标「" + target.getMetricName() + "」";
+            default -> "口径审核：删除指标「" + target.getMetricName() + "」";
+        };
+
+        Ticket t = Ticket.builder()
+                .ticketNo(nextTicketNo())
+                .bizType(TicketBizType.CALIBER)
+                .dsId(target.getDsId())
+                .dsNameSnapshot(null)
+                .title(title)
+                .reason("指标口径交叉审核（" + op + "）")
+                .status(TicketStatus.DRAFT)
+                .stmtClass(StmtClass.READ_ONLY)
+                .minApprovers(1)
+                .requireOwner(false)
+                .approverCount(picked.size())
+                .approvedCount(0)
+                .rejectedCount(0)
+                .opsPayload(toJson(payload))
+                .createdBy(me.userId())
+                .build();
+        ticketMapper.insert(t);
+
+        Map<Long, SysUser> userMap = loadUsers(picked);
+        int seq = 0;
+        for (Long uid : picked) {
+            seq++;
+            SysUser u = userMap.get(uid);
+            approverMapper.insert(TicketApprover.builder()
+                    .ticketId(t.getId())
+                    .userId(uid)
+                    .userNameSnapshot(u == null ? null : u.getName())
+                    .deptNameSnapshot(u == null ? null : u.getDeptName())
+                    .auditorKind(AuditorKind.CALIBER)
+                    .seqNo(seq)
+                    .status(ApproverStatus.PENDING)
+                    .build());
+        }
+        ticketMapper.markSubmitted(t.getId());
+
+        Ticket fresh = ticketMapper.selectById(t.getId());
+        auditService.recordTicket(fresh, AuditAction.SUBMIT,
+                TicketStatus.DRAFT, TicketStatus.PENDING,
+                me.userId(), me.name(), me.deptName(), operatorRoleOf(me),
+                title + "，勾选 " + picked.size() + " 名口径审核人");
+        return toView(fresh);
+    }
+
+    /**
+     * CALIBER 工单会签全通过（TicketService.tryFinishApproval 钩子）：
+     * 按 payload 自动落库 / 删除 + 触发 OM 推送 + 留审计。幂等。
+     */
+    @Transactional
+    public void applyApprovedTicket(Ticket t) {
+        if (t == null || t.getBizType() != TicketBizType.CALIBER) {
+            return;
+        }
+        Map<String, Object> payload = readPayload(t.getOpsPayload());
+        String op = String.valueOf(payload.get("op"));
+        Long metricId = payload.get("metricId") == null ? null : Long.valueOf(String.valueOf(payload.get("metricId")));
+        LoginUser system = null; // 落库操作记审计时以工单提交人身份（快照）呈现
+        Map<String, Object> targetMap = (Map<String, Object>) payload.get("target");
+
+        switch (op) {
+            case "CREATE" -> {
+                if (targetMap == null) return;
+                GovMetric row = fromSnapshot(targetMap);
+                if (govMetricMapper.selectByName(row.getMetricName()) != null) {
+                    return; // 幂等：已存在（重复触发）跳过
+                }
+                govMetricMapper.insert(row);
+                auditService.recordConfig(AuditCategory.DATASOURCE, "METRIC_CREATE", AuditBizType.DATASOURCE,
+                        row.getId(), row.getMetricName(), row.getDsId(), null,
+                        null, row.getStatus(), null,
+                        "口径审核通过（工单 " + t.getTicketNo() + "），自动落库：" + toJson(extraOf(row)), null);
+                schedulePush(row.getId());
+            }
+            case "UPDATE" -> {
+                if (targetMap == null || metricId == null) return;
+                GovMetric before = govMetricMapper.selectById(metricId);
+                if (before == null) {
+                    return; // 已被删，跳过
+                }
+                GovMetric row = fromSnapshot(targetMap);
+                row.setId(metricId); // UPDATE ... WHERE id = #{id} 需要主键
+                govMetricMapper.update(row);
+                auditService.recordConfig(AuditCategory.DATASOURCE, "METRIC_CHANGE", AuditBizType.DATASOURCE,
+                        metricId, row.getMetricName(), row.getDsId(), null,
+                        before.getStatus(), row.getStatus(), null,
+                        "口径审核通过（工单 " + t.getTicketNo() + "），自动更新：{from="
+                                + toJson(extraOf(before)) + ", to=" + toJson(extraOf(row)) + "}", null);
+                schedulePush(metricId);
+            }
+            case "DELETE" -> {
+                if (metricId == null) return;
+                GovMetric before = govMetricMapper.selectById(metricId);
+                if (before == null) {
+                    return; // 幂等：已删
+                }
+                govMetricMapper.deleteById(metricId);
+                auditService.recordConfig(AuditCategory.DATASOURCE, "METRIC_DELETE", AuditBizType.DATASOURCE,
+                        metricId, before.getMetricName(), before.getDsId(), null,
+                        before.getStatus(), "DELETED", null,
+                        "口径审核通过（工单 " + t.getTicketNo() + "），自动删除：" + toJson(extraOf(before)), null);
+                // OM 侧删除也异步（失败不影响台账；可经 resync 思路后续补删）
+                if (pushService.isEnabled()) {
+                    try {
+                        pushService.deleteFromOm(before);
+                    } catch (Exception e) {
+                        log.warn("[CALIBER] OM 删除失败（指标 {}）：{}", before.getMetricName(), e.getMessage());
+                    }
+                }
+            }
+            default -> { /* 未知操作不落库 */ }
+        }
     }
 
     /** 手动重推（synced_to_om=3 失败态或 0 未同步时可用） */
@@ -270,6 +423,176 @@ public class GovMetricService {
 
     private static String blankToNull(String s) {
         return s == null || s.isBlank() ? null : s.trim();
+    }
+
+    /** 提交前归一化：表名小写、指标名 trim、状态缺省 draft */
+    private GovMetric normalize(GovMetric req, Long selfId) {
+        return new GovMetric(
+                selfId,
+                req.getMetricName().trim(),
+                trimToNull(req.getBusinessAbbr()),
+                trimToNull(req.getMetricDesc()),
+                req.getDsId(),
+                trimToNull(req.getDbName()),
+                trimToNullLower(req.getTableName()),
+                trimToNull(req.getStorageLocation()),
+                trimToNull(req.getMetricType()),
+                trimToNull(req.getAggType()),
+                trimToNull(req.getUnit()),
+                trimToNull(req.getCustomUnit()),
+                trimToNull(req.getUpdateCycle()),
+                req.getStatus() == null || req.getStatus().isBlank() ? "draft" : req.getStatus().trim(),
+                trimToNull(req.getOwner()),
+                trimToNull(req.getDomain()),
+                trimToNull(req.getScene()),
+                trimToNull(req.getAnalysisDims()),
+                trimToNull(req.getExpression()),
+                trimToNull(req.getFilterCondition()),
+                trimToNull(req.getSourceTable()),
+                trimToNull(req.getDepFields()),
+                trimToNull(req.getAntiCaliber()),
+                null, null, GovMetric.SYNC_PENDING, null, null,
+                null, null, null);
+    }
+
+    /** 完整目标值快照（工单 payload 用：通过后据此自动落库） */
+    private Map<String, Object> fullSnapshot(GovMetric m) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("metricName", m.getMetricName());
+        map.put("businessAbbr", m.getBusinessAbbr());
+        map.put("metricDesc", m.getMetricDesc());
+        map.put("dsId", m.getDsId());
+        map.put("dbName", m.getDbName());
+        map.put("tableName", m.getTableName());
+        map.put("storageLocation", m.getStorageLocation());
+        map.put("metricType", m.getMetricType());
+        map.put("aggType", m.getAggType());
+        map.put("unit", m.getUnit());
+        map.put("customUnit", m.getCustomUnit());
+        map.put("updateCycle", m.getUpdateCycle());
+        map.put("status", m.getStatus());
+        map.put("owner", m.getOwner());
+        map.put("domain", m.getDomain());
+        map.put("scene", m.getScene());
+        map.put("analysisDims", m.getAnalysisDims());
+        map.put("expression", m.getExpression());
+        map.put("filterCondition", m.getFilterCondition());
+        map.put("sourceTable", m.getSourceTable());
+        map.put("depFields", m.getDepFields());
+        map.put("antiCaliber", m.getAntiCaliber());
+        map.put("omMetricFqn", m.getOmMetricFqn());
+        map.put("omMetricId", m.getOmMetricId());
+        return map;
+    }
+
+    /** payload 快照 → 实体（自动落库用；id 之外全部字段） */
+    @SuppressWarnings("unchecked")
+    private GovMetric fromSnapshot(Map<String, Object> map) {
+        Long id = null;
+        // UPDATE 场景：metricId 由 payload 单独携带，fromSnapshot 不负责 id
+        return new GovMetric(
+                id,
+                str(map.get("metricName")),
+                str(map.get("businessAbbr")),
+                str(map.get("metricDesc")),
+                longOrNull(map.get("dsId")),
+                str(map.get("dbName")),
+                str(map.get("tableName")),
+                str(map.get("storageLocation")),
+                str(map.get("metricType")),
+                str(map.get("aggType")),
+                str(map.get("unit")),
+                str(map.get("customUnit")),
+                str(map.get("updateCycle")),
+                str(map.get("status")),
+                str(map.get("owner")),
+                str(map.get("domain")),
+                str(map.get("scene")),
+                str(map.get("analysisDims")),
+                str(map.get("expression")),
+                str(map.get("filterCondition")),
+                str(map.get("sourceTable")),
+                str(map.get("depFields")),
+                str(map.get("antiCaliber")),
+                str(map.get("omMetricFqn")),
+                str(map.get("omMetricId")),
+                GovMetric.SYNC_PENDING, null, null,
+                null, null, null);
+    }
+
+    private static String str(Object v) {
+        return v == null ? null : String.valueOf(v);
+    }
+
+    private static Long longOrNull(Object v) {
+        if (v == null) {
+            return null;
+        }
+        try {
+            return Long.valueOf(String.valueOf(v));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static String trimToNull(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
+    }
+
+    private static String trimToNullLower(String s) {
+        return s == null || s.isBlank() ? null : s.trim().toLowerCase();
+    }
+
+    // ------------------------------------------------------------------
+    // 工单基建（与 TicketService/OpsAuditService 同构，本服务自持最小实现）
+    // ------------------------------------------------------------------
+
+    private String nextTicketNo() {
+        String prefix = "T" + java.time.LocalDate.now().format(TICKET_NO_DATE);
+        for (int attempt = 0; attempt < 5; attempt++) {
+            long n = ticketMapper.selectCountByNoPrefix(prefix);
+            String candidate = prefix + String.format("%06d", n + 1 + attempt);
+            if (ticketMapper.selectByNo(candidate) == null) {
+                return candidate;
+            }
+        }
+        // 极端并发兜底：纳秒后缀
+        return prefix + String.format("%06d", System.nanoTime() % 1_000_000);
+    }
+
+    private cn.infocenter.ticket.dto.TicketDtos.TicketView toView(Ticket t) {
+        return ticketService.toViewPublic(t);
+    }
+
+    private Map<Long, SysUser> loadUsers(List<Long> ids) {
+        Map<Long, SysUser> map = new LinkedHashMap<>();
+        for (Long uid : ids) {
+            map.put(uid, userMapper.selectById(uid));
+        }
+        return map;
+    }
+
+    private static OperatorRole operatorRoleOf(LoginUser user) {
+        if (user.hasPerm(cn.infocenter.security.ClientPerms.USERMGR)
+                || user.hasPerm(cn.infocenter.security.ClientPerms.CFG)) {
+            return OperatorRole.ADMIN;
+        }
+        if (user.hasPerm(cn.infocenter.security.ClientPerms.APPROVE)) {
+            return OperatorRole.AUDITOR;
+        }
+        return OperatorRole.USER;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> readPayload(String json) {
+        if (json == null || json.isBlank()) {
+            return Map.of();
+        }
+        try {
+            return objectMapper.readValue(json, Map.class);
+        } catch (Exception e) {
+            return Map.of();
+        }
     }
 
     /** 审计 extra：关键字段摘要（不用全量，避免 extra 膨胀） */

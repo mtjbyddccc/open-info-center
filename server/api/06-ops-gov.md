@@ -1,11 +1,12 @@
 # 06 · 运维审计与口径审计接口契约
 
-> **版本** V1.0 ｜ **日期** 2026-12-01
-> **覆盖**：运维操作报备 **4 个接口** + 指标口径台账 **5 个接口** = **9 个接口**。
-> **写入落点**：`ops_operation_log`（V14）、`gov_metric`（V15）、复用 `ticket` / `ticket_approver` / `audit_change_log`。
-> **实现状态（2026-12-01）**：✅ **9 个接口已全部实现并冒烟通过**。
+> **版本** V1.1（V16 口径审核池化）｜ **日期** 2026-12-01
+> **覆盖**：运维操作报备 **4 个接口** + 指标口径台账 **7 个接口** = **11 个接口**。
+> **写入落点**：`ops_operation_log`（V14）、`gov_metric`（V15）、复用 `ticket` / `ticket_approver` / `audit_change_log`；平台级候选池落 `ds_auditor`（V17，`ds_id=0` 约定）。
+> **实现状态（2026-12-01）**：✅ **已实现**（运维报备 4 个冒烟通过；口径台账 V16 改交叉审核链路，见 §2.3a）。
 > **需求来源**：开发文档db.md §10（运维审计）、§11（口径审计）；机制详见 [`../../doc/db_design/08-运维审计与口径审计域.md`](../../doc/db_design/08-运维审计与口径审计域.md)。
 > **新权限点**（V14 注册）：`opsaudit`（运维审计审核与查看）、`governance`（数据治理 / 口径台账维护）。ADMIN 恒有，自定义角色可勾配。
+> **V16 变更**：① `opsaudit` 权限不再等于运维审核资格——管理台「审核人配置」新增**平台级运维审核池**（`ds_auditor`：`ds_id=0, kind=OPSAUDIT`），显式添加才生效（迁移 V17 已把存量持 `opsaudit` 者平滑入池）；② 口径台账新增/修改/删除**一律交叉审核**（`biz_type='CALIBER'` 工单，平台级口径审核池 `kind=CALIBER`），通过后自动落库 + 推 OM，无人可免审。
 
 ---
 
@@ -13,23 +14,24 @@
 
 - [1. 运维操作报备（opsaudit）](#1-运维操作报备opsaudit)
 - [2. 指标口径台账（governance）](#2-指标口径台账governance)
+  - [2.3a 口径交叉审核（V16）](#23a-口径交叉审核v16写操作统一链路)
 
 ---
 
 ## 1. 运维操作报备（opsaudit）
 
-> 运维人员用高权限账号直接操作数据库（如「刷新销售记录广告费」）时**主动报备留痕**。特征：内容主体是自然语言描述，很多没有 SQL、定位不到具体库；审核人关注「操作合理性」而非「库归属」，因此候选池 = 全平台持 `opsaudit` 者，**不按库配**。
+> 运维人员用高权限账号直接操作数据库（如「刷新销售记录广告费」）时**主动报备留痕**。特征：内容主体是自然语言描述，很多没有 SQL、定位不到具体库；审核人关注「操作合理性」而非「库归属」，因此**候选池化（V16）**：管理台「审核人配置」的平台级运维审核池（`ds_id=0, kind=OPSAUDIT`），**不按库配**。
 
 ### 1.1 链路总览（服务端内部约定，无独立接口）
 
 ```
 POST /ops-audit/apply（申请人 = 登录人）
-  → 校验勾选审核人逐个持 opsaudit（≥1 人，不含提交人本人）
+  → 校验勾选审核人逐个在平台级运维审核池（ds_id=0, kind=OPSAUDIT, is_active=1）（≥1 人，不含提交人本人）
   → 建 biz_type='OPS' 工单（minApprovers=1 固定、stmtClass=READ_ONLY、ops_payload 存申请内容+ip）
   → markSubmitted → 写审计 SUBMIT
   → 走既有会签审批（approve / reject / flow 全复用）
   → 会签全通过（tryFinishApproval 钩子）→ 幂等归档 ops_operation_log（申请内容 + 审批快照）
-  驳回 / 跳过不物化；OPS 工单无执行环节（execute 返回 40902，与 EXPORT 同守卫）
+  驳回 / 跳过不物化；OPS 工单无执行环节（execute 返回 40902，与 EXPORT / CALIBER 同守卫）
 ```
 
 ### 1.2 提交申请
@@ -48,7 +50,7 @@ POST /ops-audit/apply（申请人 = 登录人）
 | `dsId` | integer | — | 目标库；**可空**（很多操作定位不到库），传了须存在且 ENABLED |
 | `opTime` | string | — | 操作实际发生时间 `yyyy-MM-dd HH:mm:ss`（可补录，缺省 = 提交时间） |
 | `relatedTickets` | string(255) | — | 关联工单号，逗号分隔 |
-| `auditorUserIds` | integer[] | ✔ | 审核人 ≥1 人，去重后逐个校验须持 `opsaudit`；不能含提交人本人 |
+| `auditorUserIds` | integer[] | ✔ | 审核人 ≥1 人，去重后逐个校验须在**平台级运维审核池**；不能含提交人本人 |
 
 **服务端动作**：审核人资格校验 → 建 OPS 工单 → 审计 SUBMIT。
 
@@ -56,7 +58,7 @@ POST /ops-audit/apply（申请人 = 登录人）
 
 | HTTP | code | 场景 |
 |---|---|---|
-| 422 | 42201 | 勾选人未持 opsaudit / 含提交人本人 / 未勾人 / 格式非法 |
+| 422 | 42201 | 勾选人不在运维审核池 / 含提交人本人 / 未勾人 / 格式非法 |
 | 404 | 40901 | 数据源不存在 |
 
 ### 1.3 留痕清单
@@ -102,7 +104,7 @@ POST /ops-audit/apply（申请人 = 登录人）
 
 #### GET `/api/v1/ops-audit/auditors`
 
-权限点：`submit`。返回全平台持 `opsaudit` 权限的**在职在用**用户：
+权限点：`submit`。返回**平台级运维审核池**（`ds_id=0, kind=OPSAUDIT, is_active=1`）中在职在用的用户（V16 起资格与 `opsaudit` 权限分离，由管理台「审核人配置」维护）：
 
 ```json
 [{ "userId": 1, "username": "admin", "name": "admin", "deptName": "测试部门" }]
@@ -112,7 +114,7 @@ POST /ops-audit/apply（申请人 = 登录人）
 
 ## 2. 指标口径台账（governance）
 
-> 台账是指标口径的**单一可信源（SSOT）**，落平台库 `gov_metric`。增删改同事务留审计（字段级前后值），事务提交后异步推送 OpenMetadata Metric——前端「同步状态」列展示 未同步 → 上传中 → 已同步/失败。
+> 台账是指标口径的**单一可信源（SSOT）**，落平台库 `gov_metric`。**V16 起新增/修改/删除一律走 `biz_type='CALIBER'` 工单交叉审核**（平台级口径审核池勾选 ≥1 人），会签全通过后系统**自动落库** + 事务提交后异步推送 OpenMetadata Metric + 留审计——前端「同步状态」列展示 未同步 → 上传中 → 已同步/失败；驳回则数据不变。
 > OM 未配置（`INFOCENTER_OM_HOST` / `INFOCENTER_OM_TOKEN` 缺失）时推送静默跳过，状态恒「未同步」，台账功能完整可用。
 
 ### 2.1 通用约定
@@ -151,31 +153,70 @@ POST /ops-audit/apply（申请人 = 登录人）
 
 **响应 `records[]`**：完整 GovMetric（含同步状态列）。
 
+### 2.3a 口径交叉审核（V16，写操作统一链路）
+
+> 适用于 §2.5 / §2.6 / §2.7 三个写接口。`governance` 权限只控制提交资格，**无人可免审**。
+
+**链路（服务端内部约定，无独立接口）**：
+
+```
+POST /gov/metrics/apply（或 PUT /{id}/apply、DELETE /{id}/apply，提交人 = 登录人）
+  → 归一化（表名小写、trim、状态缺省 draft）+ 枚举校验 + 名称查重
+  → 校验勾选审核人逐个在平台级口径审核池（ds_id=0, kind=CALIBER, is_active=1），≥1 人、不含提交人本人
+  → 建 biz_type='CALIBER' 工单（minApprovers=1、stmtClass=READ_ONLY，
+     ops_payload 存 op + before/after + target 全量快照）
+  → markSubmitted → 写审计 SUBMIT
+  → 走既有会签审批（approve / reject / flow 全复用）
+  → 会签全通过（tryFinishApproval 钩子）→ 幂等自动落库（新增/修改/删除）
+     + 触发 OM 异步推送（删除走 OM 侧删除）+ 留审计 METRIC_CREATE/CHANGE/DELETE
+  驳回 / 跳过数据不变；CALIBER 工单无执行环节（execute 返回 40902）
+```
+
+**通过后落库的自动审计**以工单提交人为语义主体留痕（`operator=null`，detail 注明「口径审核通过（工单 Txxxxx）」）。
+
 ### 2.4 详情
 
 #### GET `/api/v1/gov/metrics/{id}`
 
-### 2.5 新增
+### 2.4a 口径审核人候选（V16）
 
-#### POST `/api/v1/gov/metrics`
+#### GET `/api/v1/gov/metrics/auditors`
 
-- 请求体：GovMetric（`id` 与同步组字段忽略；`metricType`、`status` 必填）
-- 服务端动作：枚举校验 → 唯一键查重（`metricName` 已存在 → `42201`）→ 落库 + 审计 `METRIC_CREATE` → 事务提交后异步推 OM（失败仅置 `synced_to_om=3`，**不回滚台账**）
+权限点：`governance`。返回**平台级口径审核池**（`ds_id=0, kind=CALIBER, is_active=1`）中在职在用的用户，供提交审核工单时勾选：
 
-### 2.6 修改
+```json
+[{ "userId": 1, "username": "admin", "name": "admin", "deptName": "测试部门" }]
+```
 
-#### PUT `/api/v1/gov/metrics/{id}`
+与运维侧 `GET /ops-audit/auditors`（[§1.5](#15-审核人候选)）同构。池为空时返回 `[]`——前端应提示「请联系管理员在管理台『审核人配置』的平台级池中添加」。
 
-- 请求体同 2.5（全量字段）
-- 服务端动作：枚举校验 → 查重（排除自身）→ 全字段更新 + 审计 `METRIC_CHANGE`（extra = {from, to} 字段级前后值）→ 重新异步推 OM（覆盖 OM 同名实体）；`syncedToOm` 自动回 0
+### 2.5 提交「新增指标」审核
 
-### 2.7 删除
+#### POST `/api/v1/gov/metrics/apply`
 
-#### DELETE `/api/v1/gov/metrics/{id}`
+**不直接落库**——工单通过后自动落库 + 推 OM。
 
-- 服务端动作：台账硬删 + 审计 `METRIC_DELETE` → OM 侧硬删（`?hardDelete=true&recursive=true`，已不存在视为成功）
-- **响应 `data`**：`{ deleted: true, omDeleted: boolean, omError: string }`
-  - `omDeleted=false`：台账已删但 OM 侧删除失败/未配置——台账功能不受影响，前端可 toast「OM 侧清理将稍后重试」
+- 请求体：`{ "metric": GovMetric, "auditorUserIds": integer[] }`
+  - `metric`：同原 2.5 契约（`id` 与同步组字段忽略；`metricType`、`status` 必填）
+  - `auditorUserIds`：≥1 人，须在平台级口径审核池，不含提交人本人
+- **响应 `data`**：`TicketView`（`bizType='CALIBER'`），前端可引导跳工单详情看会签进度
+
+### 2.6 提交「修改指标」审核
+
+#### PUT `/api/v1/gov/metrics/{id}/apply`
+
+**不直接更新**——工单通过后自动全字段更新 + 重推 OM（覆盖 OM 同名实体；`syncedToOm` 回 0）。
+
+- 请求体同 2.5；payload 的 `target` 含修改后全量值（含继承的 `omMetricFqn` / `omMetricId`），`before` 为修改前关键字段摘要
+
+### 2.7 提交「删除指标」审核
+
+#### DELETE `/api/v1/gov/metrics/{id}/apply`
+
+**不直接删除**——工单通过后自动台账硬删 + OM 侧硬删（`?hardDelete=true&recursive=true`，已不存在视为成功；OM 删除失败仅告警，不影响台账删除）。
+
+- 请求体：`{ "auditorUserIds": integer[] }`（也兼容空 body → 42201 提示勾人）
+- payload 含 `deleteSnapshot`（完整快照含 OM id，供 OM 清理）；**响应 `data`**：`TicketView`
 
 ### 2.8 手动重推 OM
 
@@ -183,7 +224,7 @@ POST /ops-audit/apply（申请人 = 登录人）
 
 `synced_to_om=3`（失败态）时前端「重试」按钮调用；重推后状态回 2（上传中）。响应 `data` 省略。
 
-**失败语义**：`40301` 无 `governance` 权限；`40901` 指标 / 数据源不存在；`42201` 枚举非法 / 名称超长 / 已存在 / `unit=Other` 未填自定义单位。
+**失败语义**：`40301` 无 `governance` 权限；`40901` 指标 / 数据源不存在；`42201` 枚举非法 / 名称超长 / 已存在 / `unit=Other` 未填自定义单位 / 未勾审核人 / 审核人不在口径审核池或含本人。
 
 ---
 
@@ -191,5 +232,5 @@ POST /ops-audit/apply（申请人 = 登录人）
 
 | 接口 | 需求来源 | 状态 |
 |---|---|---|
-| `POST /ops-audit/apply` / `GET /ops-audit` / `GET /ops-audit/{id}` / `GET /ops-audit/auditors` | 开发文档db.md §10 运维审计 | ✅ 已实现 |
-| `GET/POST/PUT/DELETE /gov/metrics`、`POST /{id}/resync` | 开发文档db.md §11 口径审计 | ✅ 已实现 |
+| `POST /ops-audit/apply` / `GET /ops-audit` / `GET /ops-audit/{id}` / `GET /ops-audit/auditors` | 开发文档db.md §10 运维审计 | ✅ 已实现（V16 审核人改平台级池） |
+| `POST /gov/metrics/apply`、`PUT /{id}/apply`、`DELETE /{id}/apply`、`GET/POST /gov/metrics`、`GET /{id}`、`GET /{id}/auditors`、`POST /{id}/resync` | 开发文档db.md §11 口径审计 | ✅ 已实现（V16 交叉审核链路） |

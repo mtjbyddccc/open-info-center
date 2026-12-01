@@ -5,6 +5,7 @@ import cn.infocenter.common.api.PageResult;
 import cn.infocenter.common.error.BizException;
 import cn.infocenter.common.error.ErrorCode;
 import cn.infocenter.config.InfocenterProperties;
+import cn.infocenter.gov.GovMetricService;
 import cn.infocenter.domain.entity.*;
 import cn.infocenter.domain.enums.*;
 import cn.infocenter.mapper.*;
@@ -86,7 +87,8 @@ public class TicketService {
                          ObjectMapper objectMapper,
                          InfocenterProperties infocenterProps,
                          SecLevelRule secLevelRule,
-                         OpsAuditService opsAuditService) {
+                         OpsAuditService opsAuditService,
+                         @org.springframework.context.annotation.Lazy GovMetricService govMetricService) {
         this.ticketMapper = ticketMapper;
         this.ticketSqlMapper = ticketSqlMapper;
         this.approverMapper = approverMapper;
@@ -102,10 +104,14 @@ public class TicketService {
         this.infocenterProps = infocenterProps;
         this.secLevelRule = secLevelRule;
         this.opsAuditService = opsAuditService;
+        this.govMetricService = govMetricService;
     }
 
     /** 运维操作报备（V14）：审核人候选查询 + 审批通过物化钩子（单向依赖，无环） */
     private final OpsAuditService opsAuditService;
+
+    /** 口径审核（V16）：审批通过自动落库钩子。@Lazy 断环——GovMetricService 依赖本类 toView */
+    private final GovMetricService govMetricService;
 
     // ==================================================================
     // §2 判定预检（不落库）
@@ -652,23 +658,24 @@ public class TicketService {
      * 物化 {@code ops_operation_log}（在 {@link #tryFinishApproval} 钩子触发）。
      *
      * <p>与变更工单的差异：无 SQL 判定（等级固定 READ_ONLY）、审批人数固定 1、
-     * 不查矩阵、不执行；审核人须全部持 {@code opsaudit}（OpsAuditService 强校验）。
+     * 不查矩阵、不执行；审核人须全部在平台级运维审核池（V16 池化，
+     * opsaudit 权限只控制模块可见，OpsAuditService 强校验池资格）。
      */
     @Transactional
     public TicketView submitOpsApply(LoginUser user, OpsApplyRequest req, String ip) {
         if (req.auditorUserIds() == null || req.auditorUserIds().isEmpty()) {
-            throw new BizException(ErrorCode.INVALID_PARAM, "请至少勾选 1 名审核人（须持运维审计权限）");
+            throw new BizException(ErrorCode.INVALID_PARAM, "请至少勾选 1 名审核人（须在运维审核池中）");
         }
         List<Long> picked = req.auditorUserIds().stream().distinct().toList();
 
-        // 审核人资格逐个校验（操作留痕的审核是权限资格，不是库归属）
+        // 审核人资格逐个校验（V16 池化：查平台级运维审核池，非权限）
         for (Long uid : picked) {
             if (uid.equals(user.userId())) {
                 throw new BizException(ErrorCode.INVALID_PARAM, "不能勾选自己作为审核人");
             }
             if (!opsAuditService.holdsOpsAuditPerm(uid)) {
                 throw new BizException(ErrorCode.INVALID_PARAM,
-                        "审核人 " + uid + " 未持运维审计权限（opsaudit），请从候选列表中选择");
+                        "审核人 " + uid + " 不在运维审核池中，请联系管理员在「审核人配置」添加");
             }
         }
 
@@ -972,12 +979,18 @@ public class TicketService {
         auditService.recordTicket(t, AuditAction.APPROVE,
                 TicketStatus.PENDING, TicketStatus.APPROVED,
                 operator.userId(), operator.name(), operator.deptName(), operatorRoleOf(operator),
-                t.getBizType() == TicketBizType.OPS
-                        ? "会签全部通过（" + approvedCount + "/" + need + "），已归档运维留痕"
-                        : "会签全部通过（" + approvedCount + "/" + need + "），等待提交人执行");
+                switch (t.getBizType()) {
+                    case OPS -> "会签全部通过（" + approvedCount + "/" + need + "），已归档运维留痕";
+                    case CALIBER -> "会签全部通过（" + approvedCount + "/" + need + "），自动落库并推送 OpenMetadata";
+                    default -> "会签全部通过（" + approvedCount + "/" + need + "），等待提交人执行";
+                });
         // OPS 工单没有执行环节：审批通过即完成留痕，物化 ops_operation_log（幂等）
         if (t.getBizType() == TicketBizType.OPS) {
             opsAuditService.materializeIfOps(ticketMapper.selectById(t.getId()));
+        }
+        // CALIBER 工单没有执行环节：审批通过即自动落库/删除 + 推 OM + 留审计（幂等）
+        if (t.getBizType() == TicketBizType.CALIBER) {
+            govMetricService.applyApprovedTicket(ticketMapper.selectById(t.getId()));
         }
     }
 
@@ -1030,6 +1043,10 @@ public class TicketService {
         if (t.getBizType() == TicketBizType.EXPORT) {
             throw new BizException(ErrorCode.STATE_CONFLICT,
                     "这是导出审批工单，审批通过后请在本机执行导出，再用「记录导出事件」上报结果");
+        }
+        if (t.getBizType() == TicketBizType.CALIBER) {
+            throw new BizException(ErrorCode.STATE_CONFLICT,
+                    "这是口径审核工单，没有执行环节——审批通过后系统已自动落库并推送 OpenMetadata");
         }
         if (t.getBizType() == TicketBizType.OPS) {
             throw new BizException(ErrorCode.STATE_CONFLICT,
@@ -1514,9 +1531,13 @@ public class TicketService {
         return ids;
     }
 
+    /** 公有视图包装：同包外的 GovMetricService（口径工单返回 TicketView）复用 */
+    public TicketView toViewPublic(Ticket t) {
+        return toView(t);
+    }
+
     /** 组装详情视图（含审批人、语句明细） */
-    private TicketView toView(Ticket t) {
-        List<TicketApprover> approvers = approverMapper.selectByTicketId(t.getId());
+    private TicketView toView(Ticket t) {        List<TicketApprover> approvers = approverMapper.selectByTicketId(t.getId());
         List<TicketSql> sqls = ticketSqlMapper.selectByTicketId(t.getId());
 
         Map<Long, SysUser> users = loadUsers(collectApproverIds(approvers, t.getCreatedBy()));

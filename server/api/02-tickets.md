@@ -1,9 +1,9 @@
 # 02 · 工单域接口契约
 
-> **版本** V1.4 ｜ **日期** 2026-11-25
+> **版本** V1.5 ｜ **日期** 2026-12-01
 > **覆盖**：判定预检 1 + 工单 10 = **11 个接口**（`GET /tickets?scope=pending` 承载待审列表，不单设接口）。字段名以 `db/migration/V4__ticket_domain.sql` 为准（camelCase 为响应键名）。
 > **状态机**：`DRAFT→PENDING→APPROVED→EXECUTING→SUCCESS/FAILED`，`PENDING→REJECTED/CANCELED`、`APPROVED→CANCELED`、`FAILED→PENDING`（重新提审）、**`FAILED→EXECUTING`（失败重试，V1.2 新增，无需重新审批）**。非法流转一律 `40902`。
-> **实现状态（2026-11-24）**：✅ 本域 11 个接口**已全部实现**。V1.2 变更：① D14 语句放行名单增加平台级总开关（**默认关闭，所有变更语句一律走审批**）；② 执行失败（FAILED）后提交人可直接重试，无需重新审批；③ 语句判定新增 `whereNotApplicable`（INSERT 本无 WHERE 子句，属正常形态）。**V1.3 变更：新增表级安全分级集成 —— 语句判定与工单详情下发 `securityLevel`；命中敏感表 L3/L4 时审批要求就高提升；跨中心成员查询 L2+ 敏感表被拦截（见 [05-admin §7](05-admin.md#7-敏感表分级v13-新增)）。** **V1.4 变更（2026-11-25）：① assess / submit 新增 `multiStatement` + `delimiter` 多语句开关（不勾 = 整段单语句，勾上按自定义分隔符切分），见 [§2](#2-判定预检) 请求体；② `resubmit` 新增可选请求体 —— 可携带修正后的 SQL 整单重判（SQL 写错场景无需弃单重提），同时可修正标题 / 原因 / 审核人，见 [§8.2](#82-重新提审)。**
+> **实现状态（2026-11-24）**：✅ 本域 11 个接口**已全部实现**。V1.2 变更：① D14 语句放行名单增加平台级总开关（**默认关闭，所有变更语句一律走审批**）；② 执行失败（FAILED）后提交人可直接重试，无需重新审批；③ 语句判定新增 `whereNotApplicable`（INSERT 本无 WHERE 子句，属正常形态）。**V1.3 变更：新增表级安全分级集成 —— 语句判定与工单详情下发 `securityLevel`；命中敏感表 L3/L4 时审批要求就高提升；跨中心成员查询 L2+ 敏感表被拦截（见 [05-admin §7](05-admin.md#7-敏感表分级v13-新增)）。** **V1.4 变更（2026-11-25）：① assess / submit 新增 `multiStatement` + `delimiter` 多语句开关（不勾 = 整段单语句，勾上按自定义分隔符切分），见 [§2](#2-判定预检) 请求体；② `resubmit` 新增可选请求体 —— 可携带修正后的 SQL 整单重判（SQL 写错场景无需弃单重提），同时可修正标题 / 原因 / 审核人，见 [§8.2](#82-重新提审)。** **V1.5 变更（2026-12-01，V16）：工单域新增两种业务类型——`OPS`（运维操作报备，审批通过即归档 `ops_operation_log`，无执行环节）与 `CALIBER`（指标口径交叉审核，审批通过后系统自动落库 + 推 OpenMetadata，无执行环节；工单提交入口在 [06-ops-gov §1.2 / §2.3a](06-ops-gov.md)，不在本域）。工单列表 / 详情的 `bizType` 取值扩展，`sqls` 对 OPS/CALIBER 恒为空。**
 
 ---
 
@@ -192,7 +192,7 @@
 | `scope` | string | — | `mine`（默认，我提交的）/ `pending`（待我审核）/ `all`（审核人与管理员可见全部） |
 | `status` | string | — | 按 `TicketStatus` 过滤，多值逗号分隔 |
 | `dsId` | integer | — | 按数据源过滤 |
-| `bizType` | string | — | `CHANGE` / `EXPORT` |
+| `bizType` | string | — | `CHANGE` / `EXPORT` / `OPS`（运维报备）/ `CALIBER`（口径审核，V16） |
 | `page` / `size` | integer | — | 分页，默认 `page=1, size=20` |
 
 **鉴权**：登录即可（不用 `approve` 权限点——提交人要看自己的单）；`scope=all` 需 `approve`，否则 `40301`。
@@ -202,7 +202,7 @@
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `records[].ticketNo` | string | `T + yyyyMMdd + 6 位序号` |
-| `records[].bizType` | string | `CHANGE` / `EXPORT` |
+| `records[].bizType` | string | `CHANGE` / `EXPORT` / `OPS` / `CALIBER` |
 | `records[].title` | string | |
 | `records[].dsName` | string | 快照 |
 | `records[].submitterName` | string | 快照 |
@@ -228,7 +228,7 @@
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `ticketNo` | string | |
-| `bizType` | string | |
+| `bizType` | string | `CHANGE` / `EXPORT` / `OPS`（运维报备，无执行环节）/ `CALIBER`（口径审核，V16，无执行环节——通过后自动落库并推 OM） |
 | `dsId` / `dsName` / `dbType` | | 快照 |
 | `title` / `reason` | string | |
 | `status` | string | `TicketStatus` |
@@ -358,7 +358,7 @@
 | HTTP | code | 场景 |
 |---|---|---|
 | 403 | 40301 | 非提交人 |
-| 409 | 40902 | 不在 `APPROVED` / `FAILED` 态（`EXECUTING/SUCCESS/REJECTED/CANCELED/PENDING/DRAFT` 均不可执行） |
+| 409 | 40902 | 不在 `APPROVED` / `FAILED` 态（`EXECUTING/SUCCESS/REJECTED/CANCELED/PENDING/DRAFT` 均不可执行）；**OPS / CALIBER 工单无执行环节，审批通过后系统已自动完成归档/落库（固定 40902 拦截）** |
 
 ### 8.2 重新提审
 
@@ -460,7 +460,7 @@
 | `GET /tickets/{ticketNo}` | FR-4.2（判定快照展示）、FR-4.17（会签进度）、执行结果逐条影响行数 |
 | `POST /tickets/{ticketNo}/approve` | FR-4.9（分级审批下限）、FR-4.10（意见必填）、FR-4.17（会签全通过/任一驳回终态）、FR-4.8（驳回归因） |
 | `POST /tickets/{ticketNo}/cancel` | FR-4.18（执行前取消） |
-| `POST /tickets/{ticketNo}/execute` | FR-4.12（提交人点击执行）、FR-4.14（同库串行）、FR-4.15（失败记断点）；V1.2 起支持 FAILED 直接重试 |
+| `POST /tickets/{ticketNo}/execute` | FR-4.12（提交人点击执行）、FR-4.14（同库串行）、FR-4.15（失败记断点）；V1.2 起支持 FAILED 直接重试；V1.5 起 OPS / CALIBER 工单固定 40902 拦截（无执行环节） |
 | `POST /tickets/{ticketNo}/resubmit` | FR-4.15（修正后重新提审，会签重置） |
 | `POST /tickets/{ticketNo}/revoke-whitelist` | D14 撤销放行（[db_design README §4.2 第 1 条](../../doc/db_design/README.md)） |
 | `GET /tickets/{ticketNo}/flow` | FR-5.1（工单全生命周期留痕）、D15（流转日志并入审计表） |

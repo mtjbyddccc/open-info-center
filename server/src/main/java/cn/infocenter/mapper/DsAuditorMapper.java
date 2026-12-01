@@ -42,4 +42,14 @@ public interface DsAuditorMapper {
      * @return 受影响行数
      */
     int deleteById(@Param("id") Long id);
+
+    // ==================================================================
+    // 平台级候选池（V16：ds_id=0 约定，不挂库）
+    // ==================================================================
+
+    /** 按类型查平台级池的在用成员（is_active=1；kind = OPSAUDIT / CALIBER） */
+    List<DsAuditor> selectActivePlatformPool(@Param("kind") String kind);
+
+    /** 某用户是否在某平台级池的在用成员中 */
+    DsAuditor selectPlatformPoolMember(@Param("kind") String kind, @Param("userId") Long userId);
 }

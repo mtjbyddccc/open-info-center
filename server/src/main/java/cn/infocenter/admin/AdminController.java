@@ -702,6 +702,9 @@ public class AdminController {
     }
 
     private void requireDs(Long dsId) {
+        if (dsId == 0L) {
+            return; // V16：平台级候选池（运维审核/口径审核），不挂库
+        }
         if (dsMapper.selectById(dsId) == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "数据源不存在");
         }

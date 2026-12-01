@@ -1,15 +1,16 @@
 package cn.infocenter.ticket;
 
+import cn.infocenter.domain.entity.DsAuditor;
 import cn.infocenter.domain.entity.OpsOperationLog;
-import cn.infocenter.domain.entity.SysRole;
 import cn.infocenter.domain.entity.SysUser;
+import cn.infocenter.domain.enums.AuditorKind;
+import cn.infocenter.domain.enums.UserStatus;
 import cn.infocenter.domain.entity.Ticket;
 import cn.infocenter.domain.entity.TicketApprover;
 import cn.infocenter.domain.enums.TicketBizType;
+import cn.infocenter.mapper.DsAuditorMapper;
 import cn.infocenter.mapper.OpsOperationLogMapper;
-import cn.infocenter.mapper.SysRolePermissionMapper;
 import cn.infocenter.mapper.SysUserMapper;
-import cn.infocenter.mapper.SysUserRoleMapper;
 import cn.infocenter.mapper.TicketApproverMapper;
 import cn.infocenter.security.ClientPerms;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -28,8 +29,9 @@ import java.util.Map;
  *
  * <p>职责边界（提交主流程在 {@link TicketService#submitOpsApply}）：
  * <ul>
- *   <li>审核人资格判定：{@link #holdsOpsAuditPerm}（查库判他人，不能拿登录人令牌判别人）；</li>
- *   <li>审核人候选：{@link #listOpsAuditors}（全平台持 opsaudit 者，不按库配池——
+ *   <li>审核人资格判定：{@link #holdsOpsAuditPerm}（查库判他人，不能拿登录人令牌判别人；
+ *       V16 起查平台级运维审核池 ds_id=0/kind=OPSAUDIT，与 opsaudit 权限分离）；</li>
+ *   <li>审核人候选：{@link #listOpsAuditors}（平台级运维审核池在用成员，不按库配池——
  *       操作内容凭自然语言描述，很多定位不到具体库）；</li>
  *   <li>物化钩子：{@link #materializeIfOps}（OPS 工单会签全通过时由 TicketService 调用，
  *       把申请内容 + 审批快照归档为 {@code ops_operation_log}，幂等）。</li>
@@ -41,51 +43,53 @@ public class OpsAuditService {
     private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private final SysUserMapper userMapper;
-    private final SysUserRoleMapper userRoleMapper;
-    private final SysRolePermissionMapper rolePermMapper;
+    private final DsAuditorMapper dsAuditorMapper;
     private final OpsOperationLogMapper opsLogMapper;
     private final TicketApproverMapper approverMapper;
     private final ObjectMapper objectMapper;
 
     public OpsAuditService(SysUserMapper userMapper,
-                           SysUserRoleMapper userRoleMapper,
-                           SysRolePermissionMapper rolePermMapper,
+                           DsAuditorMapper dsAuditorMapper,
                            OpsOperationLogMapper opsLogMapper,
                            TicketApproverMapper approverMapper,
                            ObjectMapper objectMapper) {
         this.userMapper = userMapper;
-        this.userRoleMapper = userRoleMapper;
-        this.rolePermMapper = rolePermMapper;
+        this.dsAuditorMapper = dsAuditorMapper;
         this.opsLogMapper = opsLogMapper;
         this.approverMapper = approverMapper;
         this.objectMapper = objectMapper;
     }
 
     // ==================================================================
-    // §1 审核人
+    // §1 审核人（V16 起池化：候选与资格查平台级运维审核池，非权限）
     // ==================================================================
 
-    /** 全平台持 opsaudit 权限的用户（在职在用），供申请时勾选审核人 */
+    /**
+     * 平台级运维审核池的在用成员（ds_id=0, kind=OPSAUDIT, is_active=1），
+     * 供申请时勾选审核人。管理台「审核人配置」显式添加才生效。
+     */
     public List<SysUser> listOpsAuditors() {
-        return opsLogMapper.selectUsersByPerm(ClientPerms.OPSAUDIT);
+        List<DsAuditor> pool = dsAuditorMapper.selectActivePlatformPool(AuditorKind.OPSAUDIT.name());
+        if (pool.isEmpty()) {
+            return List.of();
+        }
+        List<Long> ids = pool.stream().map(DsAuditor::getUserId).toList();
+        List<SysUser> users = new ArrayList<>();
+        for (Long uid : ids) {
+            SysUser u = userMapper.selectById(uid);
+            if (u != null && u.getStatus() == UserStatus.ACTIVE) {
+                users.add(u);
+            }
+        }
+        return users;
     }
 
-    /** 某用户是否持有 opsaudit 权限（查库判定；ADMIN 恒有，与 RolePerms 口径一致） */
+    /**
+     * 某用户是否可担任运维审核人 = 在平台级运维审核池中且在用。
+     * （V16 起「持 opsaudit 权限」只控制模块可见性，不再是审核资格）
+     */
     public boolean holdsOpsAuditPerm(Long userId) {
-        SysUser u = userMapper.selectById(userId);
-        if (u == null) {
-            return false;
-        }
-        List<SysRole> roles = userRoleMapper.selectRolesByUserId(userId);
-        if (roles == null || roles.isEmpty()) {
-            return false;
-        }
-        List<String> roleCodes = roles.stream().map(SysRole::getRoleCode).toList();
-        if (roleCodes.contains("ADMIN")) {
-            return true;
-        }
-        List<String> perms = rolePermMapper.selectPermCodesByRoleCodes(roleCodes);
-        return perms != null && perms.contains(ClientPerms.OPSAUDIT);
+        return dsAuditorMapper.selectPlatformPoolMember(AuditorKind.OPSAUDIT.name(), userId) != null;
     }
 
     // ==================================================================
