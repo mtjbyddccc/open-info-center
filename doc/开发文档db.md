@@ -597,7 +597,7 @@ flowchart LR
 | 申请入口 | 运维人员在运维审计模块发起申请（表单：标题 + 描述 + 可选 SQL / 目标库 / 操作时间 / 关联工单号） |
 | 审核链路 | **复用工单审核那一套**：生成 `biz_type='OPS'` 工单，固定 `minApprovers=1`，无 Owner 要求，无执行环节 |
 | 提交资格 | USER 即可提交申请 |
-| 审核资格 | 审核人**至少 1 名且必须持 `opsaudit` 权限**（候选 = 全平台持 `opsaudit` 者，不按库配池——内容凭描述，定位不到库） |
+| 审核资格 | 审核人**至少 1 名**；**V16 起候选池化**：管理台「审核人配置」新增平台级运维审核池（`ds_id=0, kind=OPSAUDIT`），显式添加才生效；`opsaudit` 权限点保留控制模块可见性，与审核资格分离 |
 | 保留期 | 暂不限制 |
 | 新权限点 | **`opsaudit`**（运维审计审核与查看）；同时预埋 `governance`（口径审计用，见 §11） |
 
@@ -606,8 +606,10 @@ flowchart LR
 | 项 | 状态 |
 |---|---|
 | V14 迁移（建表 + 权限种子） | ✅ |
-| 4 个接口（apply / 列表 / 详情 / 审核人候选） | ✅ |
+| V17 迁移（平台级运维审核池：存量持 opsaudit 者平滑入池） | ✅ 脚本就绪 |
+| 4 个接口（apply / 列表 / 详情 / 审核人候选；V16 起候选与校验改查平台级运维审核池） | ✅ |
 | 会签通过 → 自动归档（含审批快照，幂等） | ✅ 冒烟实测通过 |
+| 运维审核池管理（复用 `GET/PUT /admin/datasources/0/auditors`，kind=OPSAUDIT） | ✅ 服务端就绪，待前端配置入口 |
 
 ---
 
@@ -661,6 +663,16 @@ flowchart LR
 - OM 地址与 Bot Token 走环境变量（`INFOCENTER_OM_HOST` / `INFOCENTER_OM_TOKEN`），**未配置时推送静默跳过**，台账功能完整可用；
 - 推送实现：Java RestClient 直推 OM REST API，字段映射严格对齐 `OpenMetaData/om_metrics/fds/pusher.py`（含 description JSON-PATCH 兜底——OM 对已有实体的 PUT 不回写 description）。
 
+### 11.4a 口径交叉审核（V16，用户拍板口径）
+
+口径台账的**新增 / 修改 / 删除**全部走工单交叉审核（`biz_type='CALIBER'`），无人可免审：
+
+- 审核人从管理台「审核人配置」的**平台级口径审核池**（`ds_id=0, kind=CALIBER`）勾选 ≥1 人；提单页候选走 `GET /api/v1/gov/metrics/auditors`（只返回池内在职在用成员）；
+- 工单通过后**自动落库** + 触发 OM 异步推送 + 留审计；驳回则数据不变（无「审批 ≠ 执行」环节）；
+- `governance` 权限只控制模块可见与提交资格，**不等于免审**——包括删除在内任何写操作都要过审。
+
+**两层权限模型（V16）**：`opsaudit` / `governance` 权限点管「功能能不能用」（进模块、提申请、看留痕）；平台级审核池管「能不能当审核人」。有权限 ≠ 能审，服务端提单时逐个校验勾选人确在池中。
+
 ### 11.5 OM 侧参考
 
 OpenMetadata 指标部分的现有内容参考 `E:\Gitlabprojects\Myproject\OpenMetaData` 下五包：
@@ -672,6 +684,8 @@ OpenMetadata 指标部分的现有内容参考 `E:\Gitlabprojects\Myproject\Open
 | 项 | 状态 |
 |---|---|
 | V15 迁移（gov_metric） | ✅ |
-| 5 个接口（分页 / 详情 / 新增 / 修改 / 删除 + 手动重推，权限点 `governance`） | ✅ |
-| 审计留痕（METRIC_CREATE / METRIC_CHANGE / METRIC_DELETE，字段级前后值） | ✅ 冒烟实测通过 |
+| V17 迁移（审核人候选池化：auditor_kind 扩 OPSAUDIT/CALIBER，存量持 opsaudit 者平滑入运维审核池） | ✅ 脚本就绪 |
+| 接口 8 个（分页 / 详情 / **审核人候选** / 新增·修改·删除·**apply 三接口**（V16 交叉审核）/ 手动重推，权限点 `governance`） | ✅ |
+| 审计留痕（METRIC_CREATE / METRIC_CHANGE / METRIC_DELETE，字段级前后值；V16 起由工单通过钩子自动写） | ✅ 冒烟实测通过 |
 | OM 推送器（create_or_update + PATCH 兜底 + 硬删幂等） | ✅ 代码就绪，真环境联调待配 token |
+| 口径审核池管理（复用 `GET/PUT /admin/datasources/0/auditors`，kind=CALIBER） | ✅ 服务端就绪，待前端配置入口 |
