@@ -102,7 +102,7 @@ SQL 请求过来 ──► ① 授权闸门：这个人能不能碰这张表？
 
 ---
 
-## 2. 表清单总表（16 张）
+## 2. 表清单总表（17 张）
 
 | # | 表名 | 中文名 | 域 | 核心用途 | 需求编号 |
 |---|---|---|---|---|---|
@@ -125,6 +125,7 @@ SQL 请求过来 ──► ① 授权闸门：这个人能不能碰这张表？
 | **数据安全** | | | | | |
 | 8b | `sec_table_level` | 敏感表分级 | P | 表级安全分级 L1~L4（公开/内部/秘密/机密）+ 运维等级预留（**V12 新增**） | FR-6.6 / 分级机制 |
 | 8c | `ops_operation_log` | 运维操作留痕 | A | 运维高权限操作报备的归档（OPS 工单审批通过后物化，含审批快照；**V14 新增**） | 开发文档db.md §10 |
+| 8d | `gov_metric` | 指标口径台账 | P | 指标口径 SSOT（原子/派生/衍生 + OM 异步同步状态；**V15 新增**） | 开发文档db.md §11 |
 | **审计** | | | | | |
 | 12 | `audit_query_log` | 查询日志 | A | 查询行为（6 个月） | FR-5.2 |
 | 13 | `audit_change_log` | 变更日志 | A | 工单全生命周期 + 流转日志 + 权限变更（3 年） | FR-5.1 |
@@ -146,6 +147,7 @@ SQL 请求过来 ──► ① 授权闸门：这个人能不能碰这张表？
 | V12 | `db/migration/V12__table_sensitivity.sql`（Flyway） | `sec_table_level` 敏感表分级（表级安全分级 L1~L4 + 运维等级预留） | 1 |
 | V13 | `db/migration/V13__flip_ds_tier_direction.sql`（Flyway） | 库级 tier 方向统一：L1 开发测试 / L3 核心生产（数据行互换，无表结构变更） | — |
 | V14 | `db/migration/V14__ops_audit.sql`（Flyway） | `ops_operation_log` 运维操作留痕 + `ticket.ops_payload` 列 + 权限点种子（opsaudit / governance → ADMIN） | 1 |
+| V15 | `db/migration/V15__gov_metric.sql`（Flyway） | `gov_metric` 指标口径台账（SSOT；OM 同步状态字段） | 1 |
 
 > V12 部署后需执行 `server/scripts/import_sec_level.sql` 导入首批 141 个表的分级清单（详见 [07-敏感表分级域.md §5](07-敏感表分级域.md)）。
 > V14 后运维审计 / 口径审计的权限点（opsaudit / governance）由管理员在自定义角色中按需勾配（[08 域](08-运维审计与口径审计域.md) §0）。

@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  gov_metric 数据访问 —— 指标口径台账（V15）。
+  台账为单一可信源；OM 推送状态由 OmMetricPushService 异步回写。
+-->
+<mapper namespace="cn.infocenter.mapper.GovMetricMapper">
+
+    <sql id="cols">
+        `id`, `metric_name`, `business_abbr`, `metric_desc`,
+        `ds_id`, `db_name`, `table_name`, `storage_location`,
+        `metric_type`, `agg_type`, `unit`, `custom_unit`, `update_cycle`, `status`,
+        `owner`, `domain`, `scene`, `analysis_dims`,
+        `expression`, `filter_condition`, `source_table`, `dep_fields`, `anti_caliber`,
+        `om_metric_fqn`, `om_metric_id`, `synced_to_om`, `synced_at`, `last_error`,
+        `updated_by`, `created_at`, `updated_at`
+    </sql>
+
+    <resultMap id="govMap" type="cn.infocenter.domain.entity.GovMetric">
+        <id property="id" column="id"/>
+        <result property="metricName" column="metric_name"/>
+        <result property="businessAbbr" column="business_abbr"/>
+        <result property="metricDesc" column="metric_desc"/>
+        <result property="dsId" column="ds_id"/>
+        <result property="dbName" column="db_name"/>
+        <result property="tableName" column="table_name"/>
+        <result property="storageLocation" column="storage_location"/>
+        <result property="metricType" column="metric_type"/>
+        <result property="aggType" column="agg_type"/>
+        <result property="unit" column="unit"/>
+        <result property="customUnit" column="custom_unit"/>
+        <result property="updateCycle" column="update_cycle"/>
+        <result property="status" column="status"/>
+        <result property="owner" column="owner"/>
+        <result property="domain" column="domain"/>
+        <result property="scene" column="scene"/>
+        <result property="analysisDims" column="analysis_dims"/>
+        <result property="expression" column="expression"/>
+        <result property="filterCondition" column="filter_condition"/>
+        <result property="sourceTable" column="source_table"/>
+        <result property="depFields" column="dep_fields"/>
+        <result property="antiCaliber" column="anti_caliber"/>
+        <result property="omMetricFqn" column="om_metric_fqn"/>
+        <result property="omMetricId" column="om_metric_id"/>
+        <result property="syncedToOm" column="synced_to_om"/>
+        <result property="syncedAt" column="synced_at"/>
+        <result property="lastError" column="last_error"/>
+        <result property="updatedBy" column="updated_by"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <select id="selectById" resultMap="govMap">
+        SELECT <include refid="cols"/> FROM `gov_metric` WHERE `id` = #{id}
+    </select>
+
+    <select id="selectByName" resultMap="govMap">
+        SELECT <include refid="cols"/> FROM `gov_metric` WHERE `metric_name` = #{metricName}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `gov_metric`
+          (`metric_name`, `business_abbr`, `metric_desc`,
+           `ds_id`, `db_name`, `table_name`, `storage_location`,
+           `metric_type`, `agg_type`, `unit`, `custom_unit`, `update_cycle`, `status`,
+           `owner`, `domain`, `scene`, `analysis_dims`,
+           `expression`, `filter_condition`, `source_table`, `dep_fields`, `anti_caliber`,
+           `updated_by`)
+        VALUES
+          (#{metricName}, #{businessAbbr}, #{metricDesc},
+           #{dsId}, #{dbName}, #{tableName}, #{storageLocation},
+           #{metricType}, #{aggType}, #{unit}, #{customUnit}, #{updateCycle}, #{status},
+           #{owner}, #{domain}, #{scene}, #{analysisDims},
+           #{expression}, #{filterCondition}, #{sourceTable}, #{depFields}, #{antiCaliber},
+           #{updatedBy})
+    </insert>
+
+    <update id="update">
+        UPDATE `gov_metric`
+        SET `metric_name` = #{metricName},
+            `business_abbr` = #{businessAbbr},
+            `metric_desc` = #{metricDesc},
+            `ds_id` = #{dsId},
+            `db_name` = #{dbName},
+            `table_name` = #{tableName},
+            `storage_location` = #{storageLocation},
+            `metric_type` = #{metricType},
+            `agg_type` = #{aggType},
+            `unit` = #{unit},
+            `custom_unit` = #{customUnit},
+            `update_cycle` = #{updateCycle},
+            `status` = #{status},
+            `owner` = #{owner},
+            `domain` = #{domain},
+            `scene` = #{scene},
+            `analysis_dims` = #{analysisDims},
+            `expression` = #{expression},
+            `filter_condition` = #{filterCondition},
+            `source_table` = #{sourceTable},
+            `dep_fields` = #{depFields},
+            `anti_caliber` = #{antiCaliber},
+            `updated_by` = #{updatedBy}
+        WHERE `id` = #{id}
+    </update>
+
+    <delete id="deleteById">
+        DELETE FROM `gov_metric` WHERE `id` = #{id}
+    </delete>
+
+    <update id="updateSyncStatus">
+        UPDATE `gov_metric`
+        SET `synced_to_om` = #{syncedToOm},
+            `om_metric_id` = #{omMetricId},
+            `om_metric_fqn` = #{omMetricFqn},
+            `synced_at` = CASE WHEN #{syncedToOm} = 1 THEN NOW(3) ELSE `synced_at` END,
+            `last_error` = #{lastError}
+        WHERE `id` = #{id}
+    </update>
+
+    <sql id="pageWhere">
+        <where>
+            <if test="domain != null and domain != ''">AND `domain` = #{domain}</if>
+            <if test="owner != null and owner != ''">AND `owner` = #{owner}</if>
+            <if test="status != null and status != ''">AND `status` = #{status}</if>
+            <if test="keyword != null and keyword != ''">
+                AND (`metric_name` LIKE CONCAT('%', #{keyword}, '%')
+                     OR `business_abbr` LIKE CONCAT('%', #{keyword}, '%')
+                     OR `metric_desc` LIKE CONCAT('%', #{keyword}, '%'))
+            </if>
+        </where>
+    </sql>
+
+    <select id="selectPage" resultMap="govMap">
+        SELECT <include refid="cols"/>
+        FROM `gov_metric`
+        <include refid="pageWhere"/>
+        ORDER BY `updated_at` DESC, `id` DESC
+        LIMIT #{offset}, #{size}
+    </select>
+
+    <select id="countPage" resultType="long">
+        SELECT COUNT(*) FROM `gov_metric`
+        <include refid="pageWhere"/>
+    </select>
+
+</mapper>

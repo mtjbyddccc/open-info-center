@@ -946,6 +946,15 @@ SUCCESS ──发起回滚──► 回滚工单(PENDING)
 | 接口 | 新增 4 个：`POST /ops-audit/apply`、`GET /ops-audit`、`GET /ops-audit/{id}`、`GET /ops-audit/auditors` |
 | 待办 | 口径审计（§11，gov_metric + OM 同步）契约已定（db_design 08 域 §2），随 V15 落地 |
 
+### V1.5（2026-12-01）口径审计落地（开发文档db.md §11）
+
+| 类别 | 内容 |
+| --- | --- |
+| 新表 | `gov_metric`（V15）：指标口径台账 SSOT，19 列需求收敛为定位/存储/分类/归属/定义/同步六组，枚举字面值与 OM Metric entity 严格一致 |
+| 接口 | 新增 5 个（权限点 `governance`）：台账分页/详情/新增/修改/删除 + 手动重推 OM |
+| 同步 | 增删改同事务留审计（METRIC_CREATE/METRIC_CHANGE/METRIC_DELETE，字段级前后值）→ 事务提交后单线程异步推 OM（Java RestClient 复刻 om_metrics/fds/pusher.py：create_or_update + description JSON-PATCH 兜底 + 硬删幂等）；状态回写 synced_to_om（0 未同步/2 上传中/1 已同步/3 失败），前端「同步状态」列展示 |
+| 旁路 | OM 未配置（INFOCENTER_OM_HOST/TOKEN 缺失）时推送静默跳过，台账功能完整可用 |
+
 ### 接口增量汇总（截至 2026-11-26）
 
 - 全新接口：**4 个**（`GET/POST /admin/sec-table-levels`、`PUT .../{id}`、`PUT .../{id}/status`）
