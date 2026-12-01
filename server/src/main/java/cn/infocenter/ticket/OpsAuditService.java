@@ -107,6 +107,8 @@ public class OpsAuditService {
         }
         List<TicketApprover> approvers = approverMapper.selectByTicketId(t.getId());
 
+        // 申请人快照：归档时补齐（ops_operation_log 的申请人/部门/ip 是审计检索维度）
+        SysUser applicant = userMapper.selectById(t.getCreatedBy());
         Map<String, Object> payload = readPayload(t.getOpsPayload());
         OpsOperationLog log = OpsOperationLog.builder()
                 .ticketId(t.getId())
@@ -120,6 +122,9 @@ public class OpsAuditService {
                 .relatedTickets(strOrNull(payload.get("relatedTickets")))
                 .approversSnapshot(approverSnapshot(approvers))
                 .userId(t.getCreatedBy())
+                .userName(applicant == null ? null : applicant.getName())
+                .deptName(applicant == null ? null : applicant.getDeptName())
+                .ip(strOrNull(payload.get("ip")))
                 .build();
         opsLogMapper.insert(log);
     }

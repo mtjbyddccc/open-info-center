@@ -26,6 +26,20 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '审计日志', roles: ['AUDITOR', 'ADMIN'] },
       },
       {
+        path: 'ops-audit',
+        name: 'ops-audit',
+        component: () => import('@/views/ops/OpsAuditView.vue'),
+        // 进入权限：audit 或 opsaudit 任一即可（只配 opsaudit 的运维/DBA 角色也要能进）；
+        // 是否能看「全部」由 opsaudit 二次收敛（仅 audit 者强制只看本人）
+        meta: { title: '运维审计', anyPerms: ['audit', 'opsaudit'] },
+      },
+      {
+        path: 'gov/metrics',
+        name: 'gov-metrics',
+        component: () => import('@/views/gov/GovMetricView.vue'),
+        meta: { title: '指标口径台账', perms: ['governance'] },
+      },
+      {
         path: 'admin',
         name: 'admin',
         component: () => import('@/views/AdminView.vue'),
@@ -78,6 +92,18 @@ router.beforeEach(async (to) => {
   // 角色限制（体验层；服务端仍会逐接口校验）
   const roles = to.meta.roles as string[] | undefined
   if (roles && !roles.includes(auth.role)) {
+    toast('当前身份无权访问该页面', 'warn')
+    return { name: 'workbench' }
+  }
+  // 权限点限制（体验层；服务端仍会逐接口校验）
+  const perms = to.meta.perms as string[] | undefined
+  if (perms && !perms.every((p) => auth.hasPerm(p))) {
+    toast('当前身份无权访问该页面', 'warn')
+    return { name: 'workbench' }
+  }
+  // 任一权限点满足即可（如运维审计：audit 或 opsaudit）
+  const anyPerms = to.meta.anyPerms as string[] | undefined
+  if (anyPerms && !anyPerms.some((p) => auth.hasPerm(p))) {
     toast('当前身份无权访问该页面', 'warn')
     return { name: 'workbench' }
   }

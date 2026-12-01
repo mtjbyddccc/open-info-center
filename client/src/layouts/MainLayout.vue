@@ -32,6 +32,9 @@ const navs = computed(() => {
     { name: 'tickets', label: '变更工单', show: true, badge: counter.pendingTickets },
     { name: 'my-grants', label: '我的权限', show: true, badge: 0 },
     { name: 'audit', label: '审计日志', show: auth.isAuditor, badge: 0 },
+    // 运维审计：audit（看本人）或 opsaudit（看全部）任一权限即可进入
+    { name: 'ops-audit', label: '运维审计', show: auth.hasPerm('audit') || auth.hasPerm('opsaudit'), badge: 0 },
+    { name: 'gov-metrics', label: '口径台账', show: auth.hasPerm('governance'), badge: 0 },
     { name: 'admin', label: '系统管理', show: auth.isAdmin, badge: 0 },
     { name: 'settings', label: '设置', show: true, badge: 0 },
   ]
@@ -150,6 +153,15 @@ watch(() => auth.role, () => counter.refresh())
             </template>
             <template v-else-if="n.name === 'audit'">
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><polyline points="9 12 11 14 15 10" />
+            </template>
+            <template v-else-if="n.name === 'ops-audit'">
+              <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+              <rect x="8" y="2" width="8" height="4" rx="1" /><polyline points="9 13 11 15 15 11" />
+            </template>
+            <template v-else-if="n.name === 'gov-metrics'">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+              <line x1="8" y1="7" x2="16" y2="7" /><line x1="8" y1="11" x2="14" y2="11" />
             </template>
             <template v-else-if="n.name === 'admin'">
               <circle cx="12" cy="12" r="3" />

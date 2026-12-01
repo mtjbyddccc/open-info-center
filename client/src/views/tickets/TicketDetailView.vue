@@ -79,9 +79,11 @@ const myApprover = computed(() => {
 const canApprove = computed(
   () => !!t.value && t.value.status === 'PENDING' && myApprover.value?.status === 'PENDING',
 )
+/** 运维报备（OPS）没有执行环节：审批通过即归档留痕，不能再点「立即执行」 */
+const isOps = computed(() => t.value?.bizType === 'OPS')
 /** 待执行（APPROVED）可执行；执行失败（FAILED）允许提交人直接重试，无需重新审批 */
 const canExecute = computed(
-  () => !!t.value && ['APPROVED', 'FAILED'].includes(t.value.status) && isSubmitter.value,
+  () => !!t.value && !isOps.value && ['APPROVED', 'FAILED'].includes(t.value.status) && isSubmitter.value,
 )
 const canCancel = computed(
   () => !!t.value && ['PENDING', 'APPROVED'].includes(t.value.status) && isSubmitter.value,
@@ -92,6 +94,16 @@ const canRevoke = computed(
 )
 
 const statusOf = (s?: string | null) => (s && TICKET_STATUS[s]) || { t: s || '—', c: 'gray' }
+/**
+ * 状态展示。
+ *
+ * <p>OPS 报备工单审批通过后没有「待执行」环节（已归档留痕），
+ * 沿用通用 APPROVED 文案会让提交人以为还需要点执行，这里单独收敛。
+ */
+const statusBadge = computed(() => {
+  if (isOps.value && t.value?.status === 'APPROVED') return { t: '已归档', c: 'green' }
+  return statusOf(t.value?.status)
+})
 const classOf = (s?: string | null) => (s && STMT_CLASS[s]) || { t: s || '—', c: 'gray' }
 const execOf = (s?: string | null) => (s && EXEC_STATUS[s]) || { t: s || '—', c: 'gray' }
 const approverOf = (s?: string | null) => (s && APPROVER_STATUS[s]) || { t: s || '—', c: 'gray' }
@@ -219,8 +231,8 @@ async function doRevoke() {
             <div class="no">{{ t.ticketNo }}</div>
             <h3>{{ t.title }}</h3>
             <div class="meta">
-              <span><span class="badge" :class="'b-' + statusOf(t.status).c">{{ statusOf(t.status).t }}</span></span>
-              <span>数据源：<b>{{ t.dsName }}</b> <DsTierBadge :tier="t.dsTier" short style="margin-left: 4px" /></span>
+              <span><span class="badge" :class="'b-' + statusBadge.c">{{ statusBadge.t }}</span></span>
+              <span>数据源：<b>{{ t.dsName || '未指定数据源' }}</b> <DsTierBadge :tier="t.dsTier" short style="margin-left: 4px" /></span>
               <span>提交人：<b>{{ t.submitter.name || '—' }}</b></span>
               <span>创建：{{ t.createdAt }}</span>
               <span>
@@ -243,7 +255,14 @@ async function doRevoke() {
         </div>
 
         <!-- 待执行横幅 -->
-        <div v-if="t.status === 'APPROVED'" class="hit-strip hit" style="margin-bottom: 0">
+        <div v-if="t.status === 'APPROVED' && isOps" class="hit-strip hit" style="margin-bottom: 0">
+          <span class="ic">✓</span>
+          <div>
+            审核已全部通过，本次运维操作报备已归档至「运维审计 → 运维留痕」。
+            运维报备工单<b>没有执行环节</b>，无需点击执行。
+          </div>
+        </div>
+        <div v-else-if="t.status === 'APPROVED'" class="hit-strip hit" style="margin-bottom: 0">
           <span class="ic">✓</span>
           <div>
             审核已全部通过，等待提交人点击执行。
@@ -268,7 +287,15 @@ async function doRevoke() {
         <div class="d-grid">
           <!-- 左列 -->
           <div class="l">
-            <div class="card">
+            <!-- 运维报备（OPS）：内容主体是自然语言描述，没有可执行语句 -->
+            <div v-if="isOps" class="card">
+              <div class="card-title">运维操作报备 <span class="sub">审批通过即归档留痕，无执行环节</span></div>
+              <div class="card-body" style="font-size: 12.5px; line-height: 1.7; color: var(--text-2)">
+                本条为运维操作报备工单，操作内容见下方「变更原因」。
+                审批通过后自动归档到「运维审计」模块；如需查看操作留痕，请前往该模块检索本工单号。
+              </div>
+            </div>
+            <div v-else class="card">
               <div class="card-title">
                 变更 SQL
                 <span class="sub">共 {{ t.sqls.length }} 条 · 服务端逐条执行并回填影响行数</span>
@@ -432,7 +459,12 @@ async function doRevoke() {
                   </div>
                 </div>
                 <div style="color: var(--text-3); font-size: 11.5px; margin-top: 6px">
-                  会签规则：须全部通过才进入「待执行」；任一驳回即终态，其余审核人转为已跳过。
+                  <template v-if="isOps">
+                    会签规则：须全部通过才归档留痕；任一驳回即终态，其余审核人转为已跳过。
+                  </template>
+                  <template v-else>
+                    会签规则：须全部通过才进入「待执行」；任一驳回即终态，其余审核人转为已跳过。
+                  </template>
                 </div>
               </div>
             </div>
@@ -448,7 +480,8 @@ async function doRevoke() {
       <div v-if="t" style="margin-bottom: 10px; font-size: 12.5px">
         {{ t.ticketNo }} · {{ t.title }}　
         <span class="badge" :class="'b-' + classOf(t.stmtClass).c">{{ classOf(t.stmtClass).t }}</span>
-        共 {{ t.sqls.length }} 条语句
+        <template v-if="isOps">运维操作报备 · 审批通过即归档留痕</template>
+        <template v-else>共 {{ t.sqls.length }} 条语句</template>
       </div>
       <div class="field" style="margin-bottom: 8px">
         <label>审批意见 <span class="req">*</span>（驳回时必填）</label>
@@ -464,7 +497,9 @@ async function doRevoke() {
         />
       </div>
       <div style="color: var(--text-3); font-size: 12px">
-        会签模式：须<b>全部</b>审核人通过；<b>任一驳回即终态</b>。全部通过后工单进入「待执行」，由提交人在客户端点击执行。
+        会签模式：须<b>全部</b>审核人通过；<b>任一驳回即终态</b>。
+        <template v-if="isOps">审批通过后自动归档到运维留痕，<b>无执行环节</b>。</template>
+        <template v-else>全部通过后工单进入「待执行」，由提交人在客户端点击执行。</template>
       </div>
       <template #footer>
         <button class="btn" :disabled="busy" @click="approveShow = false">取消</button>

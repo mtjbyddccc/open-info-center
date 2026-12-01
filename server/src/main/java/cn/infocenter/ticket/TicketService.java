@@ -679,6 +679,10 @@ public class TicketService {
         }
 
         LocalDateTime opTime = parseDateTime(req.opTime());
+        if (opTime == null) {
+            // 契约 §1.2：可补录，缺省 = 提交时间（留痕清单按 op_time 排序，不能为 null）
+            opTime = LocalDateTime.now();
+        }
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("opTitle", req.opTitle().trim());
@@ -687,6 +691,8 @@ public class TicketService {
         payload.put("dsId", req.dsId());
         payload.put("opTime", opTime == null ? null : opTime.format(DATE_TIME));
         payload.put("relatedTickets", req.relatedTickets());
+        // 申请 IP 随手存快照：归档时工单上下文已拿不到提交时 IP，这是唯一来源
+        payload.put("ip", ip);
 
         Ticket t = Ticket.builder()
                 .ticketNo(nextTicketNo())
@@ -966,7 +972,9 @@ public class TicketService {
         auditService.recordTicket(t, AuditAction.APPROVE,
                 TicketStatus.PENDING, TicketStatus.APPROVED,
                 operator.userId(), operator.name(), operator.deptName(), operatorRoleOf(operator),
-                "会签全部通过（" + approvedCount + "/" + need + "），等待提交人执行");
+                t.getBizType() == TicketBizType.OPS
+                        ? "会签全部通过（" + approvedCount + "/" + need + "），已归档运维留痕"
+                        : "会签全部通过（" + approvedCount + "/" + need + "），等待提交人执行");
         // OPS 工单没有执行环节：审批通过即完成留痕，物化 ops_operation_log（幂等）
         if (t.getBizType() == TicketBizType.OPS) {
             opsAuditService.materializeIfOps(ticketMapper.selectById(t.getId()));
@@ -1018,9 +1026,14 @@ public class TicketService {
         }
         // 导出工单没有 SQL：执行动作是「客户端生成文件」，服务端不代为执行。
         // 若放行会走到「无语句可执行」的失败分支，留下一条误导性的 FAILED 记录。
+        // 运维报备（OPS）同理：审批通过即完成留痕，根本没有执行环节（契约 §1.1 要求 40902）。
         if (t.getBizType() == TicketBizType.EXPORT) {
             throw new BizException(ErrorCode.STATE_CONFLICT,
                     "这是导出审批工单，审批通过后请在本机执行导出，再用「记录导出事件」上报结果");
+        }
+        if (t.getBizType() == TicketBizType.OPS) {
+            throw new BizException(ErrorCode.STATE_CONFLICT,
+                    "这是运维操作报备工单，审批通过即归档留痕，没有执行环节");
         }
         TicketStatus from = t.getStatus();
         if (from != TicketStatus.APPROVED && from != TicketStatus.FAILED) {
@@ -1458,8 +1471,10 @@ public class TicketService {
      * 只能按 {@code ds_id} 实时关联。库已被删掉时返回 null（前端显示 —，不猜）。
      */
     private Map<Long, String> loadDsTiers(List<Ticket> rows) {
+        // 必须是可变 Map：OPS 运维报备工单的 ds_id 可以为 null，
+        // Map.of() 返回的不可变 Map 在 get(null) 时会抛 NPE（列表整页 500）
         if (rows == null || rows.isEmpty()) {
-            return Map.of();
+            return new HashMap<>();
         }
         List<Long> dsIds = rows.stream()
                 .map(Ticket::getDsId)
@@ -1467,11 +1482,11 @@ public class TicketService {
                 .distinct()
                 .toList();
         if (dsIds.isEmpty()) {
-            return Map.of();
+            return new HashMap<>();
         }
         List<DsDatasource> dss = dsMapper.selectByIds(dsIds);
         if (dss == null || dss.isEmpty()) {
-            return Map.of();
+            return new HashMap<>();
         }
         Map<Long, String> map = new HashMap<>();
         for (DsDatasource ds : dss) {

@@ -225,7 +225,7 @@ export interface UserProfile {
   role?: string
   /** 全部角色 code（可叠加） */
   roles?: string[]
-  /** 功能权限点短码（wb/export/submit/approve/audit/usermgr/role/grant/ds/auditor/cfg） */
+  /** 功能权限点短码（wb/export/submit/approve/audit/usermgr/role/grant/ds/auditor/cfg/opsaudit/governance） */
   perms?: string[]
   /** 平台要求的最低客户端版本 */
   minClientVersion?: string

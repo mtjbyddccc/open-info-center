@@ -541,7 +541,7 @@ export const adminApi = {
   },
 }
 
-/** 功能权限点短码 → 中文（与 `ClientPerms.DESCRIPTIONS` 一一对应，共 11 个） */
+/** 功能权限点短码 → 中文（与 `ClientPerms.DESCRIPTIONS` 一一对应，共 13 个） */
 export const PERM_LABEL: Record<string, string> = {
   wb: 'SQL 工作台（直连查询）',
   export: '结果导出（CSV / Excel）',
@@ -554,6 +554,8 @@ export const PERM_LABEL: Record<string, string> = {
   ds: '数据源管理',
   auditor: '审核人配置',
   cfg: '系统参数',
+  opsaudit: '运维审计（操作报备审核与查看）',
+  governance: '数据治理（指标口径台账维护）',
 }
 
 /** 权限点展示顺序（与 `ClientPerms.ALL` 一致） */
@@ -569,6 +571,8 @@ export const PERM_ORDER = [
   'ds',
   'auditor',
   'cfg',
+  'opsaudit',
+  'governance',
 ]
 
 export default adminApi

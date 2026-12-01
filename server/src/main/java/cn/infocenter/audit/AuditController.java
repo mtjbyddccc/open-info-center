@@ -458,19 +458,21 @@ public class AuditController {
      * 用一个已经过期的旧分级反而更误导。库被删掉时返回 null（前端显示 —）。
      */
     private Map<Long, String> tiersOf(List<Long> dsIds) {
+        // 必须是可变 Map：OPS 运维留痕的 ds_id 可以为 null，
+        // Map.of() 返回的不可变 Map 在 get(null) 时会抛 NPE（整页 500）
         if (dsIds == null || dsIds.isEmpty()) {
-            return Map.of();
+            return new LinkedHashMap<>();
         }
         List<Long> distinct = dsIds.stream()
                 .filter(java.util.Objects::nonNull)
                 .distinct()
                 .toList();
         if (distinct.isEmpty()) {
-            return Map.of();
+            return new LinkedHashMap<>();
         }
         List<DsDatasource> dss = dsMapper.selectByIds(distinct);
         if (dss == null || dss.isEmpty()) {
-            return Map.of();
+            return new LinkedHashMap<>();
         }
         Map<Long, String> map = new LinkedHashMap<>();
         for (DsDatasource ds : dss) {

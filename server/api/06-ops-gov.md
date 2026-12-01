@@ -63,7 +63,7 @@ POST /ops-audit/apply（申请人 = 登录人）
 
 #### GET `/api/v1/ops-audit`
 
-权限点：`audit`（进入即校验）；**可见性由 opsaudit 二次收敛**。
+权限点：`audit` **或** `opsaudit`（任一即可进入，只配运维/DBA 角色的账号也能用）；**可见性由 opsaudit 二次收敛**。
 
 **查询参数**
 
@@ -94,7 +94,7 @@ POST /ops-audit/apply（申请人 = 登录人）
 
 #### GET `/api/v1/ops-audit/{id}`
 
-权限点：`audit`。行级守卫：申请人或持 `opsaudit` 者可看，否则 `40301`。
+权限点：`audit` 或 `opsaudit` 之一。行级守卫：申请人或持 `opsaudit` 者可看，否则 `40301`。
 
 来源工单流转时间线复用 [02-tickets §9](02-tickets.md#9-工单流转时间线) `GET /tickets/{ticketNo}/flow`。
 

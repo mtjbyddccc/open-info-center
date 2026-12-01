@@ -93,8 +93,15 @@ public class OpsAuditController {
     /**
      * 留痕清单（分页）。持 {@code opsaudit} 可见全部；否则强制只看本人申请。
      */
+    /**
+     * 留痕清单（分页）。
+     *
+     * <p>进入权限：{@code audit}（审计日志查询）<b>或</b> {@code opsaudit}（运维审计）任一即可——
+     * 只配了「运维人员 / 数据库人员」这类 opsaudit 角色的账号，本来就该能看到本模块，
+     * 此前强制要求 audit 会导致「给了 opsaudit 却看不到菜单」的配置困惑。
+     * 可见性仍由 opsaudit 二次收敛：持 opsaudit 可见全部，否则强制只看本人。
+     */
     @GetMapping
-    @RequiresPerm(ClientPerms.AUDIT)
     public ApiResponse<PageResult<Map<String, Object>>> list(
             @RequestParam(required = false) Long dsId,
             @RequestParam(required = false) String keyword,
@@ -104,6 +111,10 @@ public class OpsAuditController {
             @Min(1) @RequestParam(defaultValue = "1") int page,
             @Min(1) @Max(200) @RequestParam(defaultValue = "20") int size) {
         LoginUser me = CurrentUserHolder.require();
+        if (!me.hasPerm(ClientPerms.AUDIT) && !me.hasPerm(ClientPerms.OPSAUDIT)) {
+            throw new BizException(ErrorCode.PERM_DENIED,
+                    "没有该操作的权限（需要：审计日志查询 或 运维审计）");
+        }
         boolean mine = "mine".equals(scope) || !me.hasPerm(ClientPerms.OPSAUDIT);
         Long userId = mine ? me.userId() : null;
         int p = Math.max(1, page);
@@ -116,9 +127,12 @@ public class OpsAuditController {
 
     /** 留痕详情（审批快照内嵌；来源工单流转时间线走既有 /tickets/{no}/flow） */
     @GetMapping("/{id}")
-    @RequiresPerm(ClientPerms.AUDIT)
     public ApiResponse<Map<String, Object>> detail(@PathVariable Long id) {
         LoginUser me = CurrentUserHolder.require();
+        if (!me.hasPerm(ClientPerms.AUDIT) && !me.hasPerm(ClientPerms.OPSAUDIT)) {
+            throw new BizException(ErrorCode.PERM_DENIED,
+                    "没有该操作的权限（需要：审计日志查询 或 运维审计）");
+        }
         OpsOperationLog log = opsLogMapper.selectById(id);
         if (log == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "运维操作留痕不存在：" + id);

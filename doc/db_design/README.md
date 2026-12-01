@@ -148,9 +148,11 @@ SQL 请求过来 ──► ① 授权闸门：这个人能不能碰这张表？
 | V13 | `db/migration/V13__flip_ds_tier_direction.sql`（Flyway） | 库级 tier 方向统一：L1 开发测试 / L3 核心生产（数据行互换，无表结构变更） | — |
 | V14 | `db/migration/V14__ops_audit.sql`（Flyway） | `ops_operation_log` 运维操作留痕 + `ticket.ops_payload` 列 + 权限点种子（opsaudit / governance → ADMIN） | 1 |
 | V15 | `db/migration/V15__gov_metric.sql`（Flyway） | `gov_metric` 指标口径台账（SSOT；OM 同步状态字段） | 1 |
+| V16 | `db/migration/V16__ticket_ds_nullable.sql`（Flyway） | `ticket.ds_id / ds_name_snapshot / db_type_snapshot` 放开为 NULL（OPS 运维报备允许不指定数据源） | — |
 
 > V12 部署后需执行 `server/scripts/import_sec_level.sql` 导入首批 141 个表的分级清单（详见 [07-敏感表分级域.md §5](07-敏感表分级域.md)）。
 > V14 后运维审计 / 口径审计的权限点（opsaudit / governance）由管理员在自定义角色中按需勾配（[08 域](08-运维审计与口径审计域.md) §0）。
+> V16 仅为列可空性调整：CHANGE / EXPORT 工单仍由服务端强制携带数据源，语义不变。
 
 **执行方式**
 

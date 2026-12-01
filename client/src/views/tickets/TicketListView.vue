@@ -142,6 +142,9 @@ function signText(t: TicketListItem) {
 }
 
 const statusOf = (s: string) => TICKET_STATUS[s] || { t: s, c: 'gray' }
+/** OPS 报备审批通过即归档留痕，没有「待执行」环节；列表里用「已归档」避免误导 */
+const statusBadge = (t: TicketListItem) =>
+  t.bizType === 'OPS' && t.status === 'APPROVED' ? { t: '已归档', c: 'green' } : statusOf(t.status)
 const classOf = (s: string) => STMT_CLASS[s] || { t: s, c: 'gray' }
 
 function open(no: string) {
@@ -219,7 +222,7 @@ function open(no: string) {
               </td>
               <td class="nowrap" style="font-size: 12px; color: var(--text-2)">{{ signText(t) }}</td>
               <td>
-                <span class="badge" :class="'b-' + statusOf(t.status).c">{{ statusOf(t.status).t }}</span>
+                <span class="badge" :class="'b-' + statusBadge(t).c">{{ statusBadge(t).t }}</span>
               </td>
               <td class="num nowrap">{{ t.createdAt }}</td>
               <td class="nowrap" style="font-size: 12px">
