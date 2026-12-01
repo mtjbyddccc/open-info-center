@@ -28,6 +28,12 @@
         <where>
             <if test="userId != null">AND `user_id` = #{userId}</if>
             <if test="dsId != null">AND `ds_id` = #{dsId}</if>
+            <!-- V18：按姓名/登录名搜授权清单（子查询走 sys_user.nickname/username） -->
+            <if test="keyword != null and keyword != ''">
+                AND `user_id` IN (SELECT `id` FROM `sys_user`
+                                  WHERE `nickname` LIKE CONCAT('%', #{keyword}, '%')
+                                     OR `username` LIKE CONCAT('%', #{keyword}, '%'))
+            </if>
         </where>
     </sql>
 

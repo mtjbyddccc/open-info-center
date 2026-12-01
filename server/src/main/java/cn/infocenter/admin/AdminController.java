@@ -62,6 +62,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -134,6 +135,35 @@ public class AdminController {
     // ==================================================================
     // §2 用户与角色
     // ==================================================================
+
+    /**
+     * 选人搜索（V18）——授权 / 审核人勾选场景的轻量用户搜索。
+     *
+     * <p>按姓名 / 登录名模糊匹配，只返回在职在用账号，精简字段（无 PII、无角色聚合）。
+     * 权限点 {@code grant} 或 {@code usermgr} 任一：授权管理员搜人选人；
+     * 单独持 usermgr 的账号走完整用户列表 §2.1。
+     */
+    @GetMapping("/users/search")
+    @RequiresPerm({ClientPerms.GRANT, ClientPerms.USERMGR})
+    public ApiResponse<List<Map<String, Object>>> searchUsers(
+            @RequestParam String keyword,
+            @RequestParam(required = false) Integer limit) {
+        String kw = keyword == null ? "" : keyword.trim();
+        if (kw.isEmpty()) {
+            return ApiResponse.ok(List.of());
+        }
+        int lim = limit == null || limit < 1 ? 20 : Math.min(limit, 50);
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (SysUser u : sysUserMapper.searchActive(kw, lim)) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("userId", u.getId());
+            item.put("username", u.getUsername());
+            item.put("name", u.getName());
+            item.put("deptName", u.getDeptName());
+            items.add(item);
+        }
+        return ApiResponse.ok(items);
+    }
 
     /**
      * 用户列表（分页）。
@@ -481,16 +511,18 @@ public class AdminController {
     public ApiResponse<PageResult<GrantItem>> listGrants(
             @RequestParam(required = false) Long userId,
             @RequestParam(required = false) Long dsId,
+            @RequestParam(required = false) String keyword,
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer size) {
         int p = page == null || page < 1 ? 1 : page;
         int s = size == null || size < 1 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
+        String kw = keyword == null || keyword.isBlank() ? null : keyword.trim();
 
-        long total = grantMapper.countPage(userId, dsId);
+        long total = grantMapper.countPage(userId, dsId, kw);
         if (total == 0) {
             return ApiResponse.ok(PageResult.empty(p, s));
         }
-        List<SysUserDsGrant> rows = grantMapper.selectPage(userId, dsId, (p - 1) * s, s);
+        List<SysUserDsGrant> rows = grantMapper.selectPage(userId, dsId, kw, (p - 1) * s, s);
 
         // 批量取姓名 / 库名，避免 N+1
         Set<Long> uids = rows.stream().map(SysUserDsGrant::getUserId).collect(Collectors.toSet());
@@ -703,7 +735,7 @@ public class AdminController {
 
     private void requireDs(Long dsId) {
         if (dsId == 0L) {
-            return; // V16：平台级候选池（运维审核/口径审核），不挂库
+            return; // V16：平台级候选池（运维审核/口径审核），仅审核人配置使用，不是数据源
         }
         if (dsMapper.selectById(dsId) == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "数据源不存在");

@@ -135,6 +135,19 @@
         ORDER BY `id`
     </select>
 
+    <!-- 选人搜索（V18）：授权/审核人勾选场景，只返回在职在用，精确前缀命中排前面 -->
+    <select id="searchActive" resultMap="sysUserMap">
+        SELECT <include refid="cols"/>, <include refid="statusExpr"/>
+        FROM `sys_user`
+        WHERE `deleted` = 0 AND `status` = 1
+          AND (`nickname` LIKE CONCAT('%', #{keyword}, '%')
+               OR `username` LIKE CONCAT('%', #{keyword}, '%'))
+        ORDER BY CASE WHEN `nickname` LIKE CONCAT(#{keyword}, '%')
+                            OR `username` LIKE CONCAT(#{keyword}, '%')
+                      THEN 0 ELSE 1 END, `id`
+        LIMIT #{limit}
+    </select>
+
     <select id="selectAll" resultMap="sysUserMap">
         SELECT <include refid="cols"/>, <include refid="statusExpr"/>
         FROM `sys_user` ORDER BY `id`

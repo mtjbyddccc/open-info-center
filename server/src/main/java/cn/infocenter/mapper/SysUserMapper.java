@@ -53,6 +53,15 @@ public interface SysUserMapper {
     List<SysUser> selectByIds(@Param("ids") List<Long> ids);
 
     /**
+     * 选人搜索（V18）：按姓名 / 登录名模糊，只返回在职在用账号，轻量字段。
+     *
+     * @param keyword 姓名 / 登录名模糊（必传，服务端兜底空串返回空）
+     * @param limit   条数上限（服务端钳制 ≤50）
+     */
+    List<SysUser> searchActive(@Param("keyword") String keyword,
+                               @Param("limit") int limit);
+
+    /**
      * 按登录名取口令哈希（{@code password} 列，BCrypt 密文）。
      *
      * <p>与 kpi-360 一致：共享表 {@code sys_user.password} 存的就是 BCrypt
