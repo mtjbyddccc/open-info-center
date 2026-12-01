@@ -577,28 +577,101 @@ flowchart LR
 ---
 
 ## 10. 运维审计
-需求分析：
-数据库审计客户端左侧SQL工作台那块区域新增运维审计模块，该功能为了给运维人员直接用高权限账号操作数据库的操作留痕，比如需要刷新销售记录相关广告费，该操作可能就是一段描述没有SQL语句的验证，然后我这边需要留痕做一个日志方便以后追责，需要你对已有的审计表看下能否结合。如果不能的话就需要设计新的物理表。
-运维人员在运维审计模块申请
-新建表 ops_operation_log
-新增opsaudit 同时也需要工单审核那一套，目前的话可以简单点，提交的话user就可以提交申请但是审核人必须是至少一个opsaudit
-保留期暂时不限制
-你再评审下
+
+> **版本** V1.0（2026-11-30 定稿）｜ **状态** ✅ 后端已实现并冒烟通过（V14）｜ **实现契约** [`db_design/08 域 §1`](db_design/08-运维审计与口径审计域.md)
+
+### 10.1 需求背景
+
+生产库的应急操作（如「刷新销售记录相关广告费」）通常由运维人员用**高权限账号**直接执行，这类操作有两个特征：
+
+- 载体是**自然语言描述**，很多根本没有 SQL 语句，也定位不到具体数据库；
+- 不经过平台工单链路，出了问题**无据可查**。
+
+因此需要在 SQL 工作台区域新增**运维审计模块**：运维人员主动报备，平台留痕日志，方便日后追责。
+
+### 10.2 需求决策（已拍板）
+
+| 决策点 | 结论 |
+|---|---|
+| 复用还是新表 | **新物理表 `ops_operation_log`**——现有审计三表的写入方是服务端权威（append-only），运维报备的第一手来源是人，语义与保留策略均不同 |
+| 申请入口 | 运维人员在运维审计模块发起申请（表单：标题 + 描述 + 可选 SQL / 目标库 / 操作时间 / 关联工单号） |
+| 审核链路 | **复用工单审核那一套**：生成 `biz_type='OPS'` 工单，固定 `minApprovers=1`，无 Owner 要求，无执行环节 |
+| 提交资格 | USER 即可提交申请 |
+| 审核资格 | 审核人**至少 1 名且必须持 `opsaudit` 权限**（候选 = 全平台持 `opsaudit` 者，不按库配池——内容凭描述，定位不到库） |
+| 保留期 | 暂不限制 |
+| 新权限点 | **`opsaudit`**（运维审计审核与查看）；同时预埋 `governance`（口径审计用，见 §11） |
+
+### 10.3 交付状态
+
+| 项 | 状态 |
+|---|---|
+| V14 迁移（建表 + 权限种子） | ✅ |
+| 4 个接口（apply / 列表 / 详情 / 审核人候选） | ✅ |
+| 会签通过 → 自动归档（含审批快照，幂等） | ✅ 冒烟实测通过 |
+
 ---
-## 11.口径审计
-需求分析：
-数据库审计客户端左侧SQL工作台区域新增口径审计模块，该功能为了让技术人员修改口径后能够及时反映在数据治理相关表里并且同步到openmetadata数据治理平台。目前我们的指标规范数据是例如
-指标名称	存储位置	来源库	来源表	指标类型	owner	域	聚合类型	计量单位	更新周期	指标描述	业务缩写(派生/衍生=维度缩写_原子指标)	分析维度	计算公式	过滤条件	指标来源表	依赖字段	适用场景	反面口径	指标状态									
-大存储层库位	192.168.3.91	dws	dws_inv_main_wh_detail_d	派生指标	dhy	inv	Sum	Count	Day	存储层大尺寸的空库位	big_loc	wh	sum(1)	LocationType = 2 and LocationSizeType=1		LocationType，LocationSizeType	仓储	财务	active									
-要求：
-指标类型分为：原子指标，派生指标，衍生指标
-聚合类型分为：Average，Count，Max，Median，Min，Mo后者de，Other，Percentage，Ratio，Standard Deviation，Variance，Sum
-计量单位分为：Count，Dollars，Events，Percentage，Requests，Size，Timestamp，Transactions,无单位，标识，编号
-更新周期分为：Day，Second，Minute，Hour，Week，Month，Quarter，Year
-服务状态分为：active，draft，deprecated
 
-后续需要根据该表内容对openmetadata的指标部分做更改，其中描述部分展示，目前openmetadata部分的内容请参考E:\Gitlabprojects\Myproject\OpenMetaData下的om_metrics,om_metrics_columns,om_metrics_domain,om_metrics_lineage,om_metrics_tags
+## 11. 口径审计
 
-放在center_security，需要满足创建指标，修改指标，删除指标的功能
-同步方式我的想法是审计日志产生和修改OM是一条线做的，例如A要修改口径，口径修改后center_security留下审计表，同时会根据审计表gov_metric对口径进行更改，对om的操作可以异步，需要在前端显示一个状态，例如正在上传OM，上传成功。
-需求我想都在一个服务里，然后在这个项目页面申请了，同时后台对OM操作，数据安全页面能够反映当前口径修改状态，
+> **版本** V1.0（2026-12-01 定稿）｜ **状态** ✅ 后端已实现并冒烟通过（V15）｜ **实现契约** [`db_design/08 域 §2`](db_design/08-运维审计与口径审计域.md)
+
+### 11.1 需求背景
+
+技术人员在本模块维护**指标口径台账**（原子 / 派生 / 衍生指标），实现两个目标：
+
+1. 口径修改**及时反映**在数据治理相关表（平台库 `center_security` 的 `gov_metric`，单一可信源）；
+2. **异步同步到 OpenMetadata 数据治理平台**——后台对 OM 的操作走异步，前端显示状态（如「正在上传 OM」「上传成功」），全部在 open-info-center 一个服务内完成。
+
+### 11.2 指标规范字段（19 列台账）
+
+| 字段 | 样例 |
+|---|---|
+| 指标名称 | 大存储层库位 |
+| 存储位置 | 192.168.3.91 |
+| 来源库 / 来源表 | dws / dws_inv_main_wh_detail_d |
+| 指标类型 | 派生指标 |
+| owner | dhy |
+| 域 | inv |
+| 聚合类型 | Sum |
+| 计量单位 | Count |
+| 更新周期 | Day |
+| 指标描述 | 存储层大尺寸的空库位 |
+| 业务缩写（派生/衍生 = 维度缩写_原子指标） | big_loc |
+| 分析维度 | wh |
+| 计算公式 | sum(1) |
+| 过滤条件 | LocationType = 2 and LocationSizeType=1 |
+| 指标来源表 / 依赖字段 | — / LocationType，LocationSizeType |
+| 适用场景 / 反面口径 | 仓储 / 财务 |
+| 指标状态 | active |
+
+### 11.3 枚举字典（服务端强校验，字面值与 OpenMetadata entity 严格一致）
+
+| 字段 | 取值 |
+|---|---|
+| 指标类型（3） | 原子指标 `atomic` · 派生指标 `derived` · 衍生指标 `derivative` |
+| 聚合类型（12） | `Average` `Count` `Max` `Median` `Min` `Mode` `Other` `Percentage` `Ratio` `StandardDeviation` `Variance` `Sum` |
+| 计量单位（10） | `Count` `Dollars` `Events` `Percentage` `Requests` `Size` `Timestamp` `Transactions` `None`（无单位） `Other`（自定义单位，如 标识 / 编号 → `custom_unit` 必填） |
+| 更新周期（8） | `Day` `Second` `Minute` `Hour` `Week` `Month` `Quarter` `Year` |
+| 指标状态（3） | `active` · `draft` · `deprecated` |
+
+### 11.4 OM 同步机制（用户拍板口径）
+
+- 台账增删改 → 同事务留审计（字段级前后值）→ **事务提交后单线程异步推送 OM**（失败不阻塞台账）；
+- 同步状态回写 `synced_to_om`：`0 未同步 / 2 上传中 / 1 已同步 / 3 失败（可手动重推）`，前端「同步状态」列展示；
+- OM 地址与 Bot Token 走环境变量（`INFOCENTER_OM_HOST` / `INFOCENTER_OM_TOKEN`），**未配置时推送静默跳过**，台账功能完整可用；
+- 推送实现：Java RestClient 直推 OM REST API，字段映射严格对齐 `OpenMetaData/om_metrics/fds/pusher.py`（含 description JSON-PATCH 兜底——OM 对已有实体的 PUT 不回写 description）。
+
+### 11.5 OM 侧参考
+
+OpenMetadata 指标部分的现有内容参考 `E:\Gitlabprojects\Myproject\OpenMetaData` 下五包：
+`om_metrics`（指标定义）· `om_metrics_columns` · `om_metrics_domain` · `om_metrics_lineage`（血缘）· `om_metrics_tags`（标签）。
+本期只推指标主体；域/标签/血缘关联二期对齐。
+
+### 11.6 实现进度
+
+| 项 | 状态 |
+|---|---|
+| V15 迁移（gov_metric） | ✅ |
+| 5 个接口（分页 / 详情 / 新增 / 修改 / 删除 + 手动重推，权限点 `governance`） | ✅ |
+| 审计留痕（METRIC_CREATE / METRIC_CHANGE / METRIC_DELETE，字段级前后值） | ✅ 冒烟实测通过 |
+| OM 推送器（create_or_update + PATCH 兜底 + 硬删幂等） | ✅ 代码就绪，真环境联调待配 token |
