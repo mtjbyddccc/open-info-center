@@ -1,6 +1,6 @@
 # InfoCenter 接口文档（Phase 2 扩展）
 
-> **版本** V1.3 ｜ **日期** 2026-11-24 ｜ **状态** 已全部实现（Phase 1 全部 + Phase 2 各域 + 管理台 22 接口；各文件头部有逐域实现说明）
+> **版本** V1.4 ｜ **日期** 2026-12-01 ｜ **状态** 已全部实现（Phase 1 全部 + Phase 2 各域 + 管理台 22 接口；各文件头部有逐域实现说明）
 > **认证已切换**：账号密码登录（`POST /auth/login`，BCrypt 比对共享表 `sys_user.password`），
 > 企微扫码链路（wecom/callback / exchange / dev-login）已于 2026-11-12 移除——见 [`openapi.yaml`](openapi.yaml)。
 > **已实现接口**见 [`openapi.yaml`](openapi.yaml) + Swagger UI（`/swagger-ui.html`，local profile）。
@@ -24,8 +24,9 @@ Phase 1 只打通了「登录 → 看到数据源」。Phase 2 要打通完整�
 | 导出管控 | [03-query-export.md](03-query-export.md) §3 | 3 | `audit_export_log` + `ticket(EXPORT)` |
 | 审计检索 + 批量补报 | [04-audit.md](04-audit.md) | 4 | `audit_query_log` `audit_change_log` `audit_export_log` |
 | 管理台（用户/角色/授权/数据源/审核人/策略矩阵/敏感表分级） | [05-admin.md](05-admin.md) | 22 | 15 张表全部 |
+| 运维操作报备 + 指标口径台账 | [06-ops-gov.md](06-ops-gov.md) | 9 | `ops_operation_log` `gov_metric` |
 
-> **实现进度（2026-11-24）**：✅ **40 个接口全部实现**——Phase 1 全部（login/refresh/logout/me/ping/datasources）+ 工单域 11 + 查询/导出域 6 + 审计 4 + 管理台 22（含 V1.3 敏感表分级 4 个，`AdminSecLevelController`）。各文件头部有逐域清单与实现差异说明。
+> **实现进度（2026-12-01）**：✅ **50 个接口全部实现**（含 V14 运维审计 4 个 + V15 口径台账 6 个）——Phase 1 全部（login/refresh/logout/me/ping/datasources）+ 工单域 11 + 查询/导出域 6 + 审计 4 + 管理台 22（含 V1.3 敏感表分级 4 个，`AdminSecLevelController`）。各文件头部有逐域清单与实现差异说明。
 
 > **每个接口都能对应到页面操作**：契约 → 页面 → 需求 FR 的对照见各文件末尾的 FR 对照表。
 
@@ -72,10 +73,11 @@ Phase 1 只打通了「登录 → 看到数据源」。Phase 2 要打通完整�
 | [03-query-export.md](03-query-export.md) | 工作台查询 + 导出管控（6 个接口） |
 | [04-audit.md](04-audit.md) | 审计检索 + 批量补报（4 个接口；导出上报与 03 §3.2 同接口不重复计） |
 | [05-admin.md](05-admin.md) | 管理台（22 个接口，V1.3 含敏感表分级 4 个） |
+| [06-ops-gov.md](06-ops-gov.md) | 运维操作报备（4）+ 指标口径台账与 OM 同步（5） |
 
 > **格式说明**：Phase 2 各域契约用 **Markdown** 而非 YAML——字段表里能直接写「必填 / 取值 / 服务端动作 / 失败语义」，评审效率高于纯 YAML；待阶段 3 判定内核定稿后，再统一定义为 OpenAPI YAML（届时以本目录 md 为翻译底稿）。字段名 / 枚举字面值 / 错误码均已按 DDL 与 Java 枚举核对，可直接对照实现。
 
-## 6. 接口总表（40 个；✅=已实现 ⏳=契约先行）
+## 6. 接口总表（50 个；✅=已实现 ⏳=契约先行）
 
 | # | 方法 | 路径 | 鉴权 | 权限点 | 状态 | 契约 |
 |---|---|---|---|---|---|---|
@@ -126,6 +128,18 @@ Phase 1 只打通了「登录 → 看到数据源」。Phase 2 要打通完整�
 | 38 | POST | `/api/v1/admin/sec-table-levels` | Bearer | `cfg` | ✅ | [05 §7.2](05-admin.md#72-新增) |
 | 39 | PUT | `/api/v1/admin/sec-table-levels/{id}` | Bearer | `cfg` | ✅ | [05 §7.3](05-admin.md#73-编辑) |
 | 40 | PUT | `/api/v1/admin/sec-table-levels/{id}/status` | Bearer | `cfg` | ✅ | [05 §7.4](05-admin.md#74-启停) |
+| **运维操作报备（V14）** | | | | | |
+| 41 | POST | `/api/v1/ops-audit/apply` | Bearer | `submit` | ✅ | [06 §1.2](06-ops-gov.md#12-提交申请) |
+| 42 | GET | `/api/v1/ops-audit` | Bearer | `audit` | ✅ | [06 §1.3](06-ops-gov.md#13-留痕清单) |
+| 43 | GET | `/api/v1/ops-audit/{id}` | Bearer | `audit` | ✅ | [06 §1.4](06-ops-gov.md#14-留痕详情) |
+| 44 | GET | `/api/v1/ops-audit/auditors` | Bearer | `submit` | ✅ | [06 §1.5](06-ops-gov.md#15-审核人候选) |
+| **指标口径台账（V15）** | | | | | |
+| 45 | GET | `/api/v1/gov/metrics` | Bearer | `governance` | ✅ | [06 §2.3](06-ops-gov.md#23-分页检索) |
+| 46 | GET | `/api/v1/gov/metrics/{id}` | Bearer | `governance` | ✅ | [06 §2.4](06-ops-gov.md#24-详情) |
+| 47 | POST | `/api/v1/gov/metrics` | Bearer | `governance` | ✅ | [06 §2.5](06-ops-gov.md#25-新增) |
+| 48 | PUT | `/api/v1/gov/metrics/{id}` | Bearer | `governance` | ✅ | [06 §2.6](06-ops-gov.md#26-修改) |
+| 49 | DELETE | `/api/v1/gov/metrics/{id}` | Bearer | `governance` | ✅ | [06 §2.7](06-ops-gov.md#27-删除) |
+| 50 | POST | `/api/v1/gov/metrics/{id}/resync` | Bearer | `governance` | ✅ | [06 §2.8](06-ops-gov.md#28-手动重推-om) |
 
 > **实现差异说明**（以当前代码 `AdminController` / `AdminDatasourceController` / `AdminPolicyController` / `AdminSecLevelController` / `AuditController` 为准）：
 > - 审计检索的 `source` 过滤 `query-logs` 支持实现；`export-logs` 暂未暴露 `fileSha256` 精确过滤参数（契约预留，`idx_fingerprint` 索引已在）；
