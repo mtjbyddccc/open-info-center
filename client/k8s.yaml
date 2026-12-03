@@ -1,0 +1,47 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: name_holder
+  namespace: namespace_holder
+  annotations:
+    kubesphere.io/description: INFO-CENTER-前端
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: name_holder
+  template:
+    metadata:
+      labels:
+        app: name_holder
+    spec:
+      containers:
+        - name: name_holder
+          image: image_holder
+          readinessProbe:
+            httpGet:
+              port: 80
+              path: /
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 80
+          resources:
+            limits:
+              memory: "100Mi"
+            requests:
+              memory: "20Mi"
+      terminationGracePeriodSeconds: 60
+      schedulerName: crane-scheduler
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: name_holder
+  namespace: namespace_holder
+spec:
+  selector:
+    app: name_holder
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 80
