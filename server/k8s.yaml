@@ -26,6 +26,9 @@ spec:
             requests:
               cpu: 100m
               memory: "1Gi"
+          envFrom:
+            - configMapRef:
+                name: info-center-config
           env:
             - name: MODULE
               value: name_holder
