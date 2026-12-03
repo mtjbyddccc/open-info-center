@@ -18,7 +18,7 @@ spec:
           image: image_holder
           imagePullPolicy: Always
           ports:
-            - containerPort: 8080
+            - containerPort: 8099
           resources:
             limits:
               cpu: 4
@@ -57,6 +57,6 @@ spec:
     app: name_holder
   ports:
     - protocol: TCP
-      port: 80
-      targetPort: 80
+      port: 8099
+      targetPort: 8099
   type: ClusterIP
