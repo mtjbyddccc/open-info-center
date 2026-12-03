@@ -1,0 +1,59 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: name_holder
+  namespace: namespace_holder
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: name_holder
+  template:
+    metadata:
+      labels:
+        app: name_holder
+    spec:
+      containers:
+        - name: name_holder
+          image: image_holder
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8080
+          resources:
+            limits:
+              cpu: 4
+              memory: "4Gi"
+            requests:
+              cpu: 100m
+              memory: "1Gi"
+          env:
+            - name: MODULE
+              value: name_holder
+            - name: TZ
+              value: Asia/Shanghai
+            - name: JAVA_OPTS
+              value: -Xms1024M -Xmx2048M   
+          volumeMounts:
+            - name: app-log-volume
+              mountPath: /app/runs/weekly
+      volumes:
+        - name: app-log-volume
+          hostPath:
+            path: /data/logs/namespace_holder/name_holder
+            type: DirectoryOrCreate
+      terminationGracePeriodSeconds: 60
+      schedulerName: crane-scheduler
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: name_holder
+  namespace: namespace_holder
+spec:
+  selector:
+    app: name_holder
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 80
+  type: ClusterIP
