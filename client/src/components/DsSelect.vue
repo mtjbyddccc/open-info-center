@@ -142,9 +142,17 @@ function onDocDown(e: MouseEvent) {
   closePanel()
 }
 
-/** 页面滚动/缩放时位置会失效，直接收起比错位浮着更不容易误点 */
-function onViewportChange() {
-  if (open.value) closePanel()
+/**
+ * 页面滚动 / 缩放时位置会失效，直接收起比错位浮着更不容易误点。
+ *
+ * <p><b>但必须放过「浮层自身的滚动」</b>：scroll 是捕获阶段挂在 window 上的，
+ * 浮层内部滚动也会冒到这里 —— 不判断的话长列表一滚就收起（表现成不能滚动）。
+ */
+function onViewportChange(e: Event) {
+  if (!open.value) return
+  const t = e.target
+  if (t instanceof Node && panel.value?.contains(t)) return
+  closePanel()
 }
 
 onMounted(() => {

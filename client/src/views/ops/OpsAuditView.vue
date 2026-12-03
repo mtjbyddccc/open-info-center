@@ -3,7 +3,7 @@
  * OpsAuditView · 运维审计（V14，运维操作报备）
  *
  * 链路（契约见 `server/api/06-ops-gov.md` §1）：
- *  - 提交报备 = 生成 `biz_type='OPS'` 工单，走既有会签（审核人从全平台持 opsaudit 者中勾选）；
+ *  - 提交报备 = 生成 `biz_type='OPS'` 工单，走既有会签（审核人从管理台配置的**平台级运维审核池**中勾选）；
  *  - 会签全部通过 → 服务端自动归档到 `ops_operation_log`，本页可见；
  *  - OPS 工单**没有执行环节**，审批通过即留痕完成。
  *
@@ -18,6 +18,7 @@ import MultiSelect, { type MultiSelectOption } from '@/components/MultiSelect.vu
 import Pager from '@/components/Pager.vue'
 import SqlBlock from '@/components/SqlBlock.vue'
 import dsApi, { type DsView } from '@/api/ds'
+import { pyOf } from '@/core/pinyin'
 import opsAuditApi, {
   type OpsApproverSnapshot,
   type OpsAuditorOption,
@@ -176,11 +177,15 @@ const form = ref({
 })
 
 const auditorOptions = computed<MultiSelectOption[]>(() =>
-  auditors.value.map((a) => ({
-    value: a.userId,
-    label: a.name || a.username,
-    sub: a.username,
-  })),
+  auditors.value.map((a) => {
+    const py = pyOf(a.name || a.username)
+    return {
+      value: a.userId,
+      label: a.name || a.username,
+      sub: a.username,
+      py: `${py.ini} ${py.full}`,
+    }
+  }),
 )
 
 /** MultiSelect 用数组 v-model */
@@ -419,12 +424,14 @@ async function submitApply() {
       <div class="field">
         <label>
           审核人 <span class="req">*</span>
-          <span style="color: var(--text-3); margin-left: 6px">（全平台持「运维审计」权限者；不能选自己）</span>
+          <span style="color: var(--text-3); margin-left: 6px">（平台级运维审核池成员；不能选自己）</span>
         </label>
         <MultiSelect
           v-model="pickedAuditorPick"
           :options="auditorOptions"
-          :empty-text="auditorsLoading ? '加载中…' : '暂无可选审核人（需先配置 opsaudit 权限）'"
+          :searchable="true"
+          search-placeholder="输入姓名 / 拼音 / 首字母"
+          :empty-text="auditorsLoading ? '加载中…' : '运维审核池为空（管理台 → 审核人配置 → 平台级审核池添加）'"
           placeholder="请选择审核人"
         />
         <div v-if="form.auditorUserIds.length" style="font-size: 11.5px; color: var(--text-3); margin-top: 4px">

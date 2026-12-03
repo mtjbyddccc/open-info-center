@@ -156,6 +156,9 @@ public class GovMetricService {
     /** 提交「新增指标」审核工单 */
     @Transactional
     public TicketView applyCreate(LoginUser me, GovMetric req, List<Long> auditorUserIds) {
+        if (req == null) {
+            throw new BizException(ErrorCode.INVALID_PARAM, "指标内容不能为空（请求体需为 {metric:{...}, auditorUserIds:[]}）");
+        }
         validate(req, null);
         if (govMetricMapper.selectByName(req.getMetricName().trim()) != null) {
             throw new BizException(ErrorCode.INVALID_PARAM, "指标已存在：" + req.getMetricName().trim());
@@ -168,6 +171,9 @@ public class GovMetricService {
     @Transactional
     public TicketView applyUpdate(LoginUser me, Long id, GovMetric req, List<Long> auditorUserIds) {
         GovMetric before = requireRow(id);
+        if (req == null) {
+            throw new BizException(ErrorCode.INVALID_PARAM, "指标内容不能为空（请求体需为 {metric:{...}, auditorUserIds:[]}）");
+        }
         validate(req, id);
         GovMetric byName = govMetricMapper.selectByName(req.getMetricName().trim());
         if (byName != null && !byName.getId().equals(id)) {
@@ -293,10 +299,12 @@ public class GovMetricService {
                     return; // 幂等：已存在（重复触发）跳过
                 }
                 govMetricMapper.insert(row);
+                // ⚠️ recordConfig 参数顺序：…, fromValue, toValue, detail, extra, operator
+                // detail 必须在 extra 之前；把文案写成 extra 会被 JSON 列拒掉（整条审计丢）
                 auditService.recordConfig(AuditCategory.DATASOURCE, "METRIC_CREATE", AuditBizType.DATASOURCE,
                         row.getId(), row.getMetricName(), row.getDsId(), null,
-                        null, row.getStatus(), null,
-                        "口径审核通过（工单 " + t.getTicketNo() + "），自动落库：" + toJson(extraOf(row)), null);
+                        null, row.getStatus(),
+                        "口径审核通过（工单 " + t.getTicketNo() + "），自动落库：" + toJson(extraOf(row)), null, null);
                 schedulePush(row.getId());
             }
             case "UPDATE" -> {
@@ -310,9 +318,9 @@ public class GovMetricService {
                 govMetricMapper.update(row);
                 auditService.recordConfig(AuditCategory.DATASOURCE, "METRIC_CHANGE", AuditBizType.DATASOURCE,
                         metricId, row.getMetricName(), row.getDsId(), null,
-                        before.getStatus(), row.getStatus(), null,
+                        before.getStatus(), row.getStatus(),
                         "口径审核通过（工单 " + t.getTicketNo() + "），自动更新：{from="
-                                + toJson(extraOf(before)) + ", to=" + toJson(extraOf(row)) + "}", null);
+                                + toJson(extraOf(before)) + ", to=" + toJson(extraOf(row)) + "}", null, null);
                 schedulePush(metricId);
             }
             case "DELETE" -> {
@@ -324,8 +332,8 @@ public class GovMetricService {
                 govMetricMapper.deleteById(metricId);
                 auditService.recordConfig(AuditCategory.DATASOURCE, "METRIC_DELETE", AuditBizType.DATASOURCE,
                         metricId, before.getMetricName(), before.getDsId(), null,
-                        before.getStatus(), "DELETED", null,
-                        "口径审核通过（工单 " + t.getTicketNo() + "），自动删除：" + toJson(extraOf(before)), null);
+                        before.getStatus(), "DELETED",
+                        "口径审核通过（工单 " + t.getTicketNo() + "），自动删除：" + toJson(extraOf(before)), null, null);
                 // OM 侧删除也异步（失败不影响台账；可经 resync 思路后续补删）
                 if (pushService.isEnabled()) {
                     try {

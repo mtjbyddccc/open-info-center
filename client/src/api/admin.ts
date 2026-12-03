@@ -66,11 +66,12 @@ export interface GrantItem {
 
 export interface DsAuditorItem {
   id: number
+  /** 0 = 平台级审核池（运维/口径），>0 = 数据源审核池 */
   dsId: number
   userId: number
   userName?: string | null
   deptName?: string | null
-  /** AUDITOR / OWNER */
+  /** AUDITOR / OWNER（数据源池） / OPSAUDIT（平台·运维审核） / CALIBER（平台·口径审核） */
   auditorKind: string
   isActive: boolean
 }
@@ -109,9 +110,17 @@ export interface GrantUpsertItem {
 
 export interface AuditorUpsertItem {
   userId: number
-  /** AUDITOR / OWNER */
+  /** AUDITOR / OWNER（数据源池） / OPSAUDIT / CALIBER（平台级池 dsId=0） */
   auditorKind: string
   isActive?: boolean
+}
+
+/** 选人搜索的精简结果（`GET /admin/users/search`，在职在用） */
+export interface AdminSearchUser {
+  userId: number
+  username: string
+  name: string | null
+  deptName: string | null
 }
 
 /** 数据源凭证明细（**不含口令**，口令入库后不可读） */
@@ -323,6 +332,18 @@ export const adminApi = {
     return request<PageResult<AdminUserItem>>(`/admin/users${qs(params)}`)
   },
 
+  /**
+   * 选人搜索（V1.6）：按姓名 / 登录名模糊匹配在职在用账号。
+   *
+   * <p>选人下拉已改为「一次拉全量 + 前端本地模糊（含拼音）」（见 `core/pinyin.ts`），
+   * 本接口保留给需要服务端检索的调用方。
+   */
+  searchUsers(keyword: string, limit = 20): Promise<AdminSearchUser[]> {
+    const kw = keyword.trim()
+    if (!kw) return Promise.resolve([])
+    return request<AdminSearchUser[]>(`/admin/users/search${qs({ keyword: kw, limit })}`)
+  },
+
   /** 管理员预建档（唯一建档入口） */
   createUser(payload: {
     username: string
@@ -526,6 +547,16 @@ export const adminApi = {
   },
 
   /* ---- §5 审核人候选池 ---- */
+
+  /**
+   * 审核人候选人：**在职 + 已分配角色**的人（一次请求全量返回）。
+   *
+   * <p>选人下拉不再自己分页拉 `/admin/users`（1500+ 人 = 8 个请求 + 每页 N+1），
+   * 直接拿这个接口的候选（没角色 = 没权限点，加进审核池也履职不了，本来就不该出现）。
+   */
+  listAuditorCandidates(): Promise<AdminUserItem[]> {
+    return request<AdminUserItem[]>('/admin/auditor-candidates')
+  },
 
   /** 查看候选池（含已停用） */
   listAuditors(dsId: number): Promise<DsAuditorItem[]> {

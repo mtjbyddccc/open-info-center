@@ -79,11 +79,13 @@ const myApprover = computed(() => {
 const canApprove = computed(
   () => !!t.value && t.value.status === 'PENDING' && myApprover.value?.status === 'PENDING',
 )
-/** 运维报备（OPS）没有执行环节：审批通过即归档留痕，不能再点「立即执行」 */
+/** 运维报备（OPS）/ 口径审核（CALIBER）没有执行环节：审批通过即完成，不能再点「立即执行」 */
 const isOps = computed(() => t.value?.bizType === 'OPS')
+const isCaliber = computed(() => t.value?.bizType === 'CALIBER')
+const isAuditOnly = computed(() => isOps.value || isCaliber.value)
 /** 待执行（APPROVED）可执行；执行失败（FAILED）允许提交人直接重试，无需重新审批 */
 const canExecute = computed(
-  () => !!t.value && !isOps.value && ['APPROVED', 'FAILED'].includes(t.value.status) && isSubmitter.value,
+  () => !!t.value && !isAuditOnly.value && ['APPROVED', 'FAILED'].includes(t.value.status) && isSubmitter.value,
 )
 const canCancel = computed(
   () => !!t.value && ['PENDING', 'APPROVED'].includes(t.value.status) && isSubmitter.value,
@@ -97,13 +99,24 @@ const statusOf = (s?: string | null) => (s && TICKET_STATUS[s]) || { t: s || '�
 /**
  * 状态展示。
  *
- * <p>OPS 报备工单审批通过后没有「待执行」环节（已归档留痕），
- * 沿用通用 APPROVED 文案会让提交人以为还需要点执行，这里单独收敛。
+ * <p>OPS 报备审批通过 = 已归档留痕；CALIBER 口径审核通过 = 已自动落库生效——
+ * 两者都没有「待执行」环节，沿用通用 APPROVED 文案会让人以为还需要点执行。
  */
 const statusBadge = computed(() => {
-  if (isOps.value && t.value?.status === 'APPROVED') return { t: '已归档', c: 'green' }
+  if (t.value?.status === 'APPROVED') {
+    if (isOps.value) return { t: '已归档', c: 'green' }
+    if (isCaliber.value) return { t: '已生效', c: 'green' }
+  }
   return statusOf(t.value?.status)
 })
+/** 流转记录里的状态文案：OPS / CALIBER 审批通过就是终态，不能显示成「待执行」 */
+const flowStatusOf = (s?: string | null) => {
+  if (s === 'APPROVED') {
+    if (isOps.value) return { t: '已归档', c: 'green' }
+    if (isCaliber.value) return { t: '已生效', c: 'green' }
+  }
+  return statusOf(s)
+}
 const classOf = (s?: string | null) => (s && STMT_CLASS[s]) || { t: s || '—', c: 'gray' }
 const execOf = (s?: string | null) => (s && EXEC_STATUS[s]) || { t: s || '—', c: 'gray' }
 const approverOf = (s?: string | null) => (s && APPROVER_STATUS[s]) || { t: s || '—', c: 'gray' }
@@ -262,6 +275,13 @@ async function doRevoke() {
             运维报备工单<b>没有执行环节</b>，无需点击执行。
           </div>
         </div>
+        <div v-else-if="t.status === 'APPROVED' && isCaliber" class="hit-strip hit" style="margin-bottom: 0">
+          <span class="ic">✓</span>
+          <div>
+            审核已全部通过，本次指标口径已<b>自动落库生效</b>，并正在异步推送 OpenMetadata。
+            口径审核工单<b>没有执行环节</b>，无需点击执行。
+          </div>
+        </div>
         <div v-else-if="t.status === 'APPROVED'" class="hit-strip hit" style="margin-bottom: 0">
           <span class="ic">✓</span>
           <div>
@@ -293,6 +313,15 @@ async function doRevoke() {
               <div class="card-body" style="font-size: 12.5px; line-height: 1.7; color: var(--text-2)">
                 本条为运维操作报备工单，操作内容见下方「变更原因」。
                 审批通过后自动归档到「运维审计」模块；如需查看操作留痕，请前往该模块检索本工单号。
+              </div>
+            </div>
+            <!-- 口径审核（CALIBER）：审批通过后由服务端自动落库 + 推 OM，无 SQL 执行 -->
+            <div v-else-if="isCaliber" class="card">
+              <div class="card-title">指标口径交叉审核 <span class="sub">通过后自动落库并推 OM，无执行环节</span></div>
+              <div class="card-body" style="font-size: 12.5px; line-height: 1.7; color: var(--text-2)">
+                本条为指标口径审核工单（新增 / 修改 / 删除）。审批通过后服务端自动写入台账、
+                写字段级审计并异步推送 OpenMetadata；驳回则数据不变。
+                变更明细：{{ t.reason || '—' }}
               </div>
             </div>
             <div v-else class="card">
@@ -364,7 +393,7 @@ async function doRevoke() {
                         <template v-if="f.operatorName"> · {{ f.operatorName }}</template>
                         <template v-else> · 系统</template>
                         <template v-if="f.fromValue || f.toValue">
-                          　{{ statusOf(f.fromValue).t }} → {{ statusOf(f.toValue).t }}
+                          　{{ flowStatusOf(f.fromValue).t }} → {{ flowStatusOf(f.toValue).t }}
                         </template>
                       </span>
                       <div v-if="f.detail" class="note">{{ f.detail }}</div>
@@ -462,6 +491,9 @@ async function doRevoke() {
                   <template v-if="isOps">
                     会签规则：须全部通过才归档留痕；任一驳回即终态，其余审核人转为已跳过。
                   </template>
+                  <template v-else-if="isCaliber">
+                    会签规则：须全部通过才自动落库；任一驳回即终态，其余审核人转为已跳过。
+                  </template>
                   <template v-else>
                     会签规则：须全部通过才进入「待执行」；任一驳回即终态，其余审核人转为已跳过。
                   </template>
@@ -481,6 +513,7 @@ async function doRevoke() {
         {{ t.ticketNo }} · {{ t.title }}　
         <span class="badge" :class="'b-' + classOf(t.stmtClass).c">{{ classOf(t.stmtClass).t }}</span>
         <template v-if="isOps">运维操作报备 · 审批通过即归档留痕</template>
+        <template v-else-if="isCaliber">指标口径审核 · 通过后自动落库并推 OM</template>
         <template v-else>共 {{ t.sqls.length }} 条语句</template>
       </div>
       <div class="field" style="margin-bottom: 8px">
@@ -499,6 +532,7 @@ async function doRevoke() {
       <div style="color: var(--text-3); font-size: 12px">
         会签模式：须<b>全部</b>审核人通过；<b>任一驳回即终态</b>。
         <template v-if="isOps">审批通过后自动归档到运维留痕，<b>无执行环节</b>。</template>
+        <template v-else-if="isCaliber">审批通过后自动落库并推送 OpenMetadata，<b>无执行环节</b>。</template>
         <template v-else>全部通过后工单进入「待执行」，由提交人在客户端点击执行。</template>
       </div>
       <template #footer>

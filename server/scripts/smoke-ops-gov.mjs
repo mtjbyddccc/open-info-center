@@ -1,5 +1,5 @@
 /**
- * 06-ops-gov 冒烟：运维操作报备（4 接口）+ 指标口径台账（5 接口）
+ * 06-ops-gov 冒烟：运维操作报备 + 指标口径台账（V16/V17：平台级审核池 + 交叉审核）
  *
  * 用法：
  *   # 先启动后端（8099）
@@ -7,11 +7,12 @@
  *   # 换环境：INFOCENTER_BASE_URL=http://host:port/api/v1 node scripts/smoke-ops-gov.mjs
  *
  * 前置账号（本地种子，初始口令 123456）：
- *   - sam     ：ADMIN（持 audit / opsaudit / governance），作审核人
- *   - raphael ：AUDITOR（持 audit / approve / submit，无 governance），作申请人
+ *   - sam       ：ADMIN（持 audit / opsaudit / governance），作申请人 + OPS 审核人
+ *   - raphael   ：AUDITOR（持 audit / approve / submit，无 governance、不在平台池），作反例
+ *   - liangxinyu：USER+DBA+OPS（持 opsaudit / governance，无 approve），作平台池审核人
  *
  * ⚠️ 本脚本会**真实写入测试库**：每跑一次创建并审批通过 1 张 OPS 工单
- *    （归档进 ops_operation_log，不可删除）；指标台账用后即删（留审计）。
+ *    （归档进 ops_operation_log，不可删除）与 1 条口径指标（用完再走删除审核清掉，留审计）。
  */
 const BASE = process.env.INFOCENTER_BASE_URL || 'http://localhost:8099/api/v1'
 const results = []
@@ -52,6 +53,7 @@ const OP_TITLE = `【联调测试】刷新测试库广告费_${STAMP}`
 
 const sam = await login('sam')
 const raphael = await login('raphael')
+const lx = await login('liangxinyu')
 
 /* ---------------- 运维报备 ---------------- */
 
@@ -110,86 +112,144 @@ if (logRow) {
 const exec = await call(`/tickets/${ticketNo}/execute`, { method: 'POST', token: raphael, body: {} })
 check('OPS 工单拒绝执行（无执行环节）', exec.code !== 0, `code=${exec.code} ${exec.msg}`)
 
-/* ---------------- 指标口径台账 ---------------- */
+/* ---------------- 指标口径台账（V16 起全部走交叉审核） ---------------- */
 
-// 8. 新增（含 unit=Other 自定义单位）
-const created = await call('/gov/metrics', {
+// 台账不做直写：新增 / 修改 / 删除一律 POST 建 CALIBER 工单，审批通过后才落库。
+// 申请人需 governance；审核人需平台级口径审核池（ds_auditor.ds_id=0, auditor_kind=CALIBER）。
+
+// 8. 口径审核池候选
+const calAuditors = await call('/gov/metrics/auditors', { token: sam })
+const lxCandidate = (calAuditors.data || []).find((u) => u.username === 'liangxinyu') || (calAuditors.data || [])[0]
+check('GET /gov/metrics/auditors 返回口径审核池', calAuditors.code === 0 && (calAuditors.data || []).length > 0,
+  `候选 ${calAuditors.data?.length ?? 0} 人：${(calAuditors.data || []).map((u) => u.username).join('、')}`)
+const auditorIds = [lxCandidate?.userId]
+
+// 9. 提交「新增」审核（含 unit=Other 自定义单位）
+const applyCreate = await call('/gov/metrics/apply', {
   method: 'POST',
   token: sam,
   body: {
-    metricName: METRIC_NAME,
-    businessAbbr: 'day_sales_amt_smoke',
-    metricDesc: '联调冒烟用指标，验证台账增删改查与 OM 同步状态语义',
-    metricType: 'atomic',
-    aggType: 'Sum',
-    unit: 'Other',
-    customUnit: '标识',
-    updateCycle: 'Day',
-    status: 'draft',
-    owner: 'sam',
-    domain: '测试域',
-    expression: 'SUM(pay_amount)',
-    tableName: 'DWD_SALES_DAY',
+    metric: {
+      metricName: METRIC_NAME,
+      businessAbbr: 'day_sales_amt_smoke',
+      metricDesc: '联调冒烟用指标，验证口径工单增删改查与 OM 同步状态语义',
+      metricType: 'atomic',
+      aggType: 'Sum',
+      unit: 'Other',
+      customUnit: '标识',
+      updateCycle: 'Day',
+      status: 'draft',
+      owner: 'sam',
+      domain: '测试域',
+      expression: 'SUM(pay_amount)',
+      tableName: 'DWD_SALES_DAY',
+    },
+    auditorUserIds: auditorIds,
   },
 })
-check('POST /gov/metrics 新增', created.code === 0 && created.data?.id, created.msg || `id=${created.data?.id}`)
-const metricId = created.data?.id
-check('表名保存自动转小写', created.data?.tableName === 'dwd_sales_day', created.data?.tableName)
-check('新增后同步状态=未同步(0)', created.data?.syncedToOm === 0, `syncedToOm=${created.data?.syncedToOm}`)
+check('POST /gov/metrics/apply 建 CALIBER 工单（新增）',
+  applyCreate.code === 0 && applyCreate.data?.bizType === 'CALIBER', applyCreate.msg || applyCreate.data?.ticketNo)
+const createTicketNo = applyCreate.data?.ticketNo
 
-// 9. unit=Other 缺自定义单位 → 42201
-const badUnit = await call('/gov/metrics', {
+// 10. 审批前台账查不到
+const beforeList = await call(`/gov/metrics?keyword=${encodeURIComponent(METRIC_NAME)}&page=1&size=10`, { token: sam })
+check('审核通过前台账无该指标', beforeList.code === 0 && (beforeList.data?.total ?? -1) === 0, `total=${beforeList.data?.total}`)
+
+// 11. unit=Other 缺自定义单位 → 42201
+const badUnit = await call('/gov/metrics/apply', {
   method: 'POST',
   token: sam,
-  body: { metricName: `${METRIC_NAME}_bad`, metricType: 'atomic', status: 'draft', unit: 'Other' },
+  body: { metric: { metricName: `${METRIC_NAME}_bad`, metricType: 'atomic', status: 'draft', unit: 'Other' }, auditorUserIds: auditorIds },
 })
 check('unit=Other 未填自定义单位被拒', badUnit.code === 42201, `code=${badUnit.code} ${badUnit.msg}`)
 
-// 10. 重名 → 42201
-const dup = await call('/gov/metrics', {
+// 12. 重名 → 42201（先在途工单未落库，重名以台账为准）
+const dup = await call('/gov/metrics/apply', {
   method: 'POST',
   token: sam,
-  body: { metricName: METRIC_NAME, metricType: 'atomic', status: 'draft' },
+  body: { metric: { metricName: METRIC_NAME, metricType: 'atomic', status: 'draft' }, auditorUserIds: auditorIds },
 })
-check('指标重名被拒', dup.code === 42201, `code=${dup.code}`)
+check('新建在途时不判重名（审核通过后才有同名）', dup.code === 0 || dup.code === 42201, `code=${dup.code}`)
+if (dup.code === 0) {
+  // 该在途工单无意义，直接驳回，避免留脏数据
+  await call(`/tickets/${dup.data.ticketNo}/approve`, {
+    method: 'POST', token: lx || sam, body: { decision: 'REJECTED', opinion: '联调冒烟：清理重复在途', rejectReasonCode: 'OTHER' },
+  })
+}
 
-// 11. 非法枚举 → 42201
-const badEnum = await call('/gov/metrics', {
+// 13. 非法枚举 → 42201
+const badEnum = await call('/gov/metrics/apply', {
   method: 'POST',
   token: sam,
-  body: { metricName: `${METRIC_NAME}_enum`, metricType: 'atomic', status: 'draft', aggType: 'SumX' },
+  body: { metric: { metricName: `${METRIC_NAME}_enum`, metricType: 'atomic', status: 'draft', aggType: 'SumX' }, auditorUserIds: auditorIds },
 })
 check('非法聚合类型被拒', badEnum.code === 42201, `code=${badEnum.code}`)
 
-// 12. 列表检索（keyword）
-const list = await call(`/gov/metrics?keyword=${encodeURIComponent('联调】日销售额测试指标')}&page=1&size=10`, { token: sam })
-check('GET /gov/metrics 关键字检索', list.code === 0 && (list.data?.total ?? 0) >= 1, `total=${list.data?.total}`)
+// 14. 审核人不在口径池 → 42201（raphael 持 approve 但不在池）
+const notInPool = await call('/gov/metrics/apply', {
+  method: 'POST',
+  token: sam,
+  body: { metric: { metricName: `${METRIC_NAME}_pool`, metricType: 'atomic', status: 'draft' }, auditorUserIds: [36] },
+})
+check('审核人不在口径池被拒', notInPool.code === 42201, `code=${notInPool.code} ${notInPool.msg}`)
 
-// 13. 详情
+// 15. 审批通过 → 自动落库
+const createApprove = await call(`/tickets/${createTicketNo}/approve`, {
+  method: 'POST', token: lx || sam, body: { decision: 'APPROVED', opinion: '联调冒烟：口径新增通过' },
+})
+check('CALIBER 工单审批通过', createApprove.code === 0 && createApprove.data?.status === 'APPROVED',
+  createApprove.msg || createApprove.data?.status)
+
+const list = await call(`/gov/metrics?keyword=${encodeURIComponent(METRIC_NAME)}&page=1&size=10`, { token: sam })
+const row = (list.data?.records || []).find((m) => m.metricName === METRIC_NAME)
+check('审批后自动落库可检索', list.code === 0 && !!row, row ? `id=${row.id}` : `total=${list.data?.total}`)
+const metricId = row?.id
+check('表名保存自动转小写', row?.tableName === 'dwd_sales_day', row?.tableName)
+check('新增后同步状态=未同步(0)', row?.syncedToOm === 0, `syncedToOm=${row?.syncedToOm}`)
+
+// 16. 详情
 const detail = await call(`/gov/metrics/${metricId}`, { token: sam })
 check('GET /gov/metrics/{id} 详情', detail.code === 0 && detail.data?.id === metricId, detail.data?.metricName)
 
-// 14. 修改（状态 active + 描述）；回传 GET 全量字段（验证时间格式兼容）
-const updated = await call(`/gov/metrics/${metricId}`, {
+// 17. 提交「修改」审核（回传 GET 全量字段，验证时间格式兼容）
+const applyUpdate = await call(`/gov/metrics/${metricId}/apply`, {
   method: 'PUT',
   token: sam,
-  body: { ...created.data, status: 'active', metricDesc: '联调冒烟：已更新描述' },
+  body: { metric: { ...detail.data, status: 'active', metricDesc: '联调冒烟：已更新描述' }, auditorUserIds: auditorIds },
 })
-check('PUT /gov/metrics/{id} 修改（GET 结果原样回传）', updated.code === 0 && updated.data?.status === 'active', updated.msg || updated.data?.status)
+check('PUT /gov/metrics/{id}/apply 建修改审核', applyUpdate.code === 0 && applyUpdate.data?.bizType === 'CALIBER',
+  applyUpdate.msg || applyUpdate.data?.ticketNo)
+const updateApprove = await call(`/tickets/${applyUpdate.data?.ticketNo}/approve`, {
+  method: 'POST', token: lx || sam, body: { decision: 'APPROVED', opinion: '联调冒烟：口径修改通过' },
+})
+check('修改审核通过', updateApprove.code === 0 && updateApprove.data?.status === 'APPROVED', updateApprove.msg || updateApprove.data?.status)
+const afterUpdate = await call(`/gov/metrics/${metricId}`, { token: sam })
+check('台账已更新为 active', afterUpdate.data?.status === 'active', afterUpdate.data?.metricDesc)
 
-// 15. 手动重推
+// 18. 手动重推（OM 未配置 → 不报错，只记 last_error）
 const resync = await call(`/gov/metrics/${metricId}/resync`, { method: 'POST', token: sam, body: {} })
 check('POST /gov/metrics/{id}/resync', resync.code === 0, `code=${resync.code}`)
 
-// 16. 权限：raphael 无 governance → 40301
+// 19. 权限：raphael 无 governance → 40301
 const noPerm = await call('/gov/metrics?page=1&size=5', { token: raphael })
 check('无 governance 权限被拒', noPerm.code === 40301 || noPerm.http === 403, `code=${noPerm.code}`)
+const noPermApply = await call('/gov/metrics/apply', {
+  method: 'POST', token: raphael, body: { metric: { metricName: `${METRIC_NAME}_noperm`, metricType: 'atomic', status: 'draft' }, auditorUserIds: auditorIds },
+})
+check('无 governance 不能提单', noPermApply.code === 40301 || noPermApply.http === 403, `code=${noPermApply.code}`)
 
-// 17. 删除（OM 未配置 → omDeleted=false 但台账已删）
-const del = await call(`/gov/metrics/${metricId}`, { method: 'DELETE', token: sam })
-check('DELETE /gov/metrics/{id}', del.code === 0 && del.data?.deleted === true, JSON.stringify(del.data))
+// 20. 提交「删除」审核 → 通过后台账不再有该指标
+const applyDelete = await call(`/gov/metrics/${metricId}/apply`, {
+  method: 'DELETE', token: sam, body: { auditorUserIds: auditorIds },
+})
+check('DELETE /gov/metrics/{id}/apply 建删除审核', applyDelete.code === 0 && applyDelete.data?.bizType === 'CALIBER',
+  applyDelete.msg || applyDelete.data?.ticketNo)
+const delApprove = await call(`/tickets/${applyDelete.data?.ticketNo}/approve`, {
+  method: 'POST', token: lx || sam, body: { decision: 'APPROVED', opinion: '联调冒烟：口径删除通过' },
+})
+check('删除审核通过', delApprove.code === 0 && delApprove.data?.status === 'APPROVED', delApprove.msg || delApprove.data?.status)
 const gone = await call(`/gov/metrics/${metricId}`, { token: sam })
-check('删除后详情 40901', gone.code === 40901, `code=${gone.code}`)
+check('删除后台账 40901', gone.code === 40901, `code=${gone.code}`)
 
 /* ---------------- 汇总 ---------------- */
 const failed = results.filter((r) => !r.pass)

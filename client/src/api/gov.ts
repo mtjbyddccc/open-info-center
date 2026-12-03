@@ -1,9 +1,10 @@
 /**
- * api/gov.ts · 指标口径台账（V15，对应 `/api/v1/gov/metrics/*`）
+ * api/gov.ts · 指标口径台账（V15/V16，对应 `/api/v1/gov/metrics/*`）
  *
  * 契约见 `server/api/06-ops-gov.md` §2。台账是口径的单一可信源（SSOT）：
- *  - 增删改同事务写 `audit_change_log`（字段级前后值），权威留痕；
- *  - 事务提交后异步推送 OpenMetadata Metric（失败不回滚台账）；
+ *  - **V16 起新增/修改/删除一律交叉审核**：提交 `biz_type='CALIBER'` 工单，
+ *    会签全通过后服务端自动落库 + 推 OM + 写 `audit_change_log`（字段级前后值），
+ *    无人可免审（`governance` 只控制提交资格）；
  *  - 「同步状态」列展示 未同步(0) → 上传中(2) → 已同步(1) / 失败(3，可重推)。
  *
  * OM 未配置（`INFOCENTER_OM_HOST` / `INFOCENTER_OM_TOKEN` 缺失）时推送静默跳过，
@@ -13,6 +14,7 @@
  */
 import { request } from './http'
 import type { PageResult } from './admin'
+import type { TicketView } from './ticket'
 
 /** 指标口径台账行（与后端 `GovMetric` 实体同构） */
 export interface GovMetric {
@@ -73,11 +75,12 @@ export interface GovListParams {
   size?: number
 }
 
-/** 删除结果：台账已删但 OM 侧可能失败（不影响台账功能） */
-export interface GovDeleteResult {
-  deleted: boolean
-  omDeleted: boolean
-  omError: string
+/** 口径审核人候选（平台级口径审核池，结构同 `/ops-audit/auditors`） */
+export interface GovMetricAuditorOption {
+  userId: number
+  username: string
+  name: string | null
+  deptName: string | null
 }
 
 function qs<T extends object>(params: T): string {
@@ -99,19 +102,39 @@ export const govApi = {
     return request<GovMetric>(`/gov/metrics/${id}`)
   },
 
-  /** 新增（同事务留审计；提交后异步推 OM；名称重复 → 42201） */
-  create(payload: GovMetric): Promise<GovMetric> {
-    return request<GovMetric>('/gov/metrics', { method: 'POST', body: payload })
+  /**
+   * 口径审核人候选（V16）：平台级口径审核池成员。
+   * 池为空时返回 [] —— 前端提示「联系管理员在 管理台→审核人配置 添加」。
+   */
+  auditors(): Promise<GovMetricAuditorOption[]> {
+    return request<GovMetricAuditorOption[]>('/gov/metrics/auditors')
   },
 
-  /** 修改（全量字段；字段级审计；重新推 OM 覆盖同实体） */
-  update(id: number, payload: GovMetric): Promise<GovMetric> {
-    return request<GovMetric>(`/gov/metrics/${id}`, { method: 'PUT', body: payload })
+  /**
+   * 提交「新增指标」审核（V16）：**不直接落库**，
+   * 生成 `biz_type='CALIBER'` 工单，会签通过后自动落库 + 推 OM。
+   */
+  applyCreate(metric: GovMetric, auditorUserIds: number[]): Promise<TicketView> {
+    return request<TicketView>('/gov/metrics/apply', {
+      method: 'POST',
+      body: { metric, auditorUserIds },
+    })
   },
 
-  /** 删除（台账硬删 + OM 侧尽力删除；OM 失败不影响台账） */
-  remove(id: number): Promise<GovDeleteResult> {
-    return request<GovDeleteResult>(`/gov/metrics/${id}`, { method: 'DELETE' })
+  /** 提交「修改指标」审核：工单通过后自动全字段更新 + 重推 OM */
+  applyUpdate(id: number, metric: GovMetric, auditorUserIds: number[]): Promise<TicketView> {
+    return request<TicketView>(`/gov/metrics/${id}/apply`, {
+      method: 'PUT',
+      body: { metric, auditorUserIds },
+    })
+  },
+
+  /** 提交「删除指标」审核：工单通过后自动台账硬删 + OM 侧删除 */
+  applyDelete(id: number, auditorUserIds: number[]): Promise<TicketView> {
+    return request<TicketView>(`/gov/metrics/${id}/apply`, {
+      method: 'DELETE',
+      body: { auditorUserIds },
+    })
   },
 
   /** 手动重推 OM（同步失败时的「重试」） */

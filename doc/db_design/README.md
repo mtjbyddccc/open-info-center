@@ -149,10 +149,13 @@ SQL 请求过来 ──► ① 授权闸门：这个人能不能碰这张表？
 | V14 | `db/migration/V14__ops_audit.sql`（Flyway） | `ops_operation_log` 运维操作留痕 + `ticket.ops_payload` 列 + 权限点种子（opsaudit / governance → ADMIN） | 1 |
 | V15 | `db/migration/V15__gov_metric.sql`（Flyway） | `gov_metric` 指标口径台账（SSOT；OM 同步状态字段） | 1 |
 | V16 | `db/migration/V16__ticket_ds_nullable.sql`（Flyway） | `ticket.ds_id / ds_name_snapshot / db_type_snapshot` 放开为 NULL（OPS 运维报备允许不指定数据源） | — |
+| V17 | `db/migration/V17__auditor_pools.sql`（Flyway） | `ds_auditor.auditor_kind` 扩 `OPSAUDIT` / `CALIBER`（平台级审核池：`ds_id=0`）+ 存量持 `opsaudit` 者平滑入运维池 | — |
+| V18 | `db/migration/V18__auditor_pool_kind_uk.sql`（Flyway） | 唯一键 `uk_ds_user(ds_id,user_id)` → `uk_ds_user_kind(ds_id,user_id,auditor_kind)`（同一人可同时是两个平台池成员） | — |
 
 > V12 部署后需执行 `server/scripts/import_sec_level.sql` 导入首批 141 个表的分级清单（详见 [07-敏感表分级域.md §5](07-敏感表分级域.md)）。
 > V14 后运维审计 / 口径审计的权限点（opsaudit / governance）由管理员在自定义角色中按需勾配（[08 域](08-运维审计与口径审计域.md) §0）。
 > V16 仅为列可空性调整：CHANGE / EXPORT 工单仍由服务端强制携带数据源，语义不变。
+> V17 起 `opsaudit` / `governance` 只代表「功能可见」，**不等于审核资格**：能否审批 OPS / CALIBER 工单由平台级审核池（`ds_auditor.ds_id=0`）决定，管理台「审核人配置 → 平台级审核池（运维 / 口径）」维护。
 
 **执行方式**
 

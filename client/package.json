@@ -26,6 +26,7 @@
     "@lezer/highlight": "^1.2.5",
     "codemirror": "^6.0.2",
     "pinia": "^2.1.7",
+    "pinyin-pro": "^3.29.5",
     "vue": "^3.4.21",
     "vue-router": "^4.3.0"
   },

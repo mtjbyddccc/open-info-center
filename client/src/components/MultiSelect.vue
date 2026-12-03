@@ -13,6 +13,8 @@ export interface MultiSelectOption {
   disabled?: boolean
   /** 右侧小标记，如「已在池」 */
   badge?: string
+  /** 拼音首字母串（如「梁信钰」→ lxy），面板搜索时一起参与模糊匹配 */
+  py?: string
 }
 </script>
 
@@ -45,6 +47,20 @@ const props = withDefaults(
      * 比再多写一个 `SingleSelect` 组件更省事，交互与样式也能保持一致。
      */
     multiple?: boolean
+    /**
+     * 是否可在<b>选择框里直接输入</b>过滤（人员选择全部用它）。
+     *
+     * <p>搜索框就长在选择框里，不再在面板顶部多占一行 ——
+     * 点一下选择框就能直接敲字，少一次「先点搜索框」的多余动作。
+     */
+    searchable?: boolean
+    searchPlaceholder?: string
+    /** remote = 过滤交给父组件（输入时 emit search，options 由父组件换）；否则本地过滤 */
+    remote?: boolean
+    /** 远程搜索中 / 全量加载中（显示提示，不挡输入） */
+    loading?: boolean
+    /** 面板最多渲染多少项（人员全量上千，一次渲染会卡；超出提示继续输入缩小范围） */
+    maxRender?: number
   }>(),
   {
     placeholder: '请选择',
@@ -52,10 +68,18 @@ const props = withDefaults(
     disabled: false,
     maxTags: 2,
     multiple: true,
+    searchable: false,
+    searchPlaceholder: '输入姓名 / 拼音 / 首字母',
+    remote: false,
+    loading: false,
+    maxRender: 60,
   },
 )
 
-const emit = defineEmits<{ (e: 'update:modelValue', v: (string | number)[]): void }>()
+const emit = defineEmits<{
+  (e: 'update:modelValue', v: (string | number)[]): void
+  (e: 'search', keyword: string): void
+}>()
 
 const root = ref<HTMLElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
@@ -92,6 +116,49 @@ const pickedOptions = computed(() =>
 
 const visibleTags = computed(() => pickedOptions.value.slice(0, props.maxTags))
 const restCount = computed(() => Math.max(0, pickedOptions.value.length - props.maxTags))
+
+/** 面板内搜索词（关闭面板时清空） */
+const kw = ref('')
+const searchInput = ref<HTMLInputElement | null>(null)
+
+/** 选择框里的占位文案：打开后提示可直接输入，未打开保留原语义 */
+const inputPlaceholder = computed(() => {
+  if (open.value) return props.searchPlaceholder
+  if (pickedOptions.value.length) return ''
+  return props.options.length ? props.placeholder : props.emptyText
+})
+
+/**
+ * 实际展示的选项。
+ *
+ * <p>三种模式：
+ * <ul>
+ *   <li>不可搜索 → 原样展示；</li>
+ *   <li>remote（人数多，如全公司在职 2k）→ 原样展示，由父组件拿关键词去后端查；</li>
+ *   <li>本地过滤 → 姓名 / 登录名 / 拼音首字母任一包含即命中（{@code lxy}、{@code liang}、{@code 梁} 都能找到梁信钰）。</li>
+ * </ul>
+ */
+const shownOptions = computed<MultiSelectOption[]>(() => {
+  if (!props.searchable || props.remote) return props.options.slice(0, props.maxRender)
+  const k = kw.value.trim().toLowerCase()
+  if (!k) return props.options.slice(0, props.maxRender)
+  const hits = props.options.filter((o) => `${o.label} ${o.sub || ''} ${o.py || ''}`.toLowerCase().includes(k))
+  return hits.slice(0, props.maxRender)
+})
+
+/** 还有多少项没渲染（提示「继续输入缩小范围」，而不是让人以为只有这么多） */
+const hiddenCount = computed(() => {
+  if (!props.searchable || props.remote) return Math.max(0, props.options.length - props.maxRender)
+  const k = kw.value.trim().toLowerCase()
+  const total = k
+    ? props.options.filter((o) => `${o.label} ${o.sub || ''} ${o.py || ''}`.toLowerCase().includes(k)).length
+    : props.options.length
+  return Math.max(0, total - props.maxRender)
+})
+
+function onSearchInput() {
+  if (props.remote) emit('search', kw.value.trim())
+}
 
 function layoutPanel() {
   const el = root.value
@@ -135,16 +202,58 @@ function openPanel() {
   if (props.disabled) return
   open.value = true
   layoutPanel()
-  void nextTick(clampPanelToViewport)
+  // 搜索框自动聚焦：打开就能直接输入，不用再点一下输入框
+  if (props.searchable) {
+    void nextTick(() => {
+      clampPanelToViewport()
+      searchInput.value?.focus()
+    })
+  } else {
+    void nextTick(clampPanelToViewport)
+  }
 }
 
 function closePanel() {
   open.value = false
+  kw.value = ''
 }
 
 function toggle() {
   if (open.value) closePanel()
   else openPanel()
+}
+
+/**
+ * 点击选择框（非箭头）：打开并聚焦输入框。
+ *
+ * <p>已打开时只聚焦、<b>不关闭</b> —— 否则用户想回到框里改关键词，
+ * 一点就收起，得重新点开一次。关闭交给箭头 / 点外部。
+ */
+function onTriggerClick() {
+  if (props.disabled) return
+  if (!open.value) openPanel()
+  else searchInput.value?.focus()
+}
+
+/** 输入框获得焦点就等于要选人：直接展开（不再要求先点一下箭头） */
+function onInputFocus() {
+  if (props.disabled) return
+  if (!open.value) openPanel()
+}
+
+/** 根容器键盘：只在焦点不在输入框时生效（否则会吞掉空格 / 回车） */
+function onRootKey(e: KeyboardEvent) {
+  if (e.target instanceof HTMLInputElement) return
+  e.preventDefault()
+  toggle()
+}
+
+/** 输入框里空着按退格：删掉最后一个已选标签（常规多选交互） */
+function onInputBackspace() {
+  if (kw.value || !localPicked.value.length) return
+  const next = localPicked.value.slice(0, -1)
+  localPicked.value = next
+  emit('update:modelValue', next)
 }
 
 function toggleOption(o: MultiSelectOption) {
@@ -181,9 +290,17 @@ function onDocDown(e: MouseEvent) {
   closePanel()
 }
 
-/** 滚动 / 缩放时浮层会错位，直接收起比错位浮着更不容易误点 */
-function onViewportChange() {
-  if (open.value) closePanel()
+/**
+ * 页面滚动 / 缩放时浮层会错位，直接收起比错位浮着更不容易误点。
+ *
+ * <p><b>但必须放过「浮层自身的滚动」</b>：scroll 是捕获阶段挂在 window 上的，
+ * 浮层内部滚动也会冒到这里 —— 不判断的话 60 条候选一滚就收起（表现成不能滚动）。
+ */
+function onViewportChange(e: Event) {
+  if (!open.value) return
+  const t = e.target
+  if (t instanceof Node && panel.value?.contains(t)) return
+  closePanel()
 }
 
 onMounted(() => {
@@ -215,12 +332,11 @@ watch(
     tabindex="0"
     :aria-expanded="open"
     :aria-disabled="disabled"
-    @click="toggle"
-    @keydown.enter.prevent="toggle"
-    @keydown.space.prevent="toggle"
+    @keydown.enter="onRootKey"
+    @keydown.space="onRootKey"
     @keydown.esc="closePanel"
   >
-    <div class="ms-trigger">
+    <div class="ms-trigger" @click.stop="searchable ? onTriggerClick() : toggle()">
       <template v-if="pickedOptions.length">
         <span v-for="o in visibleTags" :key="o.value" class="ms-tag" :title="o.label">
           {{ o.label }}
@@ -228,8 +344,24 @@ watch(
         </span>
         <span v-if="restCount" class="ms-more" :title="`还有 ${restCount} 人已选`">+{{ restCount }}</span>
       </template>
-      <span v-else class="ms-ph">{{ options.length ? placeholder : emptyText }}</span>
-      <span class="ms-arrow" aria-hidden="true">
+      <!-- 搜索框就长在选择框里：点开就能直接输，不再到面板里另找一个输入框 -->
+      <input
+        v-if="searchable && !disabled"
+        ref="searchInput"
+        v-model="kw"
+        class="ms-input"
+        :placeholder="inputPlaceholder"
+        @focus="onInputFocus"
+        @click.stop="onTriggerClick"
+        @input="onSearchInput"
+        @keydown.enter.prevent.stop
+        @keydown.esc.stop="closePanel"
+        @keydown.backspace="onInputBackspace"
+      />
+      <span v-else-if="!pickedOptions.length" class="ms-ph">
+        {{ options.length ? placeholder : emptyText }}
+      </span>
+      <span class="ms-arrow" aria-hidden="true" @click.stop="toggle">
         <svg viewBox="0 0 12 12" width="10" height="10">
           <path
             d="M2 4.5 6 8.5 10 4.5"
@@ -245,8 +377,9 @@ watch(
 
     <Teleport to="body">
       <div v-if="open" ref="panel" class="ms-panel" :style="panelStyle" role="listbox" aria-multiselectable="true">
+        <div v-if="loading" class="ms-empty">加载中…</div>
         <div
-          v-for="o in options"
+          v-for="o in shownOptions"
           :key="o.value"
           class="ms-item"
           :class="{ on: picked.includes(o.value), disabled: o.disabled }"
@@ -268,7 +401,12 @@ watch(
           </div>
           <span v-if="o.badge" class="ms-badge">{{ o.badge }}</span>
         </div>
-        <div v-if="!options.length" class="ms-empty">{{ emptyText }}</div>
+        <div v-if="!loading && !shownOptions.length" class="ms-empty">
+          {{ kw.trim() ? `没有匹配「${kw.trim()}」的人（可试汉字 / 全拼 / 首字母）` : emptyText }}
+        </div>
+        <div v-if="hiddenCount > 0" class="ms-more-hint">
+          还有 {{ hiddenCount }} 项，继续输入姓名 / 拼音 / 首字母缩小范围
+        </div>
       </div>
     </Teleport>
   </div>
@@ -350,6 +488,24 @@ watch(
   font-size: 13px;
   white-space: nowrap;
 }
+/* 选择框内的搜索输入：作为触发器的一部分，不单独画边框 */
+.ms-input {
+  flex: 1 1 80px;
+  min-width: 80px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text);
+  cursor: text;
+}
+.ms-input::placeholder {
+  color: var(--text-3);
+  opacity: 1;
+}
 .ms-arrow {
   position: absolute;
   right: 9px;
@@ -377,6 +533,13 @@ watch(
   border: 1px solid var(--border);
   border-radius: 8px;
   box-shadow: 0 10px 28px rgba(16, 24, 40, 0.16), 0 2px 6px rgba(16, 24, 40, 0.08);
+}
+/* 搜索框吸在面板顶部：列表滚动时仍能改关键词 */
+.ms-more-hint {
+  padding: 6px 8px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  border-top: 1px dashed var(--border);
 }
 .ms-item {
   display: flex;

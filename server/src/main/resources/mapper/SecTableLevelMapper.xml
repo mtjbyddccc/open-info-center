@@ -55,13 +55,16 @@
         LIMIT 1
     </select>
 
-    <!-- 管理台分页：dsId=-1 表示只看台账行（ds_id IS NULL） -->
+    <!-- 管理台分页：dsId=-1 只看台账行（ds_id IS NULL）；dsId=-2 只看已纳管库（排除台账行） -->
     <sql id="pageWhere">
         <where>
             <if test="dsId != null and dsId == -1">
                 AND `ds_id` IS NULL
             </if>
-            <if test="dsId != null and dsId != -1">
+            <if test="dsId != null and dsId == -2">
+                AND `ds_id` IS NOT NULL
+            </if>
+            <if test="dsId != null and dsId != -1 and dsId != -2">
                 AND `ds_id` = #{dsId}
             </if>
             <if test="level != null and level != ''">

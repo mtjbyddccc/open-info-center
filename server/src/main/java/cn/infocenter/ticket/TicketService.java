@@ -899,10 +899,17 @@ public class TicketService {
     @Transactional
     public TicketView approve(LoginUser user, String ticketNo, ApproveRequest req,
                               String ip, String clientVersion) {
-        if (!user.hasPerm(cn.infocenter.security.ClientPerms.APPROVE)) {
+        Ticket t = requireTicket(ticketNo);
+        /*
+         * 审批资格（V16）：普通变更/导出工单仍要求 approve 权限点；
+         * 运维报备（OPS）与口径审核（CALIBER）的审核资格 = 平台级审核池成员，
+         * 提单时已逐个校验池资格并写入 ticket_approver —— 池成员可能不持 approve，
+         * 若这里仍硬卡权限点，「单独赋值审核人」就形同虚设。
+         */
+        boolean poolApproval = t.getBizType() == TicketBizType.OPS || t.getBizType() == TicketBizType.CALIBER;
+        if (!poolApproval && !user.hasPerm(cn.infocenter.security.ClientPerms.APPROVE)) {
             throw new BizException(ErrorCode.PERM_DENIED, "没有审批权限");
         }
-        Ticket t = requireTicket(ticketNo);
         if (t.getStatus() != TicketStatus.PENDING) {
             throw new BizException(ErrorCode.STATE_CONFLICT,
                     "工单当前状态为 " + t.getStatus().getDesc() + "，不能审批");

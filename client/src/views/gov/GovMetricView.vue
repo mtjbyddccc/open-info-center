@@ -10,8 +10,10 @@
  *  - 枚举字段（聚合 / 单位 / 周期）字面值必须与 OM entity 一致，只给下拉不给自由输入。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import AppModal from '@/components/AppModal.vue'
 import DsSelect from '@/components/DsSelect.vue'
+import MultiSelect, { type MultiSelectOption } from '@/components/MultiSelect.vue'
 import NiceSelect, { type NiceOption } from '@/components/NiceSelect.vue'
 import Pager from '@/components/Pager.vue'
 import dsApi, { type DsView } from '@/api/ds'
@@ -25,8 +27,12 @@ import govApi, {
   metricTypeText,
   unitText,
   type GovMetric,
+  type GovMetricAuditorOption,
 } from '@/api/gov'
+import { pyOf } from '@/core/pinyin'
 import { toast } from '@/composables/useToast'
+
+const router = useRouter()
 
 /* ---------------- 检索条件 ---------------- */
 const fDomain = ref('')
@@ -149,10 +155,47 @@ onMounted(async () => {
   await load()
 })
 
-/* ---------------- 新增 / 编辑 ---------------- */
+/* ---------------- 新增 / 编辑（V16：一律提交交叉审核） ---------------- */
 const formShow = ref(false)
 const formBusy = ref(false)
 const editingId = ref<number | null>(null)
+
+/* 口径审核人（平台级口径审核池，管理台「审核人配置」维护） */
+const auditors = ref<GovMetricAuditorOption[]>([])
+const auditorsLoading = ref(false)
+const pickedAuditorIds = ref<number[]>([])
+
+const auditorOptions = computed<MultiSelectOption[]>(() =>
+  auditors.value.map((a) => {
+    const py = pyOf(a.name || a.username)
+    return {
+      value: a.userId,
+      label: a.name || a.username,
+      sub: a.username,
+      py: `${py.ini} ${py.full}`,
+    }
+  }),
+)
+
+/** MultiSelect 用数组 v-model */
+const pickedAuditorPick = computed<(string | number)[]>({
+  get: () => pickedAuditorIds.value,
+  set: (v) => {
+    pickedAuditorIds.value = v.map(Number)
+  },
+})
+
+async function loadAuditors() {
+  if (auditorsLoading.value) return
+  auditorsLoading.value = true
+  try {
+    auditors.value = await govApi.auditors()
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '口径审核人加载失败', 'warn')
+  } finally {
+    auditorsLoading.value = false
+  }
+}
 
 function blankForm(): GovMetric {
   return {
@@ -195,7 +238,9 @@ const cycleOptions: NiceOption[] = [
 function openCreate() {
   editingId.value = null
   form.value = blankForm()
+  pickedAuditorIds.value = []
   formShow.value = true
+  void loadAuditors()
 }
 
 /* 下拉绑定：表单字段允许 null/undefined，组件只接受 string|number|boolean|null */
@@ -243,7 +288,9 @@ function openEdit(m: GovMetric) {
     depFields: m.depFields ?? '',
     antiCaliber: m.antiCaliber ?? '',
   }
+  pickedAuditorIds.value = []
   formShow.value = true
+  void loadAuditors()
 }
 
 async function submitForm() {
@@ -254,6 +301,9 @@ async function submitForm() {
   if (!f.status) return toast('请选择指标状态', 'warn')
   if (f.unit === 'Other' && !f.customUnit?.trim()) {
     return toast('单位选择 Other 时必须填写自定义单位（如 标识/编号）', 'warn')
+  }
+  if (!pickedAuditorIds.value.length) {
+    return toast('请至少勾选 1 名口径审核人（须在平台级口径审核池中）', 'warn')
   }
 
   // 只提交可编辑字段：同步组 / id / 时间戳是服务端回写的只读数据，
@@ -285,43 +335,52 @@ async function submitForm() {
 
   formBusy.value = true
   try {
-    if (editingId.value == null) {
-      await govApi.create(payload)
-      toast('指标已新增：台账已留痕，正在异步同步 OpenMetadata')
-    } else {
-      await govApi.update(editingId.value, payload)
-      toast('指标已更新：变更已留痕，正在重新同步 OpenMetadata')
-    }
+    // V16：不直接落库——生成 CALIBER 审核工单，会签通过后由服务端自动落库 + 推 OM
+    const t = editingId.value == null
+      ? await govApi.applyCreate(payload, pickedAuditorIds.value)
+      : await govApi.applyUpdate(editingId.value, payload, pickedAuditorIds.value)
     formShow.value = false
-    await load()
-    startPolling()
+    toast(`已提交口径审核：${t.ticketNo}，等待审核人处理`)
+    router.push({ name: 'ticket-detail', params: { no: t.ticketNo } })
   } catch (e) {
-    toast(e instanceof Error ? e.message : '保存失败', 'warn')
+    toast(e instanceof Error ? e.message : '提交审核失败', 'warn')
   } finally {
     formBusy.value = false
   }
 }
 
-/* ---------------- 删除 ---------------- */
+/* ---------------- 删除（V16：同样提交审核） ---------------- */
 const delTarget = ref<GovMetric | null>(null)
 const delBusy = ref(false)
+const delAuditorIds = ref<number[]>([])
+
+const delAuditorPick = computed<(string | number)[]>({
+  get: () => delAuditorIds.value,
+  set: (v) => {
+    delAuditorIds.value = v.map(Number)
+  },
+})
+
+function openDelete(m: GovMetric) {
+  delTarget.value = m
+  delAuditorIds.value = []
+  void loadAuditors()
+}
 
 async function confirmDelete() {
   const m = delTarget.value
   if (!m?.id) return
+  if (!delAuditorIds.value.length) {
+    return toast('请至少勾选 1 名口径审核人（须在平台级口径审核池中）', 'warn')
+  }
   delBusy.value = true
   try {
-    const r = await govApi.remove(m.id)
+    const t = await govApi.applyDelete(m.id, delAuditorIds.value)
     delTarget.value = null
-    toast(
-      r.omDeleted
-        ? '指标已删除：台账与 OpenMetadata 均已清理'
-        : `指标已从台账删除${r.omError ? '；OM 侧清理失败（' + r.omError + '），可稍后重试' : '；OM 侧未配置或未清理，稍后可重试'}`,
-      r.omDeleted ? undefined : 'warn',
-    )
-    await load()
+    toast(`已提交删除审核：${t.ticketNo}，通过后自动删除`)
+    router.push({ name: 'ticket-detail', params: { no: t.ticketNo } })
   } catch (e) {
-    toast(e instanceof Error ? e.message : '删除失败', 'warn')
+    toast(e instanceof Error ? e.message : '提交删除审核失败', 'warn')
   } finally {
     delBusy.value = false
   }
@@ -354,7 +413,7 @@ const syncOf = (n?: number | null) => OM_SYNC_STATUS[n ?? 0] || { t: '—', c: '
   <section id="pg-gov-metrics" class="page on">
     <div class="page-head">
       <h2>指标口径台账</h2>
-      <span class="desc">口径单一可信源 · 增删改同事务留审计 · 事务提交后异步同步 OpenMetadata</span>
+      <span class="desc">口径单一可信源 · 增删改一律交叉审核（平台级口径审核池）· 通过后自动落库并异步同步 OpenMetadata</span>
       <div class="spacer"></div>
       <button class="btn btn-primary" @click="openCreate">＋ 新增指标</button>
     </div>
@@ -438,7 +497,7 @@ const syncOf = (n?: number | null) => OM_SYNC_STATUS[n ?? 0] || { t: '—', c: '
               <td class="num nowrap">{{ m.updatedAt || '—' }}</td>
               <td class="nowrap" @click.stop>
                 <button class="btn btn-sm" @click="openEdit(m)">编辑</button>
-                <button class="btn btn-sm btn-danger" style="margin-left: 6px" @click="delTarget = m">删除</button>
+                <button class="btn btn-sm btn-danger" style="margin-left: 6px" @click="openDelete(m)">删除</button>
               </td>
             </tr>
             <tr v-if="!rows.length && !loading">
@@ -463,7 +522,7 @@ const syncOf = (n?: number | null) => OM_SYNC_STATUS[n ?? 0] || { t: '—', c: '
     <!-- 新增 / 编辑 -->
     <AppModal
       :show="formShow"
-      :title="editingId == null ? '新增指标口径' : '编辑指标口径'"
+      :title="editingId == null ? '新增指标口径（提交审核）' : '编辑指标口径（提交审核）'"
       wide
       @close="formShow = false"
     >
@@ -581,27 +640,66 @@ const syncOf = (n?: number | null) => OM_SYNC_STATUS[n ?? 0] || { t: '—', c: '
         <div v-if="form.lastError" style="color: var(--red); margin-top: 2px">最近错误：{{ form.lastError }}</div>
       </div>
 
+      <div class="form-sec">审核（V16：无人可免审）</div>
+      <div class="field">
+        <label>
+          口径审核人 <span class="req">*</span>
+          <span class="tip">（平台级口径审核池成员；会签通过后自动落库并推送 OM）</span>
+        </label>
+        <MultiSelect
+          v-model="pickedAuditorPick"
+          :options="auditorOptions"
+          :searchable="true"
+          search-placeholder="输入姓名 / 拼音 / 首字母"
+          :empty-text="auditorsLoading ? '加载中…' : '口径审核池为空'"
+          placeholder="请选择口径审核人（可多选 = 会签）"
+        />
+        <div v-if="!auditorsLoading && !auditors.length" class="pool-hint">
+          口径审核池为空：请管理员到「系统管理 → 审核人配置 → 平台级审核池」添加口径审核人
+        </div>
+        <div v-else-if="pickedAuditorIds.length" class="pool-hint">
+          已选 {{ pickedAuditorIds.length }} 人 · 须全部通过才落库
+        </div>
+      </div>
+
       <template #footer>
         <button class="btn" :disabled="formBusy" @click="formShow = false">取消</button>
         <button class="btn btn-primary" :disabled="formBusy" @click="submitForm">
-          {{ formBusy ? '保存中…' : editingId == null ? '新增' : '保存修改' }}
+          {{ formBusy ? '提交中…' : editingId == null ? '提交新增审核' : '提交修改审核' }}
         </button>
       </template>
     </AppModal>
 
-    <!-- 删除确认 -->
-    <AppModal :show="!!delTarget" title="删除指标口径" title-color="var(--red)" @close="delTarget = null">
+    <!-- 删除确认（V16：同样提交审核） -->
+    <AppModal :show="!!delTarget" title="提交删除审核" title-color="var(--red)" @close="delTarget = null">
       <div class="scope-box">
         <div class="t">确认删除「{{ delTarget?.metricName }}」？</div>
         <div>
-          台账记录将<b>硬删除</b>，并尝试同步删除 OpenMetadata 侧同名实体。
-          <br />删除动作会写入审计（包含删除前的字段快照），不可撤销。
+          删除将生成<b>口径审核工单</b>，审核通过后台账硬删除，并尝试同步删除 OpenMetadata 侧同名实体。
+          <br />审核期间台账<b>保持不变</b>；驳回则数据不动。
+        </div>
+      </div>
+      <div class="field" style="margin-top: 10px; margin-bottom: 0">
+        <label>
+          口径审核人 <span class="req">*</span>
+          <span class="tip">（平台级口径审核池成员）</span>
+        </label>
+        <MultiSelect
+          v-model="delAuditorPick"
+          :options="auditorOptions"
+          :searchable="true"
+          search-placeholder="输入姓名 / 拼音 / 首字母"
+          :empty-text="auditorsLoading ? '加载中…' : '口径审核池为空'"
+          placeholder="请选择口径审核人（可多选 = 会签）"
+        />
+        <div v-if="!auditorsLoading && !auditors.length" class="pool-hint">
+          口径审核池为空：请管理员到「系统管理 → 审核人配置 → 平台级审核池」添加口径审核人
         </div>
       </div>
       <template #footer>
         <button class="btn" :disabled="delBusy" @click="delTarget = null">取消</button>
         <button class="btn btn-danger" :disabled="delBusy" @click="confirmDelete">
-          {{ delBusy ? '删除中…' : '确认删除' }}
+          {{ delBusy ? '提交中…' : '提交删除审核' }}
         </button>
       </template>
     </AppModal>
@@ -638,5 +736,10 @@ const syncOf = (n?: number | null) => OM_SYNC_STATUS[n ?? 0] || { t: '—', c: '
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 6px 10px;
+}
+.pool-hint {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--text-3);
 }
 </style>

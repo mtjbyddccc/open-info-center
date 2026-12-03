@@ -21,12 +21,14 @@ import Pager from '@/components/Pager.vue'
 import SecLevelBadge from '@/components/SecLevelBadge.vue'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
+import { pyOf } from '@/core/pinyin'
 import { TIER_CLASS, TIER_LABEL } from '@/api/ds'
 import adminApi, {
   PERM_LABEL,
   PERM_ORDER,
   SEC_LEVEL_LABEL,
   secLevelRank,
+  type AdminSearchUser,
   type AdminUserItem,
   type DatasourceItem,
   type DsAuditorItem,
@@ -198,10 +200,26 @@ async function saveRoles() {
 }
 
 /* ---- 启用 / 禁用 ---- */
-async function toggleStatus(u: AdminUserItem) {
+function toggleStatus(u: AdminUserItem) {
   if (u.status === 'LEFT') return toast('离职状态由源系统维护，不可在平台切换', 'warn')
   if (!opReason.value.trim()) return toast('请填写变更原因（审计留痕）', 'warn')
   const next = u.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE'
+  const name = u.name || u.username
+  askConfirm(
+    {
+      title: next === 'DISABLED' ? '禁用账号' : '启用账号',
+      msg:
+        next === 'DISABLED'
+          ? `确认禁用「${name}」？禁用后其令牌立即失效、下次请求即被拦截，且无法登录。`
+          : `确认启用「${name}」？启用后该账号可正常登录并按已有角色使用功能。`,
+      okText: next === 'DISABLED' ? '确认禁用' : '确认启用',
+      danger: next === 'DISABLED',
+    },
+    () => applyUserStatus(u, next),
+  )
+}
+
+async function applyUserStatus(u: AdminUserItem, next: 'ACTIVE' | 'DISABLED') {
   try {
     await adminApi.updateStatus(u.userId, next, opReason.value.trim())
     toast(next === 'ACTIVE' ? '已启用' : '已禁用 · 下次请求即被拦截')
@@ -416,15 +434,19 @@ const grantLoading = ref(false)
 const grantUserOptions = ref<AdminUserItem[]>([])
 const grantUserLoading = ref(false)
 
-/** 下拉选项：已分配角色的人（姓名 + 登录名·部门 + 角色名） */
+/** 下拉选项：已分配角色的人（姓名 + 登录名 + 角色名） */
 const grantUserSelectOptions = computed<MultiSelectOption[]>(() =>
-  grantUserOptions.value.map((u) => ({
-    value: u.userId,
-    label: u.name,
-    // 只显示登录名：部门对「认人」没帮助，反而把名字挤窄
-    sub: u.username,
-    badge: u.roleTxt || undefined,
-  })),
+  grantUserOptions.value.map((u) => {
+    const py = pyOf(u.name)
+    return {
+      value: u.userId,
+      label: u.name,
+      // 只显示登录名：部门对「认人」没帮助，反而把名字挤窄
+      sub: u.username,
+      py: `${py.ini} ${py.full}`,
+      badge: u.roleTxt || undefined,
+    }
+  }),
 )
 
 /** MultiSelect 用数组 v-model，这里做单值适配 */
@@ -436,42 +458,19 @@ const grantUserPick = computed<(string | number)[]>({
 })
 
 /**
- * 拉「所有已分配角色的人」。
+ * 拉「所有已分配角色的人」（一次请求）。
  *
- * <p>按 {@code roleId} 逐角色查（角色很少，每个角色下的人也不多），
- * 这样能拿到**全部**有角色的人，与实际需要授权的对象一致。
- * 超过单页上限（200）时在提示里说明，不静默截断。
+ * <p>与审核人配置共用 `GET /admin/auditor-candidates`：反正是同一批人
+ * （没角色的账号授了权也看不到东西），没必要按角色逐个分页拉。
  */
 async function loadGrantUserOptions() {
   grantUserLoading.value = true
   try {
-    const map = new Map<number, AdminUserItem>()
-    const roleIds = roles.value.map((r) => r.roleId).filter((x): x is number => typeof x === 'number')
-    if (!roleIds.length) {
-      // 角色还没加载出来：退化为当前页里筛有角色的人
-      for (const u of userRows.value) {
-        if (u.roleCodes && u.roleCodes.length) map.set(u.userId, u)
-      }
-    } else {
-      const results = await Promise.all(
-        roleIds.map((roleId) =>
-          adminApi
-            .listUsers({ roleId, page: 1, size: 200 })
-            .catch(() => ({ records: [] as AdminUserItem[], total: 0 })),
-        ),
-      )
-      let truncated = false
-      for (const r of results) {
-        if (r.total > r.records.length) truncated = true
-        for (const u of r.records) {
-          if (u.status === 'ACTIVE') map.set(u.userId, u)
-        }
-      }
-      if (truncated) {
-        toast('有角色的人超过 200，仅列出前 200 位；请用「用户与角色」页签确认名单', 'warn')
-      }
-    }
-    grantUserOptions.value = [...map.values()].sort((a, b) => a.userId - b.userId)
+    const list = await adminApi.listAuditorCandidates()
+    grantUserOptions.value = list.filter((u) => u.status === 'ACTIVE').sort((a, b) => a.userId - b.userId)
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '候选人员加载失败', 'warn')
+    grantUserOptions.value = []
   } finally {
     grantUserLoading.value = false
   }
@@ -565,9 +564,39 @@ async function toggleGrant(g: DsGrantGroup, kind: 'q' | 't') {
     kind === 'q'
       ? { canQuery: !cur.canQuery, canSubmit: cur.canSubmit }
       : { canQuery: cur.canQuery, canSubmit: !cur.canSubmit }
+  // 关闭类操作 = 收回权限，必须二次确认；开启类直接影响较小，直接生效
+  const closing = kind === 'q' ? !next.canQuery : !next.canSubmit
+  if (!closing) {
+    await applyGrantToggle(g, kind, next, cur)
+    return
+  }
+  const who = grantUserOptions.value.find((u) => u.userId === grantUserId.value)?.name || '该用户'
+  const what = kind === 'q' ? '可查询' : '可提单'
+  askConfirm(
+    {
+      title: `关闭「${what}」权限`,
+      msg:
+        kind === 'q'
+          ? `确认关闭「${who}」对「${g.ds.dsName}」的**可查询**？关闭后他无法再查这个库，可提单也会一并关闭。`
+          : `确认关闭「${who}」对「${g.ds.dsName}」的**可提单**？关闭后他不能再提交该库的变更工单（可查询不受影响）。`,
+      okText: '确认关闭',
+      danger: true,
+    },
+    () => applyGrantToggle(g, kind, next, cur),
+  )
+}
+
+async function applyGrantToggle(
+  g: DsGrantGroup,
+  kind: 'q' | 't',
+  next: { canQuery: boolean; canSubmit: boolean },
+  cur: { canQuery: boolean; canSubmit: boolean },
+) {
+  const uid = grantUserId.value
+  if (!uid) return
   try {
     await adminApi.updateGrants(
-      [{ userId: grantUserId.value, dsId: g.ds.dsId, tableName: '*', ...next }],
+      [{ userId: uid, dsId: g.ds.dsId, tableName: '*', ...next }],
       opReason.value.trim(),
     )
     await loadUserGrants()
@@ -763,17 +792,101 @@ function onGrantSizeChange(n: number) {
   void loadAllGrants()
 }
 
-/* ================= 审核人配置 ================= */
-const audDsId = ref<string | number>('')
-const audList = ref<DsAuditorItem[]>([])
-const audLoading = ref(false)
-const audKind = ref<'AUDITOR' | 'OWNER'>('AUDITOR')
+/* ================= 通用二次确认（表格高危操作） ================= */
+/**
+ * 表格里的破坏性 / 提权型操作一律走这里确认。
+ *
+ * <p>直点即生效太容易误触（「移出」点错就是一个人失去审核资格，
+ * 「关闭授权」点错就是一个部门查不了库），所以统一包一层：
+ * 表行的 `@click` 只负责 `askConfirm(...)`，真正落库在回调里。
+ */
+const confirmShow = ref(false)
+const confirmTitle = ref('')
+const confirmMsg = ref('')
+const confirmOkText = ref('确认')
+const confirmDanger = ref(true)
+let confirmHandler: (() => unknown) | null = null
 
-/** 「加入身份」下拉：审核人 / 责任人（两者在策略矩阵里各占一档，含义不同不能混） */
-const audKindOptions: NiceOption[] = [
+function askConfirm(
+  opts: { title: string; msg: string; okText?: string; danger?: boolean },
+  action: () => unknown,
+) {
+  confirmTitle.value = opts.title
+  confirmMsg.value = opts.msg
+  confirmOkText.value = opts.okText || '确认'
+  confirmDanger.value = opts.danger !== false
+  confirmHandler = action
+  confirmShow.value = true
+}
+
+async function confirmOk() {
+  const h = confirmHandler
+  confirmShow.value = false
+  confirmHandler = null
+  if (h) await h()
+}
+
+/* ================= 审核人配置 ================= */
+/**
+ * 平台级审核池：运维审核池 / 口径审核池是两个<b>独立</b>的池子，但都落 `ds_auditor` 的 `ds_id=0`，
+ * 用 `auditor_kind`（OPSAUDIT / CALIBER）区分。下拉里用虚拟 dsId 表示口径池，实际请求一律传 0。
+ */
+const AUD_PLATFORM_DS_ID = 0
+/** 口径审核池的虚拟 dsId（只用于下拉选择，不发给后端） */
+const AUD_CALIBER_PSEUDO_DS_ID = -1
+
+const audDsId = ref<string | number>('')
+/** 后端返回的全量行：平台池同时含 OPSAUDIT / CALIBER，页面只展示当前池 */
+const audAll = ref<DsAuditorItem[]>([])
+const audLoading = ref(false)
+const audKind = ref<string>('AUDITOR')
+
+/** 当前是否在配置平台审核池（运维 / 口径） */
+const audIsPlatform = computed(() => {
+  const id = Number(audDsId.value)
+  return id === AUD_PLATFORM_DS_ID || id === AUD_CALIBER_PSEUDO_DS_ID
+})
+/** 当前选中的平台池类型；数据源池为 null */
+const audPoolKind = computed<'OPSAUDIT' | 'CALIBER' | null>(() => {
+  const id = Number(audDsId.value)
+  if (id === AUD_PLATFORM_DS_ID) return 'OPSAUDIT'
+  if (id === AUD_CALIBER_PSEUDO_DS_ID) return 'CALIBER'
+  return null
+})
+/** 实际请求用的 dsId（两个平台池都为 0） */
+const audApiDsId = computed(() => (audIsPlatform.value ? AUD_PLATFORM_DS_ID : Number(audDsId.value)))
+/** 池名（标题 / 文案用） */
+const audPoolName = computed(() =>
+  audPoolKind.value === 'OPSAUDIT' ? '运维审核池' : audPoolKind.value === 'CALIBER' ? '口径审核池' : '',
+)
+/** 当前作用域内展示的行：平台池只看本池成员（另一池的行不进表格） */
+const audList = computed<DsAuditorItem[]>(() =>
+  audIsPlatform.value ? audAll.value.filter((a) => a.auditorKind === audPoolKind.value) : audAll.value,
+)
+
+/**
+ * 表格里真正渲染的行：**已停用的不再展示**（用户要求）。
+ *
+ * <p>停用行仍保留在 `audList` 里 —— 提交走的是全量替换式接口，
+ * 少了它们会被后端当「不在名单」再刷一次 `updated_at`；只是不占表格位置。
+ * 需要重新启用某人，直接在下拉里重新加一次即可（`audInPool` 只认 active）。
+ */
+const audVisibleList = computed<DsAuditorItem[]>(() => audList.value.filter((a) => a.isActive))
+
+/** 「加入身份」下拉（仅数据源池使用；平台池的身份由选中的池决定） */
+const audKindOptions = computed<NiceOption[]>(() => [
   { value: 'AUDITOR', label: '审核人', hint: '负责审批' },
   { value: 'OWNER', label: '责任人', hint: '库负责人' },
-]
+])
+
+/** 审核人类型展示（数据源池 2 种 + 平台池 2 种） */
+const AUD_KIND: Record<string, { t: string; c: string }> = {
+  AUDITOR: { t: '审核人', c: 'blue' },
+  OWNER: { t: '责任人', c: 'purple' },
+  OPSAUDIT: { t: '运维审核', c: 'green' },
+  CALIBER: { t: '口径审核', c: 'amber' },
+}
+const audKindOf = (k?: string | null) => (k && AUD_KIND[k]) || { t: k || '—', c: 'gray' }
 /** 添加审核人弹窗 */
 const audAddShow = ref(false)
 const audAdding = ref(false)
@@ -790,29 +903,68 @@ const audCapableError = ref('')
 /** 弹窗内已勾选的人（userId） */
 const audPickedIds = ref<(string | number)[]>([])
 
+/**
+ * 平台池选人：**一次请求**拿「在职 + 已分配角色」的人，下拉内本地模糊
+ * （汉字 / 登录名 / 拼音首字母 / 全拼）。
+ *
+ * <p>候选来自 `GET /admin/auditor-candidates`（一条 SQL 出全量）。
+ * 不再自己分页拉 `/admin/users` —— 那要 8 个请求，而且接口内部还要逐人查角色与授权（N+1）。
+ *
+ * <p><b>未分配角色的人不进候选</b>：没角色 = 没有任何权限点，连审核相关的菜单都看不到，
+ * 加进审核池也履职不了。
+ */
+const audPlatformUsers = ref<AdminUserItem[]>([])
+const audPlatformLoading = ref(false)
+/** 已拉过就不重复拉（池成员变化不影响人员全集） */
+let audPlatformLoaded = false
+
+/** 当前弹窗的可选人清单：数据源池 = 有审核权限的人；平台池 = 有角色的在职人员 */
+const audPickable = computed<AdminUserItem[]>(() =>
+  audIsPlatform.value ? audPlatformUsers.value : audCapable.value,
+)
+
+/** 拉审核人候选（一次请求） */
+async function loadPlatformUsers() {
+  if (audPlatformLoaded || audPlatformLoading.value) return
+  audPlatformLoading.value = true
+  try {
+    audPlatformUsers.value = await adminApi.listAuditorCandidates()
+    audPlatformLoaded = true
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '候选人员加载失败', 'warn')
+  } finally {
+    audPlatformLoading.value = false
+  }
+}
+
 const audDsName = computed(() => {
+  if (audIsPlatform.value) return audPoolName.value
   const d = dsList.value.find((x) => x.dsId === Number(audDsId.value))
   return d ? d.dsName : '—'
 })
 
-/** 当前审核人页选中的数据源分级（标题旁必须能看到 L1/L2/L3） */
+/** 当前审核人页选中的数据源分级（标题旁必须能看到 L1/L2/L3；平台池无分级） */
 const audDsTier = computed(
-  () => dsList.value.find((x) => x.dsId === Number(audDsId.value))?.tier ?? null,
+  () => (audIsPlatform.value ? null : dsList.value.find((x) => x.dsId === Number(audDsId.value))?.tier ?? null),
 )
 
+/** 是否已在当前池（平台池的 audList 已按 kind 过滤，同一人可同时在另一个平台池） */
 function audInPool(userId: number): boolean {
   return audList.value.some((a) => a.userId === userId && a.isActive)
 }
 
-/** 弹窗下拉的选项：有审核权限的人；已在池的置灰但保留（否则会以为「这个人不存在」） */
+/** 弹窗下拉的选项：已在池的置灰但保留（否则会以为「这个人不存在」） */
 const audOptions = computed<MultiSelectOption[]>(() =>
-  audCapable.value.map((u) => {
+  audPickable.value.map((u) => {
     const already = audInPool(u.userId)
+    const py = pyOf(u.name)
     return {
       value: u.userId,
       label: u.name,
       // 只显示登录名：部门对「认人」没帮助，反而把名字挤窄
       sub: u.username,
+      // 首字母 + 全拼都放进去，MultiSelect 本地过滤时一起匹配
+      py: `${py.ini} ${py.full}`,
       disabled: already,
       badge: already ? '已在池' : u.roleTxt || undefined,
     }
@@ -823,12 +975,12 @@ const audPickedCount = computed(() => audPickedIds.value.length)
 
 async function loadAuditors() {
   if (audDsId.value === '') {
-    audList.value = []
+    audAll.value = []
     return
   }
   audLoading.value = true
   try {
-    audList.value = await adminApi.listAuditors(Number(audDsId.value))
+    audAll.value = await adminApi.listAuditors(audApiDsId.value)
   } catch (e) {
     toast(e instanceof Error ? e.message : '审核人加载失败', 'warn')
   } finally {
@@ -839,46 +991,23 @@ async function loadAuditors() {
 /**
  * 加载「有审核权限的人」：持有 AUDITOR / ADMIN 角色的用户。
  *
- * <p>为什么按角色查两次再合并：`GET /admin/users` 只支持单 roleId 过滤，
- * 没有「按权限点反查」的接口。审核权来自 `RolePerms` 里 AUDITOR/ADMIN 两个角色，
- * 因此这里按 code 找到 roleId 后逐个拉取去重。
- *
- * <p>注意分页上限 `size=200`（服务端 MAX_SIZE）—— 审核类角色人数通常很少，
- * 真超了会在提示里说明，而不是静默截断。
+ * <p>候选源用 `GET /admin/auditor-candidates`（已服务端过滤掉未分配角色的人），
+ * 本地再筛 AUDITOR/ADMIN —— 审核权来自 `RolePerms` 里这两个角色，
+ * 在没审核权的人里选名字，选到了也加不进去。
  */
 async function loadAudCapable() {
   if (audCapableLoading.value) return
   audCapableLoading.value = true
   audCapableError.value = ''
   try {
-    // 权限点 → 角色：approve 只有 AUDITOR / ADMIN 有（见服务端 RolePerms）
-    const roleIds = roles.value
-      .filter((r) => r.roleCode === 'AUDITOR' || r.roleCode === 'ADMIN')
-      .map((r) => r.roleId)
-
-    if (!roleIds.length) {
-      audCapableError.value = '角色清单未就绪，请稍后重试'
-      return
-    }
-
-    const results = await Promise.all(
-      roleIds.map((roleId) =>
-        adminApi.listUsers({ roleId, page: 1, size: 200 }).catch(() => ({ records: [] as AdminUserItem[], total: 0 })),
-      ),
-    )
-    const map = new Map<number, AdminUserItem>()
-    let truncated = false
-    for (const r of results) {
-      if (r.total > r.records.length) truncated = true
-      for (const u of r.records) {
-        // 离职/禁用的不能当审核人（禁用账号登录不了，选进池子等于这张单永远批不了）
-        if (u.status === 'ACTIVE') map.set(u.userId, u)
-      }
-    }
-    audCapable.value = [...map.values()].sort((a, b) => a.userId - b.userId)
-    if (truncated) {
-      toast('有审核权限的人超过 200，仅列出前 200 位；请联系管理员确认名单', 'warn')
-    }
+    const candidates = await adminApi.listAuditorCandidates()
+    audCapable.value = candidates
+      .filter(
+        (u) =>
+          u.status === 'ACTIVE' &&
+          (u.roleCodes.includes('AUDITOR') || u.roleCodes.includes('ADMIN')),
+      )
+      .sort((a, b) => a.userId - b.userId)
   } catch (e) {
     audCapableError.value = e instanceof Error ? e.message : '审核人候选加载失败'
   } finally {
@@ -887,23 +1016,37 @@ async function loadAudCapable() {
 }
 
 async function openAudAdd() {
-  if (audDsId.value === '') return toast('请先选择数据源', 'warn')
+  if (audDsId.value === '') return toast('请先选择配置对象', 'warn')
   audPickedIds.value = []
-  audKind.value = 'AUDITOR'
   audAddShow.value = true
+  if (audIsPlatform.value) {
+    audKind.value = audPoolKind.value || 'OPSAUDIT'
+    // 首次打开拉全量在职人员（后续复用）；下拉内自带本地模糊搜索
+    void loadPlatformUsers()
+    return
+  }
+  audKind.value = 'AUDITOR'
   void loadAudCapable()
 }
-
-/** 全量替换式保存：未在列表中的会被置停用（不物理删除，保留审计追溯） */
-async function saveAuditors(next: DsAuditorItem[], tip: string): Promise<boolean> {
+/**
+ * 全量替换式保存：未在列表中的会被置停用（不物理删除，保留审计追溯）。
+ *
+ * <p>`scopeRows` = **当前作用域**（数据源池 / 运维审核池 / 口径审核池）的完整名单；
+ * 平台池提交时必须把另一个池的行原样带上——接口是 ds_id=0 全量替换，
+ * 只传本池会被把另一池成员全部置停用。
+ */
+async function saveAuditors(scopeRows: DsAuditorItem[], tip: string): Promise<boolean> {
   if (audDsId.value === '') return false
   if (!opReason.value.trim()) {
     toast('请填写变更原因（审计留痕）', 'warn')
     return false
   }
+  const next = audIsPlatform.value
+    ? [...audAll.value.filter((a) => a.auditorKind !== audPoolKind.value), ...scopeRows]
+    : scopeRows
   try {
     const r = await adminApi.updateAuditors(
-      Number(audDsId.value),
+      audApiDsId.value,
       next.map((a) => ({ userId: a.userId, auditorKind: a.auditorKind, isActive: a.isActive })),
       opReason.value.trim(),
     )
@@ -920,19 +1063,20 @@ async function submitAudAdd() {
   if (!audPickedCount.value) return toast('请至少选择 1 位审核人', 'warn')
   if (!opReason.value.trim()) return toast('请填写变更原因（审计留痕）', 'warn')
   const pickedSet = new Set(audPickedIds.value.map(Number))
-  const picks = audCapable.value.filter((u) => pickedSet.has(u.userId) && !audInPool(u.userId))
-  if (!picks.length) return toast('所选用户已在候选池中', 'warn')
+  const picks = audPickable.value.filter((u) => pickedSet.has(u.userId) && !audInPool(u.userId))
+  if (!picks.length) return toast('所选用户已在当前审核池中', 'warn')
   audAdding.value = true
   try {
+    // 只在本池内替换勾选项，其余成员（包含另一平台池的行）原样留给 saveAuditors 合并
     const next = audList.value.filter((a) => !picks.some((u) => u.userId === a.userId))
     picks.forEach((u) =>
       next.push({
         id: 0,
-        dsId: Number(audDsId.value),
+        dsId: audApiDsId.value,
         userId: u.userId,
         userName: u.name,
         deptName: u.deptName,
-        auditorKind: audKind.value,
+        auditorKind: audIsPlatform.value ? audPoolKind.value || 'OPSAUDIT' : audKind.value,
         isActive: true,
       }),
     )
@@ -946,20 +1090,49 @@ async function submitAudAdd() {
 function removeAuditor(a: DsAuditorItem) {
   const next = audList.value.filter((x) => x.userId !== a.userId)
   if (!next.filter((x) => x.isActive).length) {
-    return toast('每个数据源至少保留 1 位审核人', 'warn')
+    return toast(
+      audIsPlatform.value
+        ? `${audPoolName.value}至少保留 1 位成员（否则对应提单页会没有候选审核人）`
+        : '每个数据源至少保留 1 位审核人',
+      'warn',
+    )
   }
-  void saveAuditors(next, `已移出 ${a.userName || a.userId}`)
+  const who = a.userName || String(a.userId)
+  const scope = audIsPlatform.value ? audPoolName.value : `「${audDsName.value}」的审核池`
+  askConfirm(
+    {
+      title: '移出审核人',
+      msg: `确认把「${who}」从${scope}移出？移出后其不再具备该范围的审核资格（历史审批记录保留）。`,
+      okText: '确认移出',
+      danger: true,
+    },
+    () => saveAuditors(next, `已移出 ${who}`),
+  )
 }
 
+/** 类型切换（仅数据源池：AUDITOR↔OWNER）；平台池的运维/口径是两套独立名单，不做互切 */
 function toggleAuditorKind(a: DsAuditorItem) {
+  const nextKind = a.auditorKind === 'AUDITOR' ? 'OWNER' : 'AUDITOR'
   const next = audList.value.map((x) =>
-    x.userId === a.userId
-      ? { ...x, auditorKind: x.auditorKind === 'AUDITOR' ? 'OWNER' : 'AUDITOR' }
-      : x,
+    x.userId === a.userId ? { ...x, auditorKind: nextKind } : x,
   )
-  audList.value = next
-  void saveAuditors(next, `已切换 ${a.userName || a.userId} 的审核角色`)
+  const who = a.userName || String(a.userId)
+  askConfirm(
+    {
+      title: '变更审核角色',
+      msg: `确认把「${who}」改为「${audKindOf(nextKind).t}」？这会改变他在该数据源的审批职责（${
+        nextKind === 'OWNER' ? '责任人可代审' : '审核人参与会签'
+      }）。`,
+      okText: '确认变更',
+      danger: true,
+    },
+    () => saveAuditors(next, `已切换 ${who} 的审核类型为「${audKindOf(nextKind).t}」`),
+  )
 }
+
+/** 类型切换按钮文案（仅数据源池） */
+const audToggleLabel = (a: DsAuditorItem) =>
+  a.auditorKind === 'OWNER' ? '改为审核人' : '改为责任人'
 
 const activeAuditorCount = computed(() => audList.value.filter((a) => a.isActive).length)
 
@@ -1327,15 +1500,17 @@ const secPage = ref(1)
 const secSize = ref(20)
 const secPageCount = computed(() => Math.max(1, Math.ceil(secTotal.value / secSize.value)))
 
-/** 筛选：库（-1 = 只看台账行，即库未纳管的表） / 等级 / 关键字 */
-const secFilterDs = ref<string | number>('')
+/** 筛选：库（-2 = 只看已纳管库，-1 = 只看台账行） / 等级 / 关键字 */
+const secFilterDs = ref<string | number>(-2)
 const secFilterLevel = ref('')
 const secKeyword = ref('')
 
-/** 台账行（ds_id 为空）在下拉里单独一项，避免与「全部」混淆 */
+/**
+ * 敏感表分级只面向<b>已纳管的数据源表</b>：默认就排除台账行（ds_id IS NULL）——
+ * 台账行是早期导入的原始清单，留着只会让人以为“这些库也能在这里配”。
+ */
 const secDsOptions = computed(() => [
-  { value: '', label: '全部库（含台账行）' },
-  { value: -1, label: '仅台账行（库未纳管）' },
+  { value: -2, label: '全部数据源（仅已纳管库）' },
   ...dsFilterOptions.value,
 ])
 
@@ -1387,7 +1562,7 @@ function secGoPage(delta: number) {
 }
 
 function secReset() {
-  secFilterDs.value = ''
+  secFilterDs.value = -2
   secFilterLevel.value = ''
   secKeyword.value = ''
   secPage.value = 1
@@ -1436,8 +1611,11 @@ function openSecCreate() {
   secEditingId.value = null
   secOriginLevel.value = null
   Object.assign(secForm, {
-    // 若当前正按库筛选，新增时默认带上该库（-1 台账行则不带）
-    dsId: secFilterDs.value === '' || Number(secFilterDs.value) === -1 ? '' : secFilterDs.value,
+    // 新增只能落在已纳管库：当前按某库筛选就默认该库，否则默认第一个数据源
+    dsId:
+      secFilterDs.value === '' || Number(secFilterDs.value) < 0
+        ? dsList.value[0]?.dsId ?? ''
+        : secFilterDs.value,
     dbName: '',
     tableName: '',
     tableComment: '',
@@ -1479,15 +1657,12 @@ function openSecEdit(r: SecLevelItem) {
 }
 
 /**
- * 库名与数据源绑定。
+ * 库名与数据源绑定（表级分级只针对已纳管库，库名恒由数据源决定）。
  *
  * <p><b>为什么选完数据源就把库名锁死</b>：表级分级的判定键是「库名 + 表名」，
  * 而 `securityLevel` 是按 `(ds_id, db_name, table_name)` 匹配的。若允许手填一个
  * 与数据源 `db_name` 不一致的库名，记录能存进去却永远匹配不上运行时查询 ——
  * 界面显示「已分级」，实际一点拦截都不生效，是最难排查的那种错。
- *
- * <p>因此：选了数据源 → 自动带入其 `db_name` 并且只读；只有「未纳管台账行」
- * （不选数据源）才允许手填，那是给平台上还没纳管的库留的口子。
  */
 function syncSecDbName() {
   if (secForm.dsId === '') return
@@ -1497,14 +1672,12 @@ function syncSecDbName() {
   secForm.dbName = ds?.dbName || ''
 }
 
-/** 库名是否只读（选了数据源就由数据源决定） */
-const secDbNameLocked = computed(() => secForm.dsId !== '')
-
 async function saveSecLevel() {
-  if (!secForm.tableName.trim()) return toast('请填写表名', 'warn')
-  if (secForm.dsId === '' && !secForm.dbName.trim()) {
-    return toast('未选择数据源时必须填写库名', 'warn')
+  if (!secForm.dsId) return toast('请选择所属数据源', 'warn')
+  if (!secForm.dbName.trim()) {
+    return toast('所选数据源缺少库名，请先到「数据源管理」补全', 'warn')
   }
+  if (!secForm.tableName.trim()) return toast('请填写表名', 'warn')
   if (!secForm.securityLevel) return toast('请选择安全等级', 'warn')
   // 与服务端同口径：最终等级不能低于分项依据的最高档
   if (secLevelRank(secForm.securityLevel) < secFormBasisMax.value) {
@@ -1547,8 +1720,23 @@ async function saveSecLevel() {
 }
 
 /** 启停：停用行不参与判定（幂等） */
-async function toggleSecLevel(r: SecLevelItem) {
+function toggleSecLevel(r: SecLevelItem) {
   const next = r.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE'
+  askConfirm(
+    {
+      title: next === 'ACTIVE' ? '启用分级' : '停用分级',
+      msg:
+        next === 'ACTIVE'
+          ? `确认启用「${r.tableName}」的 ${r.securityLevel} 分级？启用后立即参与运行时判定。`
+          : `确认停用「${r.tableName}」的分级？停用后该表不再参与拦截判定（等于降回库分级），是一个放开动作。`,
+      okText: next === 'ACTIVE' ? '确认启用' : '确认停用',
+      danger: next === 'DISABLED',
+    },
+    () => applySecToggle(r, next),
+  )
+}
+
+async function applySecToggle(r: SecLevelItem, next: 'ACTIVE' | 'DISABLED') {
   try {
     await adminApi.toggleSecLevel(r.id, next)
     r.status = next
@@ -1848,6 +2036,8 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               :options="grantUserSelectOptions"
               :multiple="false"
               :disabled="grantUserLoading"
+              searchable
+              search-placeholder="输入姓名 / 拼音 / 首字母"
               placeholder="选择用户（已分配角色的人）"
               empty-text="还没有人分配角色，请到「用户与角色」页签配置"
               style="width: 280px; flex: none"
@@ -2223,7 +2413,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
         <div v-else-if="tab === 'sensitive'" class="list-scroll">
           <div class="perm-tip" style="margin: 10px 12px">
             表级<b>数据敏感度</b>（L1 公开 / L2 内部 / L3 秘密 / L4 机密），与库的运维分级（L1 开发测试 / L2 一般业务 / L3 核心生产）是
-            <b>两套独立体系</b>。判定口径：<b>有表级记录以表级为主</b>，没有记录按库分级现状。
+            <b>两套独立体系</b>。按<b>已纳管数据源的库表</b>配置；判定口径：<b>有表级记录以表级为主</b>，没有记录按库分级现状。
             <br />命中后只升不降：L3 变更需 ≥1 名审核人，L4 需 ≥2 人会签且必含 Owner；
             跨中心成员查询 L2+ 表将被拦截并引导提工单。等级<b>只能上调不能下调</b>，且须 ≥ 分项依据的最高档。
           </div>
@@ -2232,7 +2422,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
             <DsSelect
               v-model="secFilterDs"
               :options="secDsOptions"
-              placeholder="全部库"
+              placeholder="全部数据源"
               empty-text="暂无数据源"
               style="width: 230px; flex: none"
               @change="secSearch"
@@ -2354,15 +2544,22 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
           <div class="perm-tip" style="margin-bottom: 10px">
             每个数据源可配置<b>多个可选审核人</b>（≥1 人）；提交人提单时从中选择，多选 = 会签（须全部通过，任一驳回即终态）。
             <b>AUDITOR</b> 参与审批，<b>OWNER</b> 为数据源责任人（可代审）。
+            <br />
+            <b>运维审核池</b>决定谁能审运维报备工单，<b>口径审核池</b>决定谁能审指标口径增删改——两个池互相独立，
+            进入名单才具备对应审核资格，与数据源审核人互不影响。
           </div>
 
           <div class="filters">
-            <span style="font-size: 12.5px; color: var(--text-2)">数据源</span>
+            <span style="font-size: 12.5px; color: var(--text-2)">配置对象</span>
             <DsSelect
               v-model="audDsId"
-              :options="[{ value: '', label: '请选择' }, ...dsFilterOptions]"
+              :options="[
+                { value: 0, label: '运维审核池' },
+                { value: -1, label: '口径审核池' },
+                ...dsFilterOptions,
+              ]"
               placeholder="请选择"
-              style="width: 240px; flex: none"
+              style="width: 260px; flex: none"
             />
             <span style="font-size: 12px; color: var(--text-2)">在池 {{ activeAuditorCount }} 人</span>
             <div style="flex: 1"></div>
@@ -2384,26 +2581,31 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
               </tr>
             </thead>
             <tbody>
-              <tr v-for="a in audList" :key="a.userId">
+              <tr v-for="a in audVisibleList" :key="a.id || a.userId + ':' + a.auditorKind">
                 <td><b>{{ a.userName || a.userId }}</b></td>
                 <td class="num">{{ a.userId }}</td>
                 <td>{{ a.deptName || '—' }}</td>
                 <td>
-                  <span class="badge" :class="a.auditorKind === 'OWNER' ? 'b-purple' : 'b-blue'">
-                    {{ a.auditorKind === 'OWNER' ? '责任人' : '审核人' }}
+                  <span class="badge" :class="'b-' + audKindOf(a.auditorKind).c">
+                    {{ audKindOf(a.auditorKind).t }}
                   </span>
                 </td>
                 <td>
                   <span class="badge" :class="a.isActive ? 'b-green' : 'b-gray'">{{ a.isActive ? '在池' : '已停用' }}</span>
                 </td>
                 <td>
-                  <button class="btn btn-sm" :disabled="!a.isActive" @click="toggleAuditorKind(a)">
-                    {{ a.auditorKind === 'OWNER' ? '改为审核人' : '改为责任人' }}
+                  <button
+                    v-if="!audIsPlatform"
+                    class="btn btn-sm"
+                    :disabled="!a.isActive"
+                    @click="toggleAuditorKind(a)"
+                  >
+                    {{ audToggleLabel(a) }}
                   </button>
                   <button
                     v-if="a.isActive"
                     class="btn btn-sm"
-                    style="margin-left: 4px"
+                    :style="audIsPlatform ? '' : 'margin-left: 4px'"
                     @click="removeAuditor(a)"
                   >
                     移出
@@ -2411,10 +2613,12 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
                 </td>
               </tr>
               <tr v-if="audDsId === ''">
-                <td colspan="6" class="loading-cell">请先选择数据源</td>
+                <td colspan="6" class="loading-cell">请先选择配置对象（运维审核池 / 口径审核池 / 数据源）</td>
               </tr>
-              <tr v-else-if="!audList.length && !audLoading">
-                <td colspan="6" class="loading-cell">该数据源尚未配置审核人 · 至少需 1 人才能提交工单</td>
+              <tr v-else-if="!audVisibleList.length && !audLoading">
+                <td colspan="6" class="loading-cell">
+                  {{ audIsPlatform ? audPoolName + '尚未配置成员：请「＋ 添加审核人」把有资格的人加进来' : '该数据源尚未配置审核人 · 至少需 1 人才能提交工单' }}
+                </td>
               </tr>
             </tbody>
           </table>
@@ -2435,13 +2639,26 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
       </div>
     </template>
 
+    <!-- 通用二次确认（表格里的高危 / 提权操作） -->
+    <AppModal :show="confirmShow" :title="confirmTitle" @close="confirmShow = false">
+      <div style="font-size: 13px; line-height: 1.8; color: var(--text-2)">{{ confirmMsg }}</div>
+      <template #footer>
+        <button class="btn" @click="confirmShow = false">取消</button>
+        <button class="btn" :class="confirmDanger ? 'btn-danger' : 'btn-primary'" @click="confirmOk">
+          {{ confirmOkText }}
+        </button>
+      </template>
+    </AppModal>
+
     <!-- 添加审核人弹窗 -->
     <AppModal :show="audAddShow" wide title="添加审核人" @close="audAddShow = false">
       <div class="grant-add-head">
         <span>
-          数据源 <b>{{ audDsName }}</b>
+          <template v-if="audIsPlatform"><b>{{ audPoolName }}</b></template>
+          <template v-else>数据源 <b>{{ audDsName }}</b></template>
           <DsTierBadge :tier="audDsTier" short style="margin-left: 6px" />
-          · 仅列出<b>有审核权限</b>的人（持有审核人或管理员角色）
+          ·
+          {{ audIsPlatform ? '按姓名搜索在职在用账号，选中后加入本池' : '仅列出有审核权限的人（持有审核人或管理员角色）' }}
         </span>
         <span class="grant-add-cnt">已选 <b>{{ audPickedCount }}</b></span>
       </div>
@@ -2452,26 +2669,36 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
           <MultiSelect
             v-model="audPickedIds"
             :options="audOptions"
-            :disabled="audCapableLoading"
-            placeholder="从有审核权限的人中选择（可多选）"
-            empty-text="没有找到有审核权限的人"
+            :disabled="audIsPlatform ? false : audCapableLoading"
+            :searchable="true"
+            :loading="audIsPlatform && audPlatformLoading"
+            :search-placeholder="'输入姓名 / 拼音 / 首字母'"
+            :placeholder="audIsPlatform ? '从下拉中选择（可多选）' : '从有审核权限的人中选择（可多选）'"
+            :empty-text="audIsPlatform ? '暂无可选人员（验证「用户管理」权限后重试）' : '没有找到有审核权限的人'"
           />
         </div>
-        <div class="field" style="margin-bottom: 0; width: 132px; flex: none">
+        <div class="field" v-if="!audIsPlatform" style="margin-bottom: 0; width: 132px; flex: none">
           <label>加入身份</label>
           <NiceSelect v-model="audKind" :options="audKindOptions" placeholder="请选择" />
         </div>
       </div>
 
-      <div v-if="audCapableLoading" class="loading-cell">
+      <div v-if="audIsPlatform && !audPlatformUsers.length && !audPlatformLoading" class="loading-cell">
+        暂无可选人员，可在下拉内输入姓名 / 拼音 / 首字母搜索
+      </div>
+      <div v-else-if="audIsPlatform && audPlatformLoading" class="loading-cell">
+        <span class="spinner"></span>正在加载在职人员…
+      </div>
+      <div v-else-if="audCapableLoading" class="loading-cell">
         <span class="spinner"></span>正在加载有审核权限的人…
       </div>
       <div v-else-if="audCapableError" class="loading-cell" style="color: var(--red)">
         {{ audCapableError }}
       </div>
-      <div v-else-if="!audCapable.length" class="loading-cell">
+      <div v-else-if="!audIsPlatform && !audCapable.length" class="loading-cell">
         没有找到持有「审核人 / 管理员」角色的人 —— 请先到「用户与角色」给他们分配角色
       </div>
+      <div v-else-if="!audPickable.length" class="loading-cell">输入姓名或登录名搜索人员</div>
 
       <div class="field" style="margin-top: 12px; margin-bottom: 0">
         <label>变更原因 <span class="req">*</span></label>
@@ -2495,31 +2722,31 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
     >
       <div class="form-grid">
         <div class="field">
-          <label>所属数据源</label>
+          <label>所属数据源 <span class="req">*</span></label>
           <DsSelect
             v-model="secForm.dsId"
-            :options="[{ value: '', label: '（不选 = 台账行）' }, ...dsFilterOptions]"
-            placeholder="库未纳管时留空"
-            empty-text="暂无数据源"
+            :options="dsFilterOptions"
+            placeholder="请选择数据源"
+            empty-text="暂无数据源，请先到「数据源管理」登记"
             style="width: 100%"
             @change="syncSecDbName"
           />
           <div style="font-size: 11.5px; color: var(--text-3); margin-top: 4px">
-            库未纳管时留空，按<b>库名 + 表名</b>回退匹配（台账行）
+            表级分级按 <b>库名 + 表名</b> 匹配运行时查询，库名由所选数据源决定
           </div>
         </div>
 
         <div class="field">
-          <label>库名 <span v-if="!secDbNameLocked" class="req">*</span></label>
+          <label>库名</label>
           <input
             v-model="secForm.dbName"
             class="input"
-            :readonly="secDbNameLocked"
-            :disabled="secDbNameLocked"
-            :placeholder="secDbNameLocked ? '由数据源自动带入' : '如 wms_us / ctd_test'"
+            readonly
+            disabled
+            placeholder="由数据源自动带入"
           />
-          <div v-if="secDbNameLocked" style="font-size: 11.5px; color: var(--text-3); margin-top: 4px">
-            已锁定为数据源的 <code>db_name</code>（判定按「库名 + 表名」匹配，手填不一致会永远不生效）
+          <div style="font-size: 11.5px; color: var(--text-3); margin-top: 4px">
+            已锁定为数据源的 <code>db_name</code>（手填不一致会永远不生效）
           </div>
         </div>
 

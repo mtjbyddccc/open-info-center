@@ -142,6 +142,9 @@ public class AdminController {
      * <p>按姓名 / 登录名模糊匹配，只返回在职在用账号，精简字段（无 PII、无角色聚合）。
      * 权限点 {@code grant} 或 {@code usermgr} 任一：授权管理员搜人选人；
      * 单独持 usermgr 的账号走完整用户列表 §2.1。
+     *
+     * <p>「拼音 / 首字母模糊」由前端在本地做（选人下拉一次拉全量在职人员，见 `core/pinyin.ts`），
+     * 后端不引拼音依赖、不存拼音列。
      */
     @GetMapping("/users/search")
     @RequiresPerm({ClientPerms.GRANT, ClientPerms.USERMGR})
@@ -630,6 +633,61 @@ public class AdminController {
     // ==================================================================
 
     /**
+     * 审核人候选人：**在职 + 已分配角色**的人（一条 SQL 出全量，一次请求）。
+     *
+     * <p><b>为什么单开这个接口</b>：选人下拉原来走 {@code GET /users} 分页拉全量
+     * —— 在职 1500+ 人就是 8 个请求，而且每页 200 人还要逐人查角色与授权（N+1 极重），
+     * 前端还要自己再筛一遍「有角色」。而审核人只需要「有角色的人」：
+     * 没角色 = 没有任何权限点，加进审核池也履职不了。这里直接返回候选，前端一次拿完。
+     *
+     * <p>返回结构与 {@code GET /users} 的列表项一致，前端可复用同一个类型
+     * （授权数固定 0 —— 选人不需要）。
+     */
+    @GetMapping("/auditor-candidates")
+    @RequiresPerm(ClientPerms.AUDITOR)
+    public ApiResponse<List<AdminUserItem>> auditorCandidates() {
+        List<Map<String, Object>> rows = sysUserRoleMapper.selectActiveUsersWithRoles();
+        // 一人多角色 → 多行，按 userId 聚合
+        Map<Long, CandidateAcc> acc = new LinkedHashMap<>();
+        for (Map<String, Object> r : rows) {
+            Object rawId = r.get("userId");
+            if (!(rawId instanceof Number n)) {
+                continue;
+            }
+            long uid = n.longValue();
+            CandidateAcc a = acc.computeIfAbsent(uid, k -> new CandidateAcc(
+                    uid,
+                    (String) r.get("username"),
+                    (String) r.get("name"),
+                    (String) r.get("deptName")));
+            String code = (String) r.get("roleCode");
+            if (code != null) {
+                String name = (String) r.get("roleName");
+                a.roles.add(new String[]{code, name == null || name.isBlank()
+                        ? ROLE_NAME.getOrDefault(code, code) : name});
+            }
+        }
+
+        List<AdminUserItem> items = new ArrayList<>(acc.size());
+        for (CandidateAcc a : acc.values()) {
+            // 排序规则与 /users 一致：管理员 > 审核人 > 普通用户 > 自定义角色
+            List<String[]> sorted = a.roles.stream()
+                    .sorted(Comparator.comparingInt(x -> roleRank(x[0])))
+                    .toList();
+            List<String> codes = sorted.stream().map(x -> x[0]).toList();
+            String roleTxt = sorted.stream().map(x -> x[1]).collect(Collectors.joining("、"));
+            items.add(new AdminUserItem(
+                    a.userId, a.username, null, a.name, a.deptName,
+                    null, "ACTIVE", codes, roleTxt, null, 0));
+        }
+        // 有管理角色的排前面，再按 userId —— 与列表页同口径
+        items.sort(Comparator
+                .comparingInt((AdminUserItem u) -> u.roleCodes().isEmpty() ? 9 : roleRank(u.roleCodes().get(0)))
+                .thenComparing(AdminUserItem::userId));
+        return ApiResponse.ok(items);
+    }
+
+    /**
      * 查看候选池（§5.1），含已停用项（停用不删，供审计追溯）。
      */
     @GetMapping("/datasources/{dsId}/auditors")
@@ -666,8 +724,14 @@ public class AdminController {
                                                            @Valid @RequestBody UpdateAuditorsRequest req) {
         requireDs(dsId);
         Long operatorId = CurrentUserHolder.require().userId();
+        boolean platform = dsId != null && dsId == 0L;
 
-        Map<Long, AuditorKind> target = new HashMap<>();
+        /*
+         * 去重键：数据源池按 userId（一人一个审核角色，沿用旧语义）；
+         * 平台池按 userId + kind（V18：同一人可同时在运维审核池与口径审核池）。
+         */
+        Map<String, AuditorKind> target = new LinkedHashMap<>();
+        Map<String, Boolean> activeOf = new HashMap<>();
         for (AuditorUpsertItem it : req.items()) {
             AuditorKind kind;
             try {
@@ -675,28 +739,41 @@ public class AdminController {
             } catch (IllegalArgumentException e) {
                 throw new BizException(ErrorCode.INVALID_PARAM, "未知 auditorKind：" + it.auditorKind());
             }
+            // 平台池只接受 OPSAUDIT / CALIBER；数据源池只接受 AUDITOR / OWNER
+            if (platform && kind != AuditorKind.OPSAUDIT && kind != AuditorKind.CALIBER) {
+                throw new BizException(ErrorCode.INVALID_PARAM,
+                        "平台级审核池只支持 OPSAUDIT（运维审核）/ CALIBER（口径审核）");
+            }
+            if (!platform && kind != AuditorKind.AUDITOR && kind != AuditorKind.OWNER) {
+                throw new BizException(ErrorCode.INVALID_PARAM,
+                        "数据源审核池只支持 AUDITOR（审核人）/ OWNER（责任人）");
+            }
             if (sysUserMapper.selectById(it.userId()) == null) {
                 throw new BizException(ErrorCode.NOT_FOUND, "用户不存在：" + it.userId());
             }
-            target.put(it.userId(), kind);
+            String key = auditorKey(platform, it.userId(), kind);
+            target.put(key, kind);
+            activeOf.put(key, !Boolean.FALSE.equals(it.isActive()));
         }
 
         List<DsAuditor> existing = auditorMapper.selectByDsId(dsId);
-        Map<Long, DsAuditor> byUser = existing == null ? Map.of()
-                : existing.stream().collect(Collectors.toMap(DsAuditor::getUserId, Function.identity(), (x, y) -> x));
+        Map<String, DsAuditor> byKey = new HashMap<>();
+        if (existing != null) {
+            for (DsAuditor row : existing) {
+                byKey.put(auditorKey(platform, row.getUserId(), row.getAuditorKind()), row);
+            }
+        }
 
         int changed = 0;
         // 新增 / 更新
-        for (Map.Entry<Long, AuditorKind> e : target.entrySet()) {
-            DsAuditor row = byUser.get(e.getKey());
-            boolean active = req.items().stream()
-                    .filter(it -> it.userId().equals(e.getKey()))
-                    .map(it -> !Boolean.FALSE.equals(it.isActive()))
-                    .findFirst().orElse(true);
+        for (Map.Entry<String, AuditorKind> e : target.entrySet()) {
+            DsAuditor row = byKey.get(e.getKey());
+            boolean active = Boolean.TRUE.equals(activeOf.get(e.getKey()));
 
             if (row == null) {
+                Long uid = Long.valueOf(e.getKey().contains("|") ? e.getKey().substring(0, e.getKey().indexOf('|')) : e.getKey());
                 auditorMapper.insert(DsAuditor.builder()
-                        .dsId(dsId).userId(e.getKey()).auditorKind(e.getValue())
+                        .dsId(dsId).userId(uid).auditorKind(e.getValue())
                         .isActive(active).createdBy(operatorId).build());
                 changed++;
             } else if (row.getAuditorKind() != e.getValue() || Boolean.TRUE.equals(row.getIsActive()) != active) {
@@ -707,8 +784,9 @@ public class AdminController {
             }
         }
         // 移除（置停用，不删行）
-        for (DsAuditor row : byUser.values()) {
-            if (!target.containsKey(row.getUserId()) && Boolean.TRUE.equals(row.getIsActive())) {
+        for (Map.Entry<String, DsAuditor> e : byKey.entrySet()) {
+            DsAuditor row = e.getValue();
+            if (!target.containsKey(e.getKey()) && Boolean.TRUE.equals(row.getIsActive())) {
                 row.setIsActive(false);
                 auditorMapper.update(row);
                 changed++;
@@ -719,6 +797,11 @@ public class AdminController {
                 "ds=" + dsId, req.reason(), "candidates=" + target.size() + " changed=" + changed);
 
         return ApiResponse.ok(Map.of("changed", changed));
+    }
+
+    /** 审核池去重键：平台池 userId|KIND，数据源池 userId */
+    private static String auditorKey(boolean platform, Long userId, AuditorKind kind) {
+        return platform ? userId + "|" + (kind == null ? "" : kind.name()) : String.valueOf(userId);
     }
 
     // ==================================================================
@@ -841,8 +924,7 @@ public class AdminController {
      * <p>用于列表里一人多角色时的展示顺序。数字越小越靠前；
      * 未登记的角色统一排最后（保持稳定，不做字母序，否则自定义角色会插到中间）。
      */
-    private static int roleRank(String roleCode) {
-        if (RolePerms.ROLE_ADMIN.equals(roleCode)) {
+    private static int roleRank(String roleCode) {        if (RolePerms.ROLE_ADMIN.equals(roleCode)) {
             return 0;
         }
         if (RolePerms.ROLE_AUDITOR.equals(roleCode)) {
@@ -852,6 +934,23 @@ public class AdminController {
             return 2;
         }
         return 9;
+    }
+
+    /** 审核人候选聚合载体：一人多角色时把多行合并成一条 */
+    private static final class CandidateAcc {
+        final long userId;
+        final String username;
+        final String name;
+        final String deptName;
+        /** 每个元素 = [roleCode, roleName] */
+        final List<String[]> roles = new ArrayList<>();
+
+        CandidateAcc(long userId, String username, String name, String deptName) {
+            this.userId = userId;
+            this.username = username;
+            this.name = name;
+            this.deptName = deptName;
+        }
     }
 
     /** 角色显示名：库里优先，内置常量兜底 */

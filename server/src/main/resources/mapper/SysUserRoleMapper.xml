@@ -24,6 +24,25 @@
         ORDER BY ur.`id`
     </select>
 
+    <!--
+      审核人候选：在职（status=1 且未删除）+ 已分配角色的人，一人多角色就多行，由 Java 侧聚合。
+      一条 SQL 出全量，避免 /admin/users 分页拉全量 + 逐人查角色/授权的 N+1。
+    -->
+    <select id="selectActiveUsersWithRoles" resultType="java.util.LinkedHashMap">
+        SELECT u.`id`       AS userId,
+               u.`username` AS username,
+               u.`nickname` AS name,
+               u.`deptname` AS deptName,
+               r.`id`        AS roleId,
+               r.`role_code` AS roleCode,
+               r.`role_name` AS roleName
+        FROM `sys_user` u
+        JOIN `sys_user_role` ur ON ur.`user_id` = u.`id`
+        JOIN `sys_role` r ON r.`id` = ur.`role_id`
+        WHERE u.`status` = 1 AND u.`deleted` = 0
+        ORDER BY u.`id`, r.`id`
+    </select>
+
     <select id="selectByUserAndRole" resultType="cn.infocenter.domain.entity.SysUserRole">
         SELECT <include refid="cols"/>
         FROM `sys_user_role`

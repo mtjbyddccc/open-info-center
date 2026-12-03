@@ -17,15 +17,17 @@ export const useCounterStore = defineStore('counter', () => {
 
   async function refresh() {
     const auth = useAuthStore()
-    if (!auth.isAuditor) {
+    if (!auth.isLoggedIn) {
       pendingTickets.value = 0
       return
     }
+    // 不再以 approve 权限点做前置：平台级审核池（OPS/CALIBER）成员可能没有该权限点，
+    // 但仍是工单审批人；scope=pending 只返回「我名下且未审」的单，服务端不会泄露
     try {
       const r = await ticketApi.list({ scope: 'pending', page: 1, size: 1 })
       pendingTickets.value = r.total
     } catch {
-      // 角标拉取失败不影响主流程（比如无 approve 权限时服务端会拒）
+      // 角标拉取失败不影响主流程
       pendingTickets.value = 0
     }
   }

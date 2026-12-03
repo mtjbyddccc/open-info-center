@@ -17,6 +17,7 @@ import MultiSelect, { type MultiSelectOption } from '@/components/MultiSelect.vu
 import MultiStmtOption from '@/components/MultiStmtOption.vue'
 import SecLevelBadge from '@/components/SecLevelBadge.vue'
 import { validateDelimiter } from '@/core/multistmt'
+import { pyOf } from '@/core/pinyin'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
 import { useColumnHints } from '@/composables/useColumnHints'
@@ -74,12 +75,16 @@ const pickedAuditors = ref<number[]>([])
  * OWNER 用右侧标记区分，避免「谁必须含 Owner」这个硬约束看不出来。
  */
 const auditorOptions = computed<MultiSelectOption[]>(() =>
-  (pool.value?.auditors || []).map((a) => ({
-    value: a.userId,
-    label: a.name,
-    // 部门不显示：审核人池已经很小，认人靠姓名；部门只会把行撑长
-    badge: a.auditorKind === 'OWNER' ? 'Owner' : undefined,
-  })),
+  (pool.value?.auditors || []).map((a) => {
+    const py = pyOf(a.name)
+    return {
+      value: a.userId,
+      label: a.name,
+      // 部门不显示：审核人池已经很小，认人靠姓名；部门只会把行撑长
+      py: `${py.ini} ${py.full}`,
+      badge: a.auditorKind === 'OWNER' ? 'Owner' : undefined,
+    }
+  }),
 )
 
 /** MultiSelect 用数组 v-model，直接绑 pickedAuditors */
@@ -421,6 +426,8 @@ function looksMultiStatement(s: string): boolean {
                   v-else
                   v-model="pickedAuditorPick"
                   :options="auditorOptions"
+                  :searchable="true"
+                  search-placeholder="输入姓名 / 拼音 / 首字母"
                   placeholder="从该数据源的候选审核人中选择（可多选 = 会签）"
                   empty-text="该数据源未配置审核人，请联系管理员"
                 />

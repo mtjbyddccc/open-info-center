@@ -17,6 +17,7 @@ import DsTierBadge from '@/components/DsTierBadge.vue'
 import MultiSelect, { type MultiSelectOption } from '@/components/MultiSelect.vue'
 import MultiStmtOption from '@/components/MultiStmtOption.vue'
 import SecLevelBadge from '@/components/SecLevelBadge.vue'
+import { pyOf } from '@/core/pinyin'
 import { toast } from '@/composables/useToast'
 import { useColumnHints } from '@/composables/useColumnHints'
 import dsApi from '@/api/ds'
@@ -64,11 +65,15 @@ const dialect = computed<'mysql' | 'sqlserver'>(() =>
 )
 
 const auditorOptions = computed<MultiSelectOption[]>(() =>
-  (pool.value?.auditors || []).map((a) => ({
-    value: a.userId,
-    label: a.name,
-    badge: a.auditorKind === 'OWNER' ? 'Owner' : undefined,
-  })),
+  (pool.value?.auditors || []).map((a) => {
+    const py = pyOf(a.name)
+    return {
+      value: a.userId,
+      label: a.name,
+      py: `${py.ini} ${py.full}`,
+      badge: a.auditorKind === 'OWNER' ? 'Owner' : undefined,
+    }
+  }),
 )
 
 const pickedAuditorPick = computed<(string | number)[]>({
@@ -358,6 +363,8 @@ async function doResubmitLegacy() {
               <MultiSelect
                 v-model="pickedAuditorPick"
                 :options="auditorOptions"
+                :searchable="true"
+                search-placeholder="输入姓名 / 拼音 / 首字母"
                 placeholder="从该数据源的候选审核人中选择（可多选 = 会签）"
                 empty-text="该数据源未配置审核人，请联系管理员"
               />

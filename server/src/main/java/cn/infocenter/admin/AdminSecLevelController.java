@@ -90,7 +90,8 @@ public class AdminSecLevelController {
     /**
      * 分页查询（筛选可空）。
      *
-     * @param dsId 数据源过滤；-1 表示只看台账行（ds_id IS NULL），不传不过滤
+     * @param dsId 数据源过滤：具体 id = 只看该库；-1 = 只看台账行（ds_id IS NULL）；
+     *             -2 = 只看已纳管库（排除台账行）；不传 = 不过滤
      */
     @GetMapping("/sec-table-levels")
     @RequiresPerm(ClientPerms.CFG)

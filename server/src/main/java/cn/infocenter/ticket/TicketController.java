@@ -114,7 +114,8 @@ public class TicketController {
     // ------------------------------------------------------------------
 
     @PostMapping("/tickets/{ticketNo}/approve")
-    @RequiresPerm(ClientPerms.APPROVE)
+    // 不在这里挂 @RequiresPerm(approve)：OPS / CALIBER 工单的审核资格是平台级审核池成员
+    // （提单时已逐个校验并写入 ticket_approver），服务端 hasPerm 判断在 TicketService.approve 内分类型执行
     public ApiResponse<TicketView> approve(@PathVariable String ticketNo,
                                            @Valid @RequestBody ApproveRequest req,
                                            HttpServletRequest request) {

@@ -95,7 +95,7 @@ async function loadDs() {
 const pendingCount = ref<number | null>(null)
 
 async function loadPendingCount() {
-  if (!auth.hasPerm('approve')) return
+  // 平台级审核池成员可能没有 approve 权限点，但依然是 OPS/CALIBER 工单的审批人
   try {
     const r = await ticketApi.list({ scope: 'pending', page: 1, size: 1 })
     pendingCount.value = r.total
@@ -142,9 +142,16 @@ function signText(t: TicketListItem) {
 }
 
 const statusOf = (s: string) => TICKET_STATUS[s] || { t: s, c: 'gray' }
-/** OPS 报备审批通过即归档留痕，没有「待执行」环节；列表里用「已归档」避免误导 */
-const statusBadge = (t: TicketListItem) =>
-  t.bizType === 'OPS' && t.status === 'APPROVED' ? { t: '已归档', c: 'green' } : statusOf(t.status)
+/**
+ * 状态展示：OPS 审批通过即归档留痕；CALIBER 审批通过即自动落库生效——两者都没有「待执行」环节。
+ */
+const statusBadge = (t: TicketListItem) => {
+  if (t.status === 'APPROVED') {
+    if (t.bizType === 'OPS') return { t: '已归档', c: 'green' }
+    if (t.bizType === 'CALIBER') return { t: '已生效', c: 'green' }
+  }
+  return statusOf(t.status)
+}
 const classOf = (s: string) => STMT_CLASS[s] || { t: s, c: 'gray' }
 
 function open(no: string) {
@@ -167,7 +174,6 @@ function open(no: string) {
     >
       <div class="tab" :class="{ on: scope === 'mine' }" @click="scope = 'mine'">我提交的</div>
       <div
-        v-if="auth.hasPerm('approve')"
         class="tab"
         :class="{ on: scope === 'pending' }"
         @click="scope = 'pending'"
