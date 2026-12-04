@@ -36,6 +36,9 @@ public class GovMetric {
     /** 指标描述（同步到 OM description） */
     private String metricDesc;
 
+    /** 业务描述（V19，如「海运入库行为」；纯台账展示字段，不推 OM） */
+    private String bizDesc;
+
     /** 来源库（未纳管时 NULL） */
     private Long dsId;
 
@@ -75,7 +78,7 @@ public class GovMetric {
     /** 适用场景 */
     private String scene;
 
-    /** 分析维度 */
+    /** 分析维度（用户自由填写，多项逗号分隔，如「仓库,店铺」） */
     private String analysisDims;
 
     /** 计算公式（同步到 OM metricExpression.code） */
@@ -84,7 +87,7 @@ public class GovMetric {
     /** 过滤条件 */
     private String filterCondition;
 
-    /** 指标来源表 */
+    /** 指标来源表（中文名，如「理论库存表」） */
     private String sourceTable;
 
     /** 依赖字段（逗号分隔） */

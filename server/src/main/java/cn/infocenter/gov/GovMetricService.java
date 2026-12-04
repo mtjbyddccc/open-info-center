@@ -62,6 +62,13 @@ public class GovMetricService {
     private static final Logger log = LoggerFactory.getLogger(GovMetricService.class);
     private static final java.time.format.DateTimeFormatter TICKET_NO_DATE = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd");
 
+    /**
+     * OM 推送总开关（V19 阶段暂不实现推送，先走「本地保存/修改/删除」）。
+     * false 时 synced_to_om 恒 0（未同步）；启用推送改 true 即可——
+     * 推送链路（schedulePush / deleteFromOm 调用点）已完整保留。
+     */
+    private static final boolean OM_PUSH_ENABLED = false;
+
     private static final Set<String> METRIC_TYPES = Set.of("atomic", "derived", "derivative");
     private static final Set<String> AGG_TYPES = Set.of("Average", "Count", "Max", "Median", "Min", "Mode",
             "Other", "Percentage", "Ratio", "StandardDeviation", "Variance", "Sum");
@@ -305,7 +312,9 @@ public class GovMetricService {
                         row.getId(), row.getMetricName(), row.getDsId(), null,
                         null, row.getStatus(),
                         "口径审核通过（工单 " + t.getTicketNo() + "），自动落库：" + toJson(extraOf(row)), null, null);
-                schedulePush(row.getId());
+                if (OM_PUSH_ENABLED) {
+                    schedulePush(row.getId());
+                }
             }
             case "UPDATE" -> {
                 if (targetMap == null || metricId == null) return;
@@ -321,7 +330,9 @@ public class GovMetricService {
                         before.getStatus(), row.getStatus(),
                         "口径审核通过（工单 " + t.getTicketNo() + "），自动更新：{from="
                                 + toJson(extraOf(before)) + ", to=" + toJson(extraOf(row)) + "}", null, null);
-                schedulePush(metricId);
+                if (OM_PUSH_ENABLED) {
+                    schedulePush(metricId);
+                }
             }
             case "DELETE" -> {
                 if (metricId == null) return;
@@ -335,7 +346,7 @@ public class GovMetricService {
                         before.getStatus(), "DELETED",
                         "口径审核通过（工单 " + t.getTicketNo() + "），自动删除：" + toJson(extraOf(before)), null, null);
                 // OM 侧删除也异步（失败不影响台账；可经 resync 思路后续补删）
-                if (pushService.isEnabled()) {
+                if (OM_PUSH_ENABLED && pushService.isEnabled()) {
                     try {
                         pushService.deleteFromOm(before);
                     } catch (Exception e) {
@@ -347,9 +358,16 @@ public class GovMetricService {
         }
     }
 
-    /** 手动重推（synced_to_om=3 失败态或 0 未同步时可用） */
+    /**
+     * 手动重推（synced_to_om=3 失败态或 0 未同步时可用）。
+     * V19 阶段 OM 推送未启用（{@link #OM_PUSH_ENABLED}=false），直接拒绝并提示。
+     */
     public void resync(LoginUser me, Long id) {
         GovMetric row = requireRow(id);
+        if (!OM_PUSH_ENABLED) {
+            throw new BizException(ErrorCode.STATE_CONFLICT,
+                    "OM 同步功能暂未启用，指标当前以本地台账为准（synced_to_om 恒为「未同步」）");
+        }
         auditService.recordConfig(cn.infocenter.domain.enums.AuditCategory.DATASOURCE,
                 "METRIC_CHANGE", cn.infocenter.domain.enums.AuditBizType.DATASOURCE,
                 row.getId(), row.getMetricName(), row.getDsId(), null,
@@ -440,6 +458,7 @@ public class GovMetricService {
                 req.getMetricName().trim(),
                 trimToNull(req.getBusinessAbbr()),
                 trimToNull(req.getMetricDesc()),
+                trimToNull(req.getBizDesc()),
                 req.getDsId(),
                 trimToNull(req.getDbName()),
                 trimToNullLower(req.getTableName()),
@@ -469,6 +488,7 @@ public class GovMetricService {
         map.put("metricName", m.getMetricName());
         map.put("businessAbbr", m.getBusinessAbbr());
         map.put("metricDesc", m.getMetricDesc());
+        map.put("bizDesc", m.getBizDesc());
         map.put("dsId", m.getDsId());
         map.put("dbName", m.getDbName());
         map.put("tableName", m.getTableName());
@@ -503,6 +523,7 @@ public class GovMetricService {
                 str(map.get("metricName")),
                 str(map.get("businessAbbr")),
                 str(map.get("metricDesc")),
+                str(map.get("bizDesc")),
                 longOrNull(map.get("dsId")),
                 str(map.get("dbName")),
                 str(map.get("tableName")),
@@ -613,6 +634,9 @@ public class GovMetricService {
         map.put("status", m.getStatus());
         map.put("owner", m.getOwner());
         map.put("domain", m.getDomain());
+        map.put("bizDesc", m.getBizDesc());
+        map.put("analysisDims", m.getAnalysisDims());
+        map.put("sourceTable", m.getSourceTable());
         map.put("expression", m.getExpression());
         map.put("filterCondition", m.getFilterCondition());
         return map;

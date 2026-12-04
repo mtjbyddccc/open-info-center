@@ -624,13 +624,14 @@ flowchart LR
 1. 口径修改**及时反映**在数据治理相关表（平台库 `center_security` 的 `gov_metric`，单一可信源）；
 2. **异步同步到 OpenMetadata 数据治理平台**——后台对 OM 的操作走异步，前端显示状态（如「正在上传 OM」「上传成功」），全部在 open-info-center 一个服务内完成。
 
-### 11.2 指标规范字段（19 列台账）
+### 11.2 指标规范字段（20 列台账）
 
 | 字段 | 样例 |
 |---|---|
 | 指标名称 | 大存储层库位 |
+| 业务描述（V19 新增） | 海运入库行为 |
 | 存储位置 | 192.168.3.91 |
-| 来源库 / 来源表 | dws / dws_inv_main_wh_detail_d |
+| 来源库 / 来源表 | dws / 理论库存表（**来源表存中文名**，V19 明确） |
 | 指标类型 | 派生指标 |
 | owner | dhy |
 | 域 | inv |
@@ -639,10 +640,10 @@ flowchart LR
 | 更新周期 | Day |
 | 指标描述 | 存储层大尺寸的空库位 |
 | 业务缩写（派生/衍生 = 维度缩写_原子指标） | big_loc |
-| 分析维度 | wh |
+| 分析维度（用户自由填写，多项逗号分隔） | 仓库wh · 店铺store · 仓库国家country · 收货国家tocountry · 物流方式expr_way · 包裹类型pack_typ · 拣货人pick_name · 是否是会员单is_prime · 是否AB包is_ab · 拣货日期pick_date |
 | 计算公式 | sum(1) |
 | 过滤条件 | LocationType = 2 and LocationSizeType=1 |
-| 指标来源表 / 依赖字段 | — / LocationType，LocationSizeType |
+| 指标来源表 / 依赖字段 | 理论库存表 / LocationType，LocationSizeType |
 | 适用场景 / 反面口径 | 仓储 / 财务 |
 | 指标状态 | active |
 
@@ -658,8 +659,11 @@ flowchart LR
 
 ### 11.4 OM 同步机制（用户拍板口径）
 
+> **阶段决策（2026-12-03）**：**OM 推送暂缓实现，先落地本地保存 / 修改 / 删除**（交叉审核通过后自动落库）。
+> 推送链路代码已就绪，由 `GovMetricService.OM_PUSH_ENABLED=false` 总开关挂起——`synced_to_om` 恒 0、resync 返回 40902；启用改 `true` 即可。
+
 - 台账增删改 → 同事务留审计（字段级前后值）→ **事务提交后单线程异步推送 OM**（失败不阻塞台账）；
-- 同步状态回写 `synced_to_om`：`0 未同步 / 2 上传中 / 1 已同步 / 3 失败（可手动重推）`，前端「同步状态」列展示；
+- 同步状态回写 `synced_to_om`：`0 未同步 / 2 上传中 / 1 已同步 / 3 失败（可手动重推）`，前端「同步状态」列展示（**暂缓阶段恒「未同步」**）；
 - OM 地址与 Bot Token 走环境变量（`INFOCENTER_OM_HOST` / `INFOCENTER_OM_TOKEN`），**未配置时推送静默跳过**，台账功能完整可用；
 - 推送实现：Java RestClient 直推 OM REST API，字段映射严格对齐 `OpenMetaData/om_metrics/fds/pusher.py`（含 description JSON-PATCH 兜底——OM 对已有实体的 PUT 不回写 description）。
 
@@ -668,7 +672,7 @@ flowchart LR
 口径台账的**新增 / 修改 / 删除**全部走工单交叉审核（`biz_type='CALIBER'`），无人可免审：
 
 - 审核人从管理台「审核人配置」的**平台级口径审核池**（`ds_id=0, kind=CALIBER`）勾选 ≥1 人；提单页候选走 `GET /api/v1/gov/metrics/auditors`（只返回池内在职在用成员）；
-- 工单通过后**自动落库** + 触发 OM 异步推送 + 留审计；驳回则数据不变（无「审批 ≠ 执行」环节）；
+- 工单通过后**自动落库** + 留审计（OM 推送暂缓，见 §11.4 阶段决策）；驳回则数据不变（无「审批 ≠ 执行」环节）；
 - `governance` 权限只控制模块可见与提交资格，**不等于免审**——包括删除在内任何写操作都要过审。
 
 **两层权限模型（V16）**：`opsaudit` / `governance` 权限点管「功能能不能用」（进模块、提申请、看留痕）；平台级审核池管「能不能当审核人」。有权限 ≠ 能审，服务端提单时逐个校验勾选人确在池中。
@@ -685,7 +689,8 @@ OpenMetadata 指标部分的现有内容参考 `E:\Gitlabprojects\Myproject\Open
 |---|---|
 | V15 迁移（gov_metric） | ✅ |
 | V17 迁移（审核人候选池化：auditor_kind 扩 OPSAUDIT/CALIBER，存量持 opsaudit 者平滑入运维审核池） | ✅ 脚本就绪 |
+| V19 迁移（gov_metric 加 `biz_desc` 业务描述列） | ✅ 脚本就绪 |
 | 接口 8 个（分页 / 详情 / **审核人候选** / 新增·修改·删除·**apply 三接口**（V16 交叉审核）/ 手动重推，权限点 `governance`） | ✅ |
 | 审计留痕（METRIC_CREATE / METRIC_CHANGE / METRIC_DELETE，字段级前后值；V16 起由工单通过钩子自动写） | ✅ 冒烟实测通过 |
-| OM 推送器（create_or_update + PATCH 兜底 + 硬删幂等） | ✅ 代码就绪，真环境联调待配 token |
+| OM 推送器（create_or_update + PATCH 兜底 + 硬删幂等） | ✅ 代码就绪；**V19 阶段由 `OM_PUSH_ENABLED=false` 挂起，先走本地保存/修改/删除**，真环境联调待配 token + 开开关 |
 | 口径审核池管理（复用 `GET/PUT /admin/datasources/0/auditors`，kind=CALIBER） | ✅ 服务端就绪，待前端配置入口 |

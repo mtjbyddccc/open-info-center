@@ -1,6 +1,6 @@
 # 06 · 运维审计与口径审计接口契约
 
-> **版本** V1.1（V16 口径审核池化）｜ **日期** 2026-12-01
+> **版本** V1.2（V16 口径审核池化 + V19 字段补强）｜ **日期** 2026-12-03
 > **覆盖**：运维操作报备 **4 个接口** + 指标口径台账 **7 个接口** = **11 个接口**。
 > **写入落点**：`ops_operation_log`（V14）、`gov_metric`（V15）、复用 `ticket` / `ticket_approver` / `audit_change_log`；平台级候选池落 `ds_auditor`（V17，`ds_id=0` 约定）。
 > **实现状态（2026-12-01）**：✅ **已实现**（运维报备 4 个冒烟通过；口径台账 V16 改交叉审核链路，见 §2.3a）。
@@ -114,8 +114,9 @@ POST /ops-audit/apply（申请人 = 登录人）
 
 ## 2. 指标口径台账（governance）
 
-> 台账是指标口径的**单一可信源（SSOT）**，落平台库 `gov_metric`。**V16 起新增/修改/删除一律走 `biz_type='CALIBER'` 工单交叉审核**（平台级口径审核池勾选 ≥1 人），会签全通过后系统**自动落库** + 事务提交后异步推送 OpenMetadata Metric + 留审计——前端「同步状态」列展示 未同步 → 上传中 → 已同步/失败；驳回则数据不变。
-> OM 未配置（`INFOCENTER_OM_HOST` / `INFOCENTER_OM_TOKEN` 缺失）时推送静默跳过，状态恒「未同步」，台账功能完整可用。
+> 台账是指标口径的**单一可信源（SSOT）**，落平台库 `gov_metric`。**V16 起新增/修改/删除一律走 `biz_type='CALIBER'` 工单交叉审核**（平台级口径审核池勾选 ≥1 人），会签全通过后系统**自动落库** + 留审计——驳回则数据不变。
+> **OM 推送（V19 阶段暂缓）**：推送链路代码已就绪但由总开关 `GovMetricService.OM_PUSH_ENABLED=false` 挂起——`synced_to_om` 恒 0（未同步），`POST /{id}/resync` 返回 40902 提示「OM 同步功能暂未启用」。后续启用改 `true` 即可，无其他改动。
+> OM 未配置（`INFOCENTER_OM_HOST` / `INFOCENTER_OM_TOKEN` 缺失）时推送同样静默跳过，台账功能完整可用。
 
 ### 2.1 通用约定
 
@@ -135,10 +136,11 @@ POST /ops-audit/apply（申请人 = 登录人）
 | 分组 | 字段 | 说明 |
 |---|---|---|
 | 定位 | `id` / `metricName`（UK，≤200）/ `businessAbbr` / `metricDesc` | 指标名同步到 OM Metric.name，描述同步到 description |
+| 定位（V19） | `bizDesc` | **业务描述**（如「海运入库行为」）；纯台账展示字段，**不推 OM** |
 | 存储 | `dsId`（可空）/ `dbName` / `tableName`（保存自动转小写）/ `storageLocation` | 来源库表；dsId 传了须存在 |
 | 分类 | `metricType` / `aggType` / `unit` + `customUnit` / `updateCycle` / `status` | 枚举见上 |
-| 归属 | `owner` / `domain`（纯文本）/ `scene` / `analysisDims` | |
-| 定义 | `expression`（→ OM metricExpression.code）/ `filterCondition` / `sourceTable` / `depFields` / `antiCaliber` | |
+| 归属 | `owner` / `domain`（纯文本）/ `scene` / `analysisDims` | `analysisDims` 用户自由填写（多项逗号分隔，如「仓库,店铺」），**无字典约束** |
+| 定义 | `expression`（→ OM metricExpression.code）/ `filterCondition` / `sourceTable`（**中文名**，如「理论库存表」）/ `depFields` / `antiCaliber` | |
 | 同步（只读展示） | `omMetricFqn` / `omMetricId` / `syncedToOm` / `syncedAt` / `lastError` | 推送器回写 |
 
 ### 2.3 分页检索
@@ -168,7 +170,8 @@ POST /gov/metrics/apply（或 PUT /{id}/apply、DELETE /{id}/apply，提交人 =
   → markSubmitted → 写审计 SUBMIT
   → 走既有会签审批（approve / reject / flow 全复用）
   → 会签全通过（tryFinishApproval 钩子）→ 幂等自动落库（新增/修改/删除）
-     + 触发 OM 异步推送（删除走 OM 侧删除）+ 留审计 METRIC_CREATE/CHANGE/DELETE
+     + 留审计 METRIC_CREATE/CHANGE/DELETE
+     + （OM_PUSH_ENABLED=true 时）触发 OM 异步推送（删除走 OM 侧删除）——V19 阶段挂起
   驳回 / 跳过数据不变；CALIBER 工单无执行环节（execute 返回 40902）
 ```
 
@@ -218,11 +221,11 @@ POST /gov/metrics/apply（或 PUT /{id}/apply、DELETE /{id}/apply，提交人 =
 - 请求体：`{ "auditorUserIds": integer[] }`（也兼容空 body → 42201 提示勾人）
 - payload 含 `deleteSnapshot`（完整快照含 OM id，供 OM 清理）；**响应 `data`**：`TicketView`
 
-### 2.8 手动重推 OM
+### 2.8 手动重推 OM（暂缓，V19）
 
 #### POST `/api/v1/gov/metrics/{id}/resync`
 
-`synced_to_om=3`（失败态）时前端「重试」按钮调用；重推后状态回 2（上传中）。响应 `data` 省略。
+**V19 阶段 OM 推送未启用，本接口固定返回 `40902`**（msg「OM 同步功能暂未启用」）。启用后语义：`synced_to_om=3`（失败态）时前端「重试」按钮调用；重推后状态回 2（上传中）。响应 `data` 省略。
 
 **失败语义**：`40301` 无 `governance` 权限；`40901` 指标 / 数据源不存在；`42201` 枚举非法 / 名称超长 / 已存在 / `unit=Other` 未填自定义单位 / 未勾审核人 / 审核人不在口径审核池或含本人。
 
@@ -233,4 +236,4 @@ POST /gov/metrics/apply（或 PUT /{id}/apply、DELETE /{id}/apply，提交人 =
 | 接口 | 需求来源 | 状态 |
 |---|---|---|
 | `POST /ops-audit/apply` / `GET /ops-audit` / `GET /ops-audit/{id}` / `GET /ops-audit/auditors` | 开发文档db.md §10 运维审计 | ✅ 已实现（V16 审核人改平台级池） |
-| `POST /gov/metrics/apply`、`PUT /{id}/apply`、`DELETE /{id}/apply`、`GET/POST /gov/metrics`、`GET /{id}`、`GET /{id}/auditors`、`POST /{id}/resync` | 开发文档db.md §11 口径审计 | ✅ 已实现（V16 交叉审核链路） |
+| `POST /gov/metrics/apply`、`PUT /{id}/apply`、`DELETE /{id}/apply`、`GET/POST /gov/metrics`、`GET /{id}`、`GET /{id}/auditors`、`POST /{id}/resync` | 开发文档db.md §11 口径审计 | ✅ 已实现（V16 交叉审核链路 + V19 字段补强） |
