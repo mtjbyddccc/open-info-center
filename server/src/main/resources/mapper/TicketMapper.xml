@@ -25,6 +25,13 @@
         SELECT <include refid="cols"/> FROM `ticket` WHERE `id` = #{id}
     </select>
 
+    <!-- 批量按主键查询：审计页对本页 OPS/CALIBER 工单日志批量取 ops_payload（可含已删 id，查不到即略） -->
+    <select id="selectByIds" resultType="cn.infocenter.domain.entity.Ticket">
+        SELECT <include refid="cols"/> FROM `ticket`
+        WHERE `id` IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+
     <select id="selectByNo" resultType="cn.infocenter.domain.entity.Ticket">
         SELECT <include refid="cols"/> FROM `ticket` WHERE `ticket_no` = #{ticketNo}
     </select>

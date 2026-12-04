@@ -7,7 +7,7 @@
       本表仅服务端写入，兼工单流转日志职责。
     -->
     <sql id="cols">
-        id, event_time, category, action, biz_type, biz_id, biz_no, seq_no,
+        id, event_time, category, action, biz_type, biz_id, biz_no, ticket_biz_type, seq_no,
         user_id, user_name, dept_name, operator_role, ds_id, ds_name,
         from_value, to_value, detail, extra, ip, client_version, source, created_at
     </sql>
@@ -33,6 +33,7 @@
             <if test="q.action != null and q.action != ''">AND `action` = #{q.action}</if>
             <if test="q.bizType != null and q.bizType != ''">AND `biz_type` = #{q.bizType}</if>
             <if test="q.bizNo != null and q.bizNo != ''">AND `biz_no` = #{q.bizNo}</if>
+            <if test="q.ticketBizType != null and q.ticketBizType != ''">AND `ticket_biz_type` = #{q.ticketBizType}</if>
             <if test="q.operatorRole != null and q.operatorRole != ''">AND `operator_role` = #{q.operatorRole}</if>
             <if test="q.from != null">AND `event_time` &gt;= #{q.from}</if>
             <if test="q.to != null">AND `event_time` &lt;= #{q.to}</if>
@@ -103,11 +104,11 @@
 
     <insert id="insert" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO `audit_change_log`
-          (`event_time`, `category`, `action`, `biz_type`, `biz_id`, `biz_no`, `seq_no`,
+          (`event_time`, `category`, `action`, `biz_type`, `biz_id`, `biz_no`, `ticket_biz_type`, `seq_no`,
            `user_id`, `user_name`, `dept_name`, `operator_role`, `ds_id`, `ds_name`,
            `from_value`, `to_value`, `detail`, `extra`, `ip`, `client_version`, `source`)
         VALUES
-          (#{eventTime}, #{category}, #{action}, #{bizType}, #{bizId}, #{bizNo}, COALESCE(#{seqNo}, 1),
+          (#{eventTime}, #{category}, #{action}, #{bizType}, #{bizId}, #{bizNo}, #{ticketBizType}, COALESCE(#{seqNo}, 1),
            #{userId}, #{userName}, #{deptName}, #{operatorRole}, #{dsId}, #{dsName},
            #{fromValue}, #{toValue}, #{detail}, #{extra}, #{ip}, #{clientVersion},
            COALESCE(#{source}, 'SERVER'))

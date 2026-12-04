@@ -12,12 +12,15 @@ import cn.infocenter.domain.entity.AuditChangeLog;
 import cn.infocenter.domain.entity.AuditExportLog;
 import cn.infocenter.domain.entity.AuditQueryLog;
 import cn.infocenter.domain.entity.DsDatasource;
+import cn.infocenter.domain.entity.Ticket;
 import cn.infocenter.domain.entity.TicketSql;
 import cn.infocenter.domain.enums.AuditCategory;
+import cn.infocenter.domain.enums.TicketBizType;
 import cn.infocenter.mapper.AuditChangeLogMapper;
 import cn.infocenter.mapper.AuditExportLogMapper;
 import cn.infocenter.mapper.AuditQueryLogMapper;
 import cn.infocenter.mapper.DsDatasourceMapper;
+import cn.infocenter.mapper.TicketMapper;
 import cn.infocenter.mapper.TicketSqlMapper;
 import cn.infocenter.query.QueryExportService;
 import cn.infocenter.query.dto.QueryRequests.AuditExportLogReport;
@@ -27,6 +30,8 @@ import cn.infocenter.security.LoginUser;
 import cn.infocenter.security.RequiresPerm;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -74,6 +79,8 @@ public class AuditController {
     private final QueryExportService queryExportService;
     private final DsDatasourceMapper dsMapper;
     private final TicketSqlMapper ticketSqlMapper;
+    private final TicketMapper ticketMapper;
+    private final ObjectMapper objectMapper;
 
     public AuditController(AuditQueryLogMapper queryLogMapper,
                            AuditChangeLogMapper changeLogMapper,
@@ -81,7 +88,9 @@ public class AuditController {
                            AuditBatchService batchService,
                            QueryExportService queryExportService,
                            DsDatasourceMapper dsMapper,
-                           TicketSqlMapper ticketSqlMapper) {
+                           TicketSqlMapper ticketSqlMapper,
+                           TicketMapper ticketMapper,
+                           ObjectMapper objectMapper) {
         this.queryLogMapper = queryLogMapper;
         this.changeLogMapper = changeLogMapper;
         this.exportLogMapper = exportLogMapper;
@@ -89,6 +98,8 @@ public class AuditController {
         this.queryExportService = queryExportService;
         this.dsMapper = dsMapper;
         this.ticketSqlMapper = ticketSqlMapper;
+        this.ticketMapper = ticketMapper;
+        this.objectMapper = objectMapper;
     }
 
     /**
@@ -210,6 +221,7 @@ public class AuditController {
             @RequestParam(required = false) String action,
             @RequestParam(required = false) String bizType,
             @RequestParam(required = false) String bizNo,
+            @RequestParam(required = false) String ticketBizType,
             @RequestParam(required = false) String operatorRole,
             @RequestParam(required = false) String timeFrom,
             @RequestParam(required = false) String timeTo,
@@ -223,6 +235,7 @@ public class AuditController {
         q.setAction(trimToNull(action));
         q.setBizType(trimToNull(bizType));
         q.setBizNo(trimToNull(bizNo));
+        q.setTicketBizType(trimToNull(ticketBizType));
         q.setOperatorRole(trimToNull(operatorRole));
 
         long total = changeLogMapper.countPage(q);
@@ -233,6 +246,9 @@ public class AuditController {
         Map<Long, String> tiers = tiersOf(rows.stream().map(AuditChangeLog::getDsId).toList());
         // 工单类日志附带语句明细：审计页要能直接看到「这次审批/执行的到底是哪几条 SQL」
         Map<Long, List<Map<String, Object>>> sqlsByTicket = ticketSqlsOf(rows);
+        // OPS/CALIBER 工单日志附带申请内容：运维报备的 opSql、口径审核的 before/after 快照
+        // —— 与 CHANGE 工单的 sqls 对应，审计页可不跳工单详情直接看内容
+        Map<Long, Object> payloadsByTicket = opsPayloadsOf(rows);
         List<Map<String, Object>> records = new ArrayList<>(rows.size());
         for (AuditChangeLog r : rows) {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -244,6 +260,7 @@ public class AuditController {
             m.put("bizType", r.getBizType() == null ? null : r.getBizType().name());
             m.put("bizId", r.getBizId());
             m.put("bizNo", r.getBizNo());
+            m.put("ticketBizType", r.getTicketBizType() == null ? null : r.getTicketBizType().name());
             m.put("seqNo", r.getSeqNo());
             m.put("userId", r.getUserId());
             m.put("userName", r.getUserName());
@@ -261,12 +278,53 @@ public class AuditController {
             if (r.getBizId() != null && sqlsByTicket.containsKey(r.getBizId())) {
                 m.put("sqls", sqlsByTicket.get(r.getBizId()));
             }
+            // OPS/CALIBER 工单类日志带 payload（ops_payload 解析后的 JSON 对象）：
+            // OPS 含 opTitle/opDesc/opSql/opTime 等；CALIBER 含 op/before/after（指标前后快照）。
+            // 历史无 payload 或工单已删时字段缺失，前端显示「无内容」
+            if (r.getBizId() != null && payloadsByTicket.containsKey(r.getBizId())) {
+                m.put("payload", payloadsByTicket.get(r.getBizId()));
+            }
             m.put("ip", r.getIp());
             m.put("clientVersion", r.getClientVersion());
             m.put("source", r.getSource() == null ? null : r.getSource().name());
             records.add(m);
         }
         return ApiResponse.ok(PageResult.of(records, total, qPage(page), qSize(size)));
+    }
+
+    /**
+     * 批量取本页 OPS / CALIBER 工单日志对应的申请内容（{@code ticket.ops_payload} 解析后的 JSON 对象）。
+     *
+     * <p>CHANGE 工单的内容看 {@code sqls}（ticket_sql 逐条语句）；OPS / CALIBER 工单没有
+     * {@code ticket_sql} 行，内容都在 {@code ops_payload}：
+     * <ul>
+     *   <li>OPS（运维报备）：{@code opTitle / opDesc / opSql（操作 SQL）/ opTime / relatedTickets / ip}；</li>
+     *   <li>CALIBER（口径审核）：{@code op（CREATE/UPDATE/DELETE）/ before / after（指标字段级前后快照）}。</li>
+     * </ul>
+     * 与 {@link #ticketSqlsOf} 同样的批量口径：只对本页出现的工单查一次，不逐条查。
+     *
+     * <p>工单已删除 / payload 为空时该工单不出现在返回 Map 里（前端字段缺失即「无内容」）。
+     */
+    private Map<Long, Object> opsPayloadsOf(List<AuditChangeLog> rows) {
+        Set<Long> ids = new LinkedHashSet<>();
+        for (AuditChangeLog r : rows) {
+            if (r.getCategory() == AuditCategory.TICKET && r.getBizId() != null
+                    && (r.getTicketBizType() == TicketBizType.OPS || r.getTicketBizType() == TicketBizType.CALIBER)) {
+                ids.add(r.getBizId());
+            }
+        }
+        if (ids.isEmpty()) {
+            return new HashMap<>();
+        }
+        List<Ticket> tickets = ticketMapper.selectByIds(new ArrayList<>(ids));
+        Map<Long, Object> out = new HashMap<>();
+        for (Ticket t : tickets) {
+            Object payload = parseJsonOrNull(t.getOpsPayload());
+            if (payload != null) {
+                out.put(t.getId(), payload);
+            }
+        }
+        return out;
     }
 
     /**
@@ -447,6 +505,19 @@ public class AuditController {
 
     private static String trimToNull(String s) {
         return s == null || s.isBlank() ? null : s.trim();
+    }
+
+    /** JSON 文本 → 对象（历史数据可能是非 JSON 文本：原样返回，不丢信息） */
+    private Object parseJsonOrNull(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<Object>() {
+            });
+        } catch (Exception e) {
+            return json;
+        }
     }
 
     /**

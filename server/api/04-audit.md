@@ -97,6 +97,7 @@
 | `category` | string | `LOGIN` / `TICKET` / `PERMISSION` / `GRANT` / `DATASOURCE` / `POLICY` / `AUDITOR` |
 | `action` | string | 如 `SUBMIT` / `APPROVE` / `REVOKE` / `TIER_CHANGE` |
 | `bizType` / `bizNo` | string | 按业务对象检索（如传工单号查全生命周期） |
+| `ticketBizType` | string | 工单业务类型快照（V20）：`CHANGE`（SQL 工作台）/ `EXPORT`（导出审批）/ `OPS`（运维审计）/ `CALIBER`（口径台账），筛选某功能模块工单的全部流转记录 |
 | `operatorRole` | string | `USER` / `AUDITOR` / `ADMIN` / `SYSTEM` |
 | `source` | string | |
 
@@ -107,12 +108,15 @@
 | `records[].eventTime` / `createdAt` | string | |
 | `records[].category` / `action` | string | |
 | `records[].bizType` / `bizId` / `bizNo` / `seqNo` | | |
+| `records[].ticketBizType` | string\|null | 工单业务类型快照，仅 `category='TICKET'` 有值；V20 之前的历史记录为 NULL |
 | `records[].userId` / `userName` / `deptName` | | 快照；系统动作 `userId=null` |
 | `records[].operatorRole` | string | |
 | `records[].dsId` / `dsName` | | |
 | `records[].fromValue` / `toValue` | string\|null | 状态类事件=状态名；配置类事件=字段值 |
 | `records[].detail` | string\|null | 审批意见 / 驳回原因 / 失败原因 |
 | `records[].extra` | object\|null | 配置类事件的字段级前后值 |
+| `records[].sqls` | array（缺失=无） | 仅 CHANGE / EXPORT 工单类日志附带：`ticket_sql` 逐条语句明细（`sqlText` / `stmtClass` / `execStatus` / `affectedRows` 等）；导出工单无 `ticket_sql` 行，字段缺失即为「无语句」 |
+| `records[].payload` | object（缺失=无） | 仅 OPS / CALIBER 工单类日志附带：`ticket.ops_payload` 解析后的申请内容 —— OPS 含 `opTitle / opDesc / opSql（操作 SQL）/ opTime / relatedTickets / ip`；CALIBER 含 `op（CREATE/UPDATE/DELETE）/ before / after（指标字段级前后快照）`。与 CHANGE 工单的 `sqls` 对应，审计页可不跳工单详情直接查看内容 |
 | `records[].ip` / `clientVersion` / `source` | | |
 
 > **注意**：`REVOKE` 字面值在两个 `category` 下含义不同——`TICKET.REVOKE` = 撤销语句放行；`PERMISSION.REVOKE` / `GRANT.REVOKE` = 收回权限。检索时必须先看 `category`（[05 域 §2](../../doc/db_design/05-审计域.md)）。

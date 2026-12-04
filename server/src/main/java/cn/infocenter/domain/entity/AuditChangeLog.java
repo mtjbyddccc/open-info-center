@@ -4,6 +4,7 @@ import cn.infocenter.domain.enums.AuditBizType;
 import cn.infocenter.domain.enums.AuditCategory;
 import cn.infocenter.domain.enums.AuditSource;
 import cn.infocenter.domain.enums.OperatorRole;
+import cn.infocenter.domain.enums.TicketBizType;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -54,6 +55,9 @@ public class AuditChangeLog {
 
     /** 业务编号（工单号等） */
     private String bizNo;
+
+    /** 工单业务类型快照（category=TICKET 时写入）：CHANGE/EXPORT/OPS/CALIBER —— 区分工单来自 SQL 工作台 / 导出审批 / 运维审计 / 口径台账 */
+    private TicketBizType ticketBizType;
 
     /** 同一业务单内的流水号（工单流转排序用） */
     private Integer seqNo;

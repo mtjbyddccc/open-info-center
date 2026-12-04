@@ -40,6 +40,8 @@ public class AuditQueryParam {
     private String action;
     private String bizType;
     private String bizNo;
+    /** 工单业务类型快照（change-logs 专用）：CHANGE/EXPORT/OPS/CALIBER */
+    private String ticketBizType;
     private String operatorRole;
 
     // ---- audit_export_log 扩展 ----

@@ -190,6 +190,7 @@ public class AuditService {
         entry.setBizType(AuditBizType.TICKET);
         entry.setBizId(ticket.getId());
         entry.setBizNo(ticket.getTicketNo());
+        entry.setTicketBizType(ticket.getBizType());
         entry.setSeqNo(nextTicketSeq(ticket.getId()));
         entry.setUserId(userId);
         entry.setUserName(userName);

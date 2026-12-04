@@ -18,6 +18,9 @@ public interface TicketMapper {
     /** 按主键查询 */
     Ticket selectById(@Param("id") Long id);
 
+    /** 按主键批量查询（审计页批量取 OPS/CALIBER 工单的 ops_payload 用，可含不存在 id） */
+    List<Ticket> selectByIds(@Param("ids") List<Long> ids);
+
     /** 按工单号查询（{@code ticket_no} 唯一，提交后回显工单号用） */
     Ticket selectByNo(@Param("ticketNo") String ticketNo);
 
