@@ -8,6 +8,7 @@
 --       Phase 1 无会话表，故不存 session_id，以 user_id + ip + client_version 关联
 -- 枚举：audit_change_log 的 category / action / biz_type / operator_role / source
 --       完整取值与中文描述见文档「05-审计域.md」§2 行为事件枚举字典
+--       工单类流转另带 ticket_biz_type（V20）：工单业务类型快照，见 §2 ③ 补充
 -- =============================================================================
 
 SET NAMES utf8mb4;
@@ -62,6 +63,7 @@ CREATE TABLE IF NOT EXISTS `audit_change_log` (
   `biz_type`       VARCHAR(24)  DEFAULT NULL                    COMMENT '业务对象类型：TICKET/DATASOURCE/CREDENTIAL/USER/ROLE/GRANT/POLICY/AUDITOR',
   `biz_id`         BIGINT UNSIGNED DEFAULT NULL                 COMMENT '业务主键',
   `biz_no`         VARCHAR(64)  DEFAULT NULL                    COMMENT '业务编号（工单号等）',
+  `ticket_biz_type` VARCHAR(16) DEFAULT NULL                    COMMENT '工单业务类型快照（category=TICKET 时写入）：CHANGE变更/EXPORT导出审批/OPS运维报备/CALIBER口径审核',
   `seq_no`         INT          NOT NULL DEFAULT 1              COMMENT '同一业务单内的流水号（工单流转排序用）',
   `user_id`        BIGINT UNSIGNED DEFAULT NULL                 COMMENT '操作人',
   `user_name`      VARCHAR(64)  DEFAULT NULL                    COMMENT '快照',
