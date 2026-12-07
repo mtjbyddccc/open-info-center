@@ -7,7 +7,7 @@
         `id`, `ticket_no`, `biz_type`, `ds_id`, `ds_name_snapshot`, `db_type_snapshot`, `title`, `reason`,
         `status`, `stmt_class`, `min_approvers`, `require_owner`, `est_affected_rows`, `est_scan_rows`,
         `is_full_table`, `danger_snapshot`, `approver_count`, `approved_count`, `rejected_count`,
-        `export_payload`, `ops_payload`, `expect_exec_at`, `submitted_at`, `approved_at`, `executed_at`, `exec_batch_no`,
+        `export_payload`, `ops_payload`, `draft_payload`, `expect_exec_at`, `submitted_at`, `approved_at`, `executed_at`, `exec_batch_no`,
         `revoked_at`, `revoked_by`, `error_msg`, `created_by`, `created_at`, `updated_at`
     </sql>
 
@@ -17,7 +17,7 @@
         t.`title`, t.`reason`, t.`status`, t.`stmt_class`, t.`min_approvers`, t.`require_owner`,
         t.`est_affected_rows`, t.`est_scan_rows`, t.`is_full_table`, t.`danger_snapshot`,
         t.`approver_count`, t.`approved_count`, t.`rejected_count`, t.`export_payload`, t.`ops_payload`,
-        t.`expect_exec_at`, t.`submitted_at`, t.`approved_at`, t.`executed_at`, t.`exec_batch_no`,
+        t.`draft_payload`, t.`expect_exec_at`, t.`submitted_at`, t.`approved_at`, t.`executed_at`, t.`exec_batch_no`,
         t.`revoked_at`, t.`revoked_by`, t.`error_msg`, t.`created_by`, t.`created_at`, t.`updated_at`
     </sql>
 
@@ -41,13 +41,13 @@
           (`ticket_no`, `biz_type`, `ds_id`, `ds_name_snapshot`, `db_type_snapshot`, `title`, `reason`,
            `status`, `stmt_class`, `min_approvers`, `require_owner`, `est_affected_rows`, `est_scan_rows`,
            `is_full_table`, `danger_snapshot`, `approver_count`, `approved_count`, `rejected_count`,
-           `export_payload`, `ops_payload`, `expect_exec_at`, `created_by`)
+           `export_payload`, `ops_payload`, `draft_payload`, `expect_exec_at`, `created_by`)
         VALUES
           (#{ticketNo}, COALESCE(#{bizType}, 'CHANGE'), #{dsId}, #{dsNameSnapshot}, #{dbTypeSnapshot},
            #{title}, #{reason}, COALESCE(#{status}, 'DRAFT'), #{stmtClass}, COALESCE(#{minApprovers}, 1),
            COALESCE(#{requireOwner}, 0), #{estAffectedRows}, #{estScanRows}, COALESCE(#{isFullTable}, 0),
            #{dangerSnapshot}, COALESCE(#{approverCount}, 0), COALESCE(#{approvedCount}, 0),
-           COALESCE(#{rejectedCount}, 0), #{exportPayload}, #{opsPayload}, #{expectExecAt}, #{createdBy})
+           COALESCE(#{rejectedCount}, 0), #{exportPayload}, #{opsPayload}, #{draftPayload}, #{expectExecAt}, #{createdBy})
     </insert>
 
     <!-- 状态流转守卫：当前状态必须等于 fromStatus，返回 0 即非法流转 -->
@@ -71,6 +71,11 @@
         SET `revoked_at` = NOW(3), `revoked_by` = #{revokedBy}
         WHERE `id` = #{id} AND `revoked_at` IS NULL
     </update>
+
+    <!-- 草稿删除：仅草稿态调用（服务端先写审计再删） -->
+    <delete id="deleteById">
+        DELETE FROM `ticket` WHERE `id` = #{id} AND `status` = 'DRAFT'
+    </delete>
 
     <select id="selectByDsIdAndCreator" resultType="cn.infocenter.domain.entity.Ticket">
         SELECT <include refid="cols"/> FROM `ticket`
@@ -155,6 +160,23 @@
     <update id="markSubmitted">
         UPDATE `ticket`
         SET `status` = 'PENDING', `submitted_at` = NOW(3)
+        WHERE `id` = #{id} AND `status` = 'DRAFT'
+    </update>
+
+    <!-- 草稿内容写回：守卫 DRAFT（只有草稿可编辑），同时更新标题/原因/草稿原文 -->
+    <update id="updateDraftContent">
+        UPDATE `ticket`
+        SET `title` = #{title}, `reason` = #{reason}, `draft_payload` = #{draftPayload}
+        WHERE `id` = #{id} AND `status` = 'DRAFT'
+    </update>
+
+    <!-- 草稿提交时写回判定快照（提交草稿 = 跑判定后整体替换，与首提同口径） -->
+    <update id="updateSubmitContent">
+        UPDATE `ticket`
+        SET `stmt_class` = #{stmtClass}, `min_approvers` = #{minApprovers}, `require_owner` = #{requireOwner},
+            `est_affected_rows` = #{estAffectedRows}, `est_scan_rows` = #{estScanRows},
+            `is_full_table` = #{isFullTable}, `danger_snapshot` = #{dangerSnapshot},
+            `approver_count` = #{approverCount}, `expect_exec_at` = #{expectExecAt}
         WHERE `id` = #{id} AND `status` = 'DRAFT'
     </update>
 

@@ -1,9 +1,9 @@
 # 02 · 工单域接口契约
 
-> **版本** V1.5 ｜ **日期** 2026-12-01
+> **版本** V1.6 ｜ **日期** 2026-12-07
 > **覆盖**：判定预检 1 + 工单 10 = **11 个接口**（`GET /tickets?scope=pending` 承载待审列表，不单设接口）。字段名以 `db/migration/V4__ticket_domain.sql` 为准（camelCase 为响应键名）。
 > **状态机**：`DRAFT→PENDING→APPROVED→EXECUTING→SUCCESS/FAILED`，`PENDING→REJECTED/CANCELED`、`APPROVED→CANCELED`、`FAILED→PENDING`（重新提审）、**`FAILED→EXECUTING`（失败重试，V1.2 新增，无需重新审批）**。非法流转一律 `40902`。
-> **实现状态（2026-11-24）**：✅ 本域 11 个接口**已全部实现**。V1.2 变更：① D14 语句放行名单增加平台级总开关（**默认关闭，所有变更语句一律走审批**）；② 执行失败（FAILED）后提交人可直接重试，无需重新审批；③ 语句判定新增 `whereNotApplicable`（INSERT 本无 WHERE 子句，属正常形态）。**V1.3 变更：新增表级安全分级集成 —— 语句判定与工单详情下发 `securityLevel`；命中敏感表 L3/L4 时审批要求就高提升；跨中心成员查询 L2+ 敏感表被拦截（见 [05-admin §7](05-admin.md#7-敏感表分级v13-新增)）。** **V1.4 变更（2026-11-25）：① assess / submit 新增 `multiStatement` + `delimiter` 多语句开关（不勾 = 整段单语句，勾上按自定义分隔符切分），见 [§2](#2-判定预检) 请求体；② `resubmit` 新增可选请求体 —— 可携带修正后的 SQL 整单重判（SQL 写错场景无需弃单重提），同时可修正标题 / 原因 / 审核人，见 [§8.2](#82-重新提审)。** **V1.5 变更（2026-12-01，V16）：工单域新增两种业务类型——`OPS`（运维操作报备，审批通过即归档 `ops_operation_log`，无执行环节）与 `CALIBER`（指标口径交叉审核，审批通过后系统自动落库 + 推 OpenMetadata，无执行环节；工单提交入口在 [06-ops-gov §1.2 / §2.3a](06-ops-gov.md)，不在本域）。工单列表 / 详情的 `bizType` 取值扩展，`sqls` 对 OPS/CALIBER 恒为空。**
+> **实现状态（2026-11-24）**：✅ 本域 11 个接口**已全部实现**。V1.2 变更：① D14 语句放行名单增加平台级总开关（**默认关闭，所有变更语句一律走审批**）；② 执行失败（FAILED）后提交人可直接重试，无需重新审批；③ 语句判定新增 `whereNotApplicable`（INSERT 本无 WHERE 子句，属正常形态）。**V1.3 变更：新增表级安全分级集成 —— 语句判定与工单详情下发 `securityLevel`；命中敏感表 L3/L4 时审批要求就高提升；跨中心成员查询 L2+ 敏感表被拦截（见 [05-admin §7](05-admin.md#7-敏感表分级v13-新增)）。** **V1.4 变更（2026-11-25）：① assess / submit 新增 `multiStatement` + `delimiter` 多语句开关（不勾 = 整段单语句，勾上按自定义分隔符切分），见 [§2](#2-判定预检) 请求体；② `resubmit` 新增可选请求体 —— 可携带修正后的 SQL 整单重判（SQL 写错场景无需弃单重提），同时可修正标题 / 原因 / 审核人，见 [§8.2](#82-重新提审)。** **V1.5 变更（2026-12-01，V16）：工单域新增两种业务类型——`OPS`（运维操作报备，审批通过即归档 `ops_operation_log`，无执行环节）与 `CALIBER`（指标口径交叉审核，审批通过后系统自动落库 + 推 OpenMetadata，无执行环节；工单提交入口在 [06-ops-gov §1.2 / §2.3a](06-ops-gov.md)，不在本域）。工单列表 / 详情的 `bizType` 取值扩展，`sqls` 对 OPS/CALIBER 恒为空。** **V1.6 变更（2026-12-07，V21）：变更工单新增草稿功能——保存后停留在 `DRAFT` 态可随时回来编辑（[§3.3](#33-草稿v21)），提交草稿时才跑判定链路 + 校验审核人；工单详情新增 `draftPayload` 字段（仅 DRAFT 态有值）。**
 
 ---
 
@@ -13,6 +13,7 @@
 - [2. 判定预检](#2-判定预检)
 - [3. 提交工单](#3-提交工单)
   - [3.1 提单前选审核人](#31-提单前选审核人)
+  - [3.3 草稿（V21）](#33-草稿v21)
 - [4. 工单列表](#4-工单列表)
 - [5. 工单详情](#5-工单详情)
 - [6. 审批](#6-审批)
@@ -181,6 +182,62 @@
 
 ---
 
+### 3.3 草稿（V21）
+
+变更工单（`bizType='CHANGE'`）支持保存草稿：保存后停留在 `DRAFT` 态，可随时回来继续编辑，编辑完提交才走判定链路与审核人校验。
+
+**设计口径**：
+
+- **草稿只存原始内容**（标题 / 原因 / SQL 原文，落 `ticket.draft_payload`），**不跑判定、不写 `ticket_sql` / `ticket_approver` / 判定快照** —— SQL 写一半也能保存；
+- **提交草稿时**才完整重跑判定链路（同 [§3](#3-提交工单) 红线：服务端重做解析）+ 审核人四条规则校验 + `DRAFT→PENDING`（免审批直接 `APPROVED`）；
+- 草稿仅创建人本人可见 / 可编辑 / 可删除（`DRAFT` 工单不进他人待审列表）；
+- 列表照常按 `status=DRAFT` 过滤，即在「我的工单」里能查到草稿。
+
+#### POST `/api/v1/tickets/drafts`（新建草稿）
+
+权限点：`submit`。
+
+**请求体（DraftSaveRequest）**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|:-:|---|
+| `dsId` | integer | ✔ | 目标数据源（须 ENABLED 且有 `can_submit` 授权） |
+| `title` | string(255) | — | 标题，空则存「未命名草稿」 |
+| `reason` | string(1024) | — | 变更原因 |
+| `sql` | string | — | SQL 原文（可以是写一半的内容，**不做解析校验**） |
+| `multiStatement` / `delimiter` | | — | 多语句参数，随草稿原样保存，提交时才生效 |
+| `expectExecAt` | string\|null | — | 期望执行时间 |
+
+**响应 `data`**：`TicketView`（`status='DRAFT'`，`draftPayload` 为草稿原文）。
+
+#### PUT `/api/v1/tickets/{ticketNo}/draft`（编辑草稿）
+
+权限点：`submit`。仅草稿创建人本人；请求体同上。守卫 `DRAFT`（工单已提交后编辑 → `40902`）。
+
+#### POST `/api/v1/tickets/{ticketNo}/submit-draft`（提交草稿）
+
+权限点：`submit`。仅草稿创建人本人，且工单处于 `DRAFT`。
+
+**请求体**：与 [§3 提交工单](#3-提交工单) 同构且**全部字段可选** —— 传了以提交体为准（编辑后最新值），未传回退草稿原文（支持在列表上直接点提交）。`auditorUserIds` 在此处生效（草稿阶段未选，提交时必传，除非免审批）。
+
+**服务端动作**：授权闸门 → 判定链路 → 审核人校验 → 判定快照 + `ticket_sql` + `ticket_approver` 写回 → `DRAFT→PENDING`（免审批 `APPROVED`）→ 写 `audit_change_log(action='SUBMIT', from=DRAFT)`。
+
+**失败语义**
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 403 | 40301 | 非草稿创建人 |
+| 409 | 40902 | 不在 `DRAFT` 态（已提交 / 已删除） |
+| 422 | 42201 | 草稿内无 SQL / 分隔符非法 |
+| 422 | 42202 | 无变更语句 / 审核人数不足 / 缺 Owner / 含本人 |
+| 429 | 42901 | 30 秒内重复提交相同 SQL |
+
+#### DELETE `/api/v1/tickets/{ticketNo}/draft`（删除草稿）
+
+权限点：`submit`。仅草稿创建人本人，且工单处于 `DRAFT`。物理删除（工单未进过审批链路），先写 `audit_change_log(action='DELETE')` 再删。**响应 `data` 为 `null`**。
+
+---
+
 ## 4. 工单列表
 
 ### GET `/api/v1/tickets`
@@ -238,6 +295,7 @@
 | `estAffectedRows` / `estScanRows` / `isFullTable` | | 判定快照 |
 | `dangerSnapshot` | object | 判定明细快照（服务端判定内核输出原样） |
 | `exportPayload` | object\|null | 仅 `bizType='EXPORT'`：`{ tableName, columns[], rowCount, filter }` |
+| `draftPayload` | object\|null | **V1.6 新增**：草稿原文 `{ sql, multiStatement, delimiter }`，**仅 `status='DRAFT'` 有值**（编辑回显用）；提交后接口不再下发（库中保留作溯源） |
 | `expectExecAt` | string\|null | |
 | `submittedAt` / `approvedAt` / `executedAt` | string\|null | |
 | `execBatchNo` | integer | 重试递增批次 |
@@ -455,6 +513,7 @@
 |---|---|
 | `POST /tickets/assess` | FR-4.2（预检展示：语句类型 / 可写集合估计 / 危险项 / 预估等级） |
 | `POST /tickets` | FR-4.1（工单内容）、FR-4.3（高危二次确认，前端）、FR-4.17（选审核人） |
+| `POST /tickets/drafts` 等（§3.3，V21） | 草稿：未提交审核可保存、可回来继续编辑、在变更工单列表按 `status=DRAFT` 可查 |
 | `GET /datasources/{dsId}/auditors` | FR-6.3（候选池 ≥1 人）、FR-4.17 |
 | `GET /tickets` | FR-4.1 列表、会签进度角标 |
 | `GET /tickets/{ticketNo}` | FR-4.2（判定快照展示）、FR-4.17（会签进度）、执行结果逐条影响行数 |

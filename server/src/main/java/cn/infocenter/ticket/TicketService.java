@@ -809,6 +809,215 @@ public class TicketService {
     }
 
     // ==================================================================
+    // §3.3 草稿（V21，biz_type='CHANGE' 专属）
+    // ==================================================================
+
+    /**
+     * 保存草稿（新建或覆盖编辑）。
+     *
+     * <p>草稿只存原始内容（标题 / 原因 / SQL 原文），<b>不跑判定、不校验审核人</b>：
+     * SQL 写一半也要能保存，判定链路在「提交草稿」时才完整重跑
+     * （与首提同一套 {@link #submit} 逻辑，红线「服务端重做解析」不变）。
+     *
+     * <p>{@code ticketNo} 为空 = 新建草稿；非空 = 编辑已有草稿（仅本人且仍为 DRAFT）。
+     */
+    @Transactional
+    public TicketView saveDraft(LoginUser user, String ticketNo, DraftSaveRequest req) {
+        if (req.dsId() == null) {
+            throw new BizException(ErrorCode.INVALID_PARAM, "目标数据源不能为空");
+        }
+        DsDatasource ds = requireEnabledDs(req.dsId());
+        requireSubmitGrant(user.userId(), req.dsId(), null);
+        String title = req.title() == null ? "" : req.title().trim();
+        String reason = req.reason() == null ? "" : req.reason().trim();
+        String sql = req.sql() == null ? "" : req.sql().trim();
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("sql", sql);
+        payload.put("multiStatement", req.multi());
+        payload.put("delimiter", req.delimiter());
+
+        if (ticketNo == null || ticketNo.isBlank()) {
+            // 新建草稿
+            Ticket t = Ticket.builder()
+                    .ticketNo(nextTicketNo())
+                    .bizType(TicketBizType.CHANGE)
+                    .dsId(ds.getId())
+                    .dsNameSnapshot(ds.getDsName())
+                    .dbTypeSnapshot(ds.getDbType())
+                    .title(title.isEmpty() ? "未命名草稿" : title)
+                    .reason(reason)
+                    .status(TicketStatus.DRAFT)
+                    .draftPayload(toJson(payload))
+                    .expectExecAt(parseDateTime(req.expectExecAt()))
+                    .approverCount(0)
+                    .approvedCount(0)
+                    .rejectedCount(0)
+                    .createdBy(user.userId())
+                    .build();
+            ticketMapper.insert(t);
+            return toView(ticketMapper.selectById(t.getId()));
+        }
+
+        // 编辑已有草稿：仅本人 + 守卫 DRAFT 行级更新
+        Ticket t = requireTicket(ticketNo);
+        if (!user.userId().equals(t.getCreatedBy())) {
+            throw new BizException(ErrorCode.PERM_DENIED, "只有草稿创建人本人可以编辑");
+        }
+        if (t.getBizType() != TicketBizType.CHANGE) {
+            throw new BizException(ErrorCode.STATE_CONFLICT, "只有变更工单支持草稿编辑");
+        }
+        String showTitle = title.isEmpty() ? "未命名草稿" : title;
+        int updated = ticketMapper.updateDraftContent(t.getId(), showTitle, reason, toJson(payload));
+        if (updated == 0) {
+            throw new BizException(ErrorCode.STATE_CONFLICT, "工单状态已变更（可能已提交），请刷新后重试");
+        }
+        return toView(ticketMapper.selectById(t.getId()));
+    }
+
+    /**
+     * 提交草稿：完整重跑判定链路 + 审核人校验 + {@code DRAFT→PENDING}。
+     *
+     * <p>与首提 {@link #submit} 的唯一区别：工单行已存在（草稿），判定快照与语句明细
+     * 此时才写入。提交后草稿内容仍保留在 {@code draft_payload} 作溯源。
+     */
+    @Transactional
+    public TicketView submitDraft(LoginUser user, String ticketNo, SubmitRequest req, String ip, String clientVersion) {
+        Ticket t = requireTicket(ticketNo);
+        if (!user.userId().equals(t.getCreatedBy())) {
+            throw new BizException(ErrorCode.PERM_DENIED, "只有草稿创建人本人可以提交");
+        }
+        if (t.getBizType() != TicketBizType.CHANGE) {
+            throw new BizException(ErrorCode.STATE_CONFLICT, "只有变更工单支持草稿提交");
+        }
+        if (t.getStatus() != TicketStatus.DRAFT) {
+            throw new BizException(ErrorCode.STATE_CONFLICT,
+                    "工单当前状态为「" + t.getStatus().getDesc() + "」，只有草稿可以提交");
+        }
+        DsDatasource ds = requireEnabledDs(t.getDsId());
+        requireSubmitGrant(user.userId(), t.getDsId(), null);
+
+        // 提交体优先（前端编辑后的最新值）；未传时回退草稿原文 —— 支持直接在列表上点提交
+        String sql = req != null && req.sql() != null && !req.sql().isBlank()
+                ? req.sql() : draftSqlOf(t);
+        if (sql == null || sql.isBlank()) {
+            throw new BizException(ErrorCode.INVALID_PARAM, "草稿内没有 SQL，请先编辑补充");
+        }
+        boolean multi = req != null ? req.multi() : false;
+        String delimiter = req != null ? req.delimiter() : null;
+        String title = req != null && req.title() != null && !req.title().isBlank() ? req.title().trim() : t.getTitle();
+        String reason = req != null && req.reason() != null && !req.reason().isBlank() ? req.reason().trim() : t.getReason();
+        List<Long> picked = req == null || req.auditorUserIds() == null ? List.of() : req.auditorUserIds();
+
+        // ① 判定链路（服务端重做解析，与首提同一套）
+        AssessResult ar = doAssess(user, ds, sql, multi, delimiter);
+        Assessment a = ar.assessment();
+        if (a.writeCount() == 0) {
+            throw new BizException(ErrorCode.RULE_VIOLATION,
+                    "工单内至少需要 1 条变更语句；纯查询请直接在 SQL 工作台执行");
+        }
+
+        // 30 秒防重冷却（与首提同口径：只在真正落库后才记窗口）
+        String ckey = user.userId() + "|" + t.getDsId() + "|"
+                + (a.stmts().isEmpty() ? "" : String.valueOf(a.stmts().get(0).sqlText().hashCode()));
+        long now = System.currentTimeMillis();
+        Long last = lastSubmitAt.get(ckey);
+        if (last != null && now - last < RESUBMIT_COOLDOWN_MS) {
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
+                    "30 秒内不能重复提交相同 SQL，请稍后再试");
+        }
+
+        // ② 审核人校验（草稿阶段未选，此处全量校验）
+        Map<Long, AuditorKind> kindOf = validateApprovers(user, t.getDsId(), picked, a.minApprovers(), a.requireOwner());
+        boolean autoApprove = a.minApprovers() == 0;
+
+        // ③ 判定快照写回 + 语句明细 + 审批人 + 状态流转（守卫 DRAFT）
+        int rows = ticketMapper.updateSubmitContent(t.getId(),
+                a.stmtClass(), a.minApprovers(), a.requireOwner(),
+                a.estAffectedRows(), a.estScanRows(), a.isFullTable(),
+                toJson(snapshotOf(a)), autoApprove ? 0 : picked.size(),
+                req != null ? req.expectExecAt() : null);
+        if (rows == 0) {
+            throw new BizException(ErrorCode.STATE_CONFLICT, "工单状态已变更（可能已提交），请刷新后重试");
+        }
+        writeSqlRows(t, a, ar.items());
+        if (!autoApprove) {
+            Map<Long, SysUser> userMap = loadUsers(picked);
+            int seq = 0;
+            for (Long uid : picked) {
+                seq++;
+                SysUser u = userMap.get(uid);
+                approverMapper.insert(TicketApprover.builder()
+                        .ticketId(t.getId())
+                        .userId(uid)
+                        .userNameSnapshot(u == null ? null : u.getName())
+                        .deptNameSnapshot(u == null ? null : u.getDeptName())
+                        .auditorKind(kindOf.getOrDefault(uid, AuditorKind.AUDITOR))
+                        .seqNo(seq)
+                        .status(ApproverStatus.PENDING)
+                        .build());
+            }
+        }
+        // 标题 / 原因以提交值为准（草稿标题可能是「未命名草稿」）
+        ticketMapper.updateDraftContent(t.getId(), title, reason, t.getDraftPayload());
+        if (autoApprove) {
+            ticketMapper.markApprovedFromDraft(t.getId());
+        } else {
+            ticketMapper.markSubmitted(t.getId());
+        }
+
+        // 全部校验通过、工单已落库：此时才记防重窗口
+        lastSubmitAt.put(ckey, now);
+
+        // ④ 审计（from=DRAFT 的 SUBMIT，时间线里能看到「草稿 → 提交」这一步）
+        Ticket fresh = ticketMapper.selectById(t.getId());
+        auditService.recordTicket(fresh, AuditAction.SUBMIT,
+                TicketStatus.DRAFT, fresh.getStatus(),
+                user.userId(), user.name(), user.deptName(), operatorRoleOf(user),
+                (t.getTitle().startsWith("未命名草稿") ? "草稿提交：" + title : "草稿提交：" + t.getTitle())
+                        + (autoApprove
+                        ? "，免审批直接待执行"
+                        : "，勾选 " + picked.size() + " 名审核人"));
+        return toView(fresh);
+    }
+
+    /** 删除草稿：仅本人 + 仅 DRAFT。物理删除（工单未进过审批链路，无保留价值），审计留痕。 */
+    @Transactional
+    public TicketView deleteDraft(LoginUser user, String ticketNo) {
+        Ticket t = requireTicket(ticketNo);
+        if (!user.userId().equals(t.getCreatedBy())) {
+            throw new BizException(ErrorCode.PERM_DENIED, "只有草稿创建人本人可以删除");
+        }
+        if (t.getStatus() != TicketStatus.DRAFT) {
+            throw new BizException(ErrorCode.STATE_CONFLICT,
+                    "工单当前状态为「" + t.getStatus().getDesc() + "」，只有草稿可以删除");
+        }
+        // 先审计后删除（工单号与摘要写进 detail，删除后审计是唯一痕迹）
+        auditService.recordTicket(t, "DELETE",
+                TicketStatus.DRAFT, null,
+                user.userId(), user.name(), user.deptName(), operatorRoleOf(user),
+                "删除草稿：" + t.getTitle());
+        ticketMapper.deleteById(t.getId());
+        return null; // 已删除，无可返回视图
+    }
+
+    /** 从草稿原文取 SQL（无草稿 / 解析失败返回 null） */
+    @SuppressWarnings("unchecked")
+    private String draftSqlOf(Ticket t) {
+        if (t.getDraftPayload() == null || t.getDraftPayload().isBlank()) {
+            return null;
+        }
+        try {
+            Map<String, Object> m = objectMapper.readValue(t.getDraftPayload(),
+                    new TypeReference<Map<String, Object>>() {
+                    });
+            Object v = m.get("sql");
+            return v == null ? null : String.valueOf(v);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // ==================================================================
     // §4 工单列表
     // ==================================================================
 
@@ -1594,6 +1803,7 @@ public class TicketService {
                 t.getEstAffectedRows(), t.getEstScanRows(), Boolean.TRUE.equals(t.getIsFullTable()),
                 parseJsonOrNull(t.getDangerSnapshot()),
                 parseJsonOrNull(t.getExportPayload()),
+                TicketStatus.DRAFT.equals(t.getStatus()) ? parseJsonOrNull(t.getDraftPayload()) : null,
                 fmt(t.getExpectExecAt()), fmt(t.getSubmittedAt()), fmt(t.getApprovedAt()),
                 fmt(t.getExecutedAt()), nn(t.getExecBatchNo()),
                 fmt(t.getRevokedAt()), t.getRevokedBy(), t.getErrorMsg(),

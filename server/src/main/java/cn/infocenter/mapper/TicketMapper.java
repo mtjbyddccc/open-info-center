@@ -133,6 +133,24 @@ public interface TicketMapper {
     /** 提交流转：守卫 DRAFT → PENDING，同时置 submitted_at（返回 0 = 非法流转） */
     int markSubmitted(@Param("id") Long id);
 
+    /** 草稿内容写回（标题/原因/草稿原文）：守卫 DRAFT，返回 0 = 状态冲突 */
+    int updateDraftContent(@Param("id") Long id,
+                           @Param("title") String title,
+                           @Param("reason") String reason,
+                           @Param("draftPayload") String draftPayload);
+
+    /** 草稿提交时写回判定快照（服务端重跑判定后的结论 + 审批人数 + 期望执行时间）：守卫 DRAFT */
+    int updateSubmitContent(@Param("id") Long id,
+                            @Param("stmtClass") String stmtClass,
+                            @Param("minApprovers") Integer minApprovers,
+                            @Param("requireOwner") Boolean requireOwner,
+                            @Param("estAffectedRows") Long estAffectedRows,
+                            @Param("estScanRows") Long estScanRows,
+                            @Param("isFullTable") Boolean isFullTable,
+                            @Param("dangerSnapshot") String dangerSnapshot,
+                            @Param("approverCount") Integer approverCount,
+                            @Param("expectExecAt") String expectExecAt);
+
     /** 免审/放行直批：守卫 DRAFT → APPROVED，同时置 approved_at 与 submitted_at */
     int markApprovedFromDraft(@Param("id") Long id);
 
@@ -169,6 +187,9 @@ public interface TicketMapper {
                               @Param("isFullTable") Boolean isFullTable,
                               @Param("dangerSnapshot") String dangerSnapshot,
                               @Param("approverCount") Integer approverCount);
+
+    /** 删除工单（仅草稿删除用：物理删除，先写审计再删） */
+    int deleteById(@Param("id") Long id);
 
     /**
      * <b>卡死工单恢复</b>：把所有停留在 {@code EXECUTING} 的工单强制落 {@code FAILED}。

@@ -207,6 +207,8 @@ public final class TicketDtos {
             boolean isFullTable,
             Object dangerSnapshot,
             Object exportPayload,
+            /** 草稿原文（仅 DRAFT 态有值）：{sql, multiStatement, delimiter}，编辑回显用 */
+            Object draftPayload,
             String expectExecAt,
             String submittedAt,
             String approvedAt,

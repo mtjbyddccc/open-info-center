@@ -99,6 +99,9 @@ public class Ticket {
     /** biz_type=OPS 时的申请内容（V14，JSON 原文：opTitle/opDesc/opSql/dsId/opTime/relatedTickets） */
     private String opsPayload;
 
+    /** 草稿原始内容（仅 DRAFT 态使用，JSON 原文：sql/multiStatement/delimiter）；提交时才跑判定，提交后保留作溯源 */
+    private String draftPayload;
+
     /** 期望执行时间 */
     private LocalDateTime expectExecAt;
 

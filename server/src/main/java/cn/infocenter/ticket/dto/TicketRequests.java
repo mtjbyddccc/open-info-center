@@ -133,6 +133,28 @@ public final class TicketRequests {
     }
 
     /**
+     * 保存草稿请求（V21）。
+     *
+     * <p>草稿只存原始内容，<b>不做任何判定校验</b>（SQL 可以写一半）：
+     * 标题 / 原因 / SQL 均宽松必填（标题允许空，前端可在草稿列表里标「未命名草稿」），
+     * 审核人草稿阶段不选，提交草稿时才校验。
+     */
+    public record DraftSaveRequest(
+            Long dsId,
+            String title,
+            String reason,
+            String sql,
+            Boolean multiStatement,
+            String delimiter,
+            String expectExecAt) {
+
+        /** 多语句开关（缺省 false） */
+        public boolean multi() {
+            return Boolean.TRUE.equals(multiStatement);
+        }
+    }
+
+    /**
      * 运维操作报备请求（V14，biz_type='OPS'）。
      *
      * <p>内容主体是自然语言描述（很多操作没有 SQL、定位不到具体库），

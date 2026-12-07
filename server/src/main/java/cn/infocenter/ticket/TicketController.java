@@ -70,6 +70,56 @@ public class TicketController {
                 ClientIp.of(request), me.clientVersion()));
     }
 
+    // ------------------------------------------------------------------
+    // §3.3 草稿（V21，仅变更工单）
+    // ------------------------------------------------------------------
+
+    /**
+     * 保存草稿（新建或覆盖编辑）。
+     *
+     * <p>请求体不带 {@code ticketNo}（路径参数 {@code ticketNo} 为空）= 新建；
+     * 带工单号 = 编辑已有草稿（仅本人 + DRAFT 守卫）。
+     * 草稿只存原始内容，不跑判定、不校验审核人 —— SQL 写一半也能保存。
+     */
+    @PostMapping("/tickets/drafts")
+    @RequiresPerm(ClientPerms.SUBMIT)
+    public ApiResponse<TicketView> saveDraft(@RequestBody DraftSaveRequest req) {
+        LoginUser me = CurrentUserHolder.require();
+        return ApiResponse.ok(ticketService.saveDraft(me, null, req));
+    }
+
+    @PutMapping("/tickets/{ticketNo}/draft")
+    @RequiresPerm(ClientPerms.SUBMIT)
+    public ApiResponse<TicketView> updateDraft(@PathVariable String ticketNo,
+                                               @RequestBody DraftSaveRequest req) {
+        LoginUser me = CurrentUserHolder.require();
+        return ApiResponse.ok(ticketService.saveDraft(me, ticketNo, req));
+    }
+
+    /**
+     * 提交草稿：请求体与 {@code POST /tickets}（§3）同构且全部字段可选 ——
+     * 传了以提交体为准，未传回退草稿原文（支持直接在列表上点提交）。
+     * 审核人在此处必传（除非免审批）。
+     */
+    @PostMapping("/tickets/{ticketNo}/submit-draft")
+    @RequiresPerm(ClientPerms.SUBMIT)
+    public ApiResponse<TicketView> submitDraft(@PathVariable String ticketNo,
+                                               @RequestBody(required = false) SubmitRequest req,
+                                               HttpServletRequest request) {
+        LoginUser me = CurrentUserHolder.require();
+        return ApiResponse.ok(ticketService.submitDraft(me, ticketNo, req,
+                ClientIp.of(request), me.clientVersion()));
+    }
+
+    /** 删除草稿（仅本人 + DRAFT）。返回 data 为 null。 */
+    @DeleteMapping("/tickets/{ticketNo}/draft")
+    @RequiresPerm(ClientPerms.SUBMIT)
+    public ApiResponse<TicketView> deleteDraft(@PathVariable String ticketNo) {
+        LoginUser me = CurrentUserHolder.require();
+        ticketService.deleteDraft(me, ticketNo);
+        return ApiResponse.ok(null);
+    }
+
     /**
      * 提单前候选审核人池。
      *
