@@ -499,7 +499,6 @@ public class AdminController {
                         d.getTier() == null ? null : d.getTier().name(),
                         d.getStatus() == null ? null : d.getStatus().name(),
                         d.getExportRowThreshold(),
-                        Boolean.TRUE.equals(d.getIsStmtWhitelistEnabled()),
                         d.getRemark()));
             }
         }

@@ -126,7 +126,6 @@ public class AdminDatasourceController {
                 .tier(parseEnum(DsTier.class, req.tier(), "tier"))
                 .status(req.status() == null ? DsStatus.ENABLED : parseEnum(DsStatus.class, req.status(), "status"))
                 .exportRowThreshold(req.exportRowThreshold())
-                .isStmtWhitelistEnabled(req.isStmtWhitelistEnabled() == null ? Boolean.TRUE : req.isStmtWhitelistEnabled())
                 .roIpWhitelist(req.roIpWhitelist())
                 .connectTimeoutSec(req.connectTimeoutSec())
                 .maxConnections(req.maxConnections())
@@ -158,10 +157,9 @@ public class AdminDatasourceController {
     /**
      * 修改数据源配置。
      *
-     * <p>三类变更各自留不同审计动作，因为它们的风险等级完全不同：
+     * <p>两类变更各自留不同审计动作，因为它们的风险等级完全不同：
      * <ul>
      *   <li>{@code tier} → {@code TIER_CHANGE}（L3↔L1 跨级必须给理由）；</li>
-     *   <li>{@code isStmtWhitelistEnabled} → {@code WHITELIST_TOGGLE}（止血阀开关）；</li>
      *   <li>{@code status} → {@code STATUS_CHANGE}（停用后该库所有授权即时失效）。</li>
      * </ul>
      */
@@ -188,10 +186,6 @@ public class AdminDatasourceController {
                     "L3↔L1 跨级变更（核心生产 ↔ 开发测试）属于敏感操作，必须填写 tierChangeReason");
         }
 
-        Boolean newWhitelist = req.isStmtWhitelistEnabled();
-        boolean whitelistChanged = newWhitelist != null
-                && !newWhitelist.equals(Boolean.TRUE.equals(before.getIsStmtWhitelistEnabled()));
-
         DsStatus newStatus = req.status() == null ? null : parseEnum(DsStatus.class, req.status(), "status");
         boolean statusChanged = newStatus != null && newStatus != before.getStatus();
 
@@ -207,7 +201,6 @@ public class AdminDatasourceController {
                 .tier(newTier)
                 .status(newStatus)
                 .exportRowThreshold(req.exportRowThreshold())
-                .isStmtWhitelistEnabled(newWhitelist)
                 .roIpWhitelist(req.roIpWhitelist())
                 .connectTimeoutSec(req.connectTimeoutSec())
                 .maxConnections(req.maxConnections())
@@ -223,19 +216,13 @@ public class AdminDatasourceController {
                     req.tierChangeReason() == null ? req.reason() : req.tierChangeReason(),
                     "{\"tier\":{\"from\":\"" + oldTierName + "\",\"to\":\"" + newTier.name() + "\"}}", me);
         }
-        if (whitelistChanged) {
-            auditService.recordConfig(AuditCategory.DATASOURCE, AuditAction.WHITELIST_TOGGLE, AuditBizType.DATASOURCE,
-                    dsId, before.getDsCode(), dsId, before.getDsName(),
-                    String.valueOf(Boolean.TRUE.equals(before.getIsStmtWhitelistEnabled())),
-                    String.valueOf(newWhitelist), req.reason(), null, me);
-        }
         if (statusChanged) {
             auditService.recordConfig(AuditCategory.DATASOURCE, AuditAction.STATUS_CHANGE, AuditBizType.DATASOURCE,
                     dsId, before.getDsCode(), dsId, before.getDsName(),
                     before.getStatus() == null ? null : before.getStatus().name(),
                     newStatus.name(), req.reason(), null, me);
         }
-        if (!tierChanged && !whitelistChanged && !statusChanged) {
+        if (!tierChanged && !statusChanged) {
             auditService.recordConfig(AuditCategory.DATASOURCE, AuditAction.UPDATE, AuditBizType.DATASOURCE,
                     dsId, before.getDsCode(), dsId, before.getDsName(),
                     null, null, req.reason(), null, me);
@@ -433,7 +420,6 @@ public class AdminDatasourceController {
                 d.getTier() == null ? null : d.getTier().name(),
                 d.getStatus() == null ? null : d.getStatus().name(),
                 d.getExportRowThreshold(),
-                Boolean.TRUE.equals(d.getIsStmtWhitelistEnabled()),
                 d.getRemark());
     }
 

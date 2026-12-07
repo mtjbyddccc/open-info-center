@@ -165,7 +165,6 @@ public final class AdminRequests {
             String schemaName,
             @NotBlank(message = "缺少分级") String tier,
             Integer exportRowThreshold,
-            Boolean isStmtWhitelistEnabled,
             String roIpWhitelist,
             Integer connectTimeoutSec,
             Integer maxConnections,

@@ -237,7 +237,6 @@
 | `records[].host` / `port` / `dbName` / `schemaName` | | |
 | `records[].tier` / `status` | string | |
 | `records[].exportRowThreshold` | integer | |
-| `records[].isStmtWhitelistEnabled` | boolean | 放行名单开关（D14 止血阀） |
 | `records[].roIpWhitelist` | string\|null | 只读凭证 IP 白名单 |
 | `records[].connectTimeoutSec` / `maxConnections` | integer | |
 | `records[].remark` | string\|null | |
@@ -261,7 +260,6 @@
 | `schemaName` | string\|null | — | 仅 SQL Server |
 | `tier` | string | ✔ | `L1`/`L2`/`L3`（FR-DS-1 必须指定；**数字越大越敏感**：L1 开发测试 / L2 一般业务 / L3 核心生产） |
 | `exportRowThreshold` | integer | — | 默认 10000 |
-| `isStmtWhitelistEnabled` | boolean | — | 默认 true |
 | `roIpWhitelist` | string\|null | — | |
 | `connectTimeoutSec` / `maxConnections` | integer | — | 默认 10 |
 | `remark` | string\|null | — | |
@@ -284,8 +282,11 @@
 **特殊约束**：
 
 - `tier` 变更 → 写 `audit_change_log(action='TIER_CHANGE', from_value=旧, to_value=新)`；`L3→L1`（跨核心生产与开发测试）须请求体带 `tierChangeReason`（缺 → `42202`，FR-DS-4 敏感操作）
-- `isStmtWhitelistEnabled` 变更 → 写 `action='WHITELIST_TOGGLE'`
 - `status` 变更（启停）→ 写 `action='STATUS_CHANGE'`；停用后该库下所有授权**即时失效**（下发时过滤，不删记录）
+
+> **语句放行名单已下线（库级配置）**：登记 / 修改数据源不再接受 `isStmtWhitelistEnabled`，
+> 审批判定统一按库分级（L1/L2/L3）与敏感表分级（`sec_table_level`）自动触发，不存在「相似语句免审」。
+> 历史 `WHITELIST_TOGGLE` 审计记录保留可查（审计 append-only）。
 
 **响应 `data`**：`AdminDsItem`。
 

@@ -71,7 +71,6 @@ public final class AdminDtos {
      * @param tier                  L1 / L2 / L3
      * @param status                ENABLED / DISABLED
      * @param exportRowThreshold    导出超过此行数须走 EXPORT 工单
-     * @param isStmtWhitelistEnabled 是否启用语句放行名单（止血阀）
      * @param remark                备注
      */
     public record DatasourceItem(
@@ -85,7 +84,6 @@ public final class AdminDtos {
             String tier,
             String status,
             Integer exportRowThreshold,
-            boolean isStmtWhitelistEnabled,
             String remark) {
     }
 

@@ -1152,7 +1152,6 @@ const dsForm = ref({
   tier: 'L1',
   status: 'ENABLED',
   exportRowThreshold: 10000,
-  isStmtWhitelistEnabled: true,
   roIpWhitelist: '',
   connectTimeoutSec: 10,
   maxConnections: 10,
@@ -1170,7 +1169,7 @@ function resetDsForm() {
   dsForm.value = {
     dsCode: '', dsName: '', dbType: 'SQLSERVER', host: '', port: 1433,
     dbName: '', schemaName: 'dbo', tier: 'L1', status: 'ENABLED',
-    exportRowThreshold: 10000, isStmtWhitelistEnabled: true, roIpWhitelist: '',
+    exportRowThreshold: 10000, roIpWhitelist: '',
     connectTimeoutSec: 10, maxConnections: 10, remark: '', tierChangeReason: '',
     roUser: '', roPass: '', rwUser: '', rwPass: '',
   }
@@ -1190,11 +1189,6 @@ const dsStatusOptions: NiceOption[] = [
   { value: 'ENABLED', label: '启用' },
   { value: 'DISABLED', label: '停用', hint: '该库授权即时失效' },
 ]
-const whitelistOptions: NiceOption[] = [
-  { value: true, label: '启用', hint: '命中名单可免审' },
-  { value: false, label: '关闭', hint: '每次都审批' },
-]
-
 function openDsCreate() {
   resetDsForm()
   dsFormId.value = null
@@ -1217,7 +1211,6 @@ function openDsEdit(d: DatasourceItem) {
     tier: d.tier || 'L1',
     status: d.status || 'ENABLED',
     exportRowThreshold: d.exportRowThreshold ?? 10000,
-    isStmtWhitelistEnabled: d.isStmtWhitelistEnabled,
     remark: d.remark || '',
   }
   testResult.value = null
@@ -1255,7 +1248,6 @@ async function saveDsForm() {
       tier: f.tier,
       status: f.status,
       exportRowThreshold: Number(f.exportRowThreshold),
-      isStmtWhitelistEnabled: f.isStmtWhitelistEnabled,
       roIpWhitelist: f.roIpWhitelist.trim() || null,
       connectTimeoutSec: Number(f.connectTimeoutSec),
       maxConnections: Number(f.maxConnections),
@@ -2189,7 +2181,6 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
                 <th>分级</th>
                 <th>主机</th>
                 <th class="num">导出阈值</th>
-                <th>放行名单</th>
                 <th>状态</th>
                 <th style="width: 150px">操作</th>
               </tr>
@@ -2206,11 +2197,6 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
                 <td class="num">{{ d.host }}:{{ d.port }}</td>
                 <td class="num">{{ d.exportRowThreshold?.toLocaleString() ?? '—' }}</td>
                 <td>
-                  <span class="badge" :class="d.isStmtWhitelistEnabled ? 'b-green' : 'b-gray'">
-                    {{ d.isStmtWhitelistEnabled ? '启用' : '关闭（全审）' }}
-                  </span>
-                </td>
-                <td>
                   <span class="badge" :class="d.status === 'ENABLED' ? 'b-green' : 'b-gray'">
                     {{ d.status === 'ENABLED' ? '启用' : '停用' }}
                   </span>
@@ -2226,7 +2212,7 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
                 </td>
               </tr>
               <tr v-if="!dsList.length && !dsLoading">
-                <td colspan="10" class="loading-cell">平台尚未纳管任何数据源</td>
+                <td colspan="9" class="loading-cell">平台尚未纳管任何数据源</td>
               </tr>
             </tbody>
           </table>
@@ -3253,14 +3239,6 @@ const canView = computed(() => auth.hasPerm('usermgr') || auth.hasPerm('role') |
         <div class="field">
           <label>导出行数阈值</label>
           <input v-model.number="dsForm.exportRowThreshold" class="input" type="number" />
-        </div>
-        <div class="field">
-          <label>语句放行名单</label>
-          <NiceSelect
-            v-model="dsForm.isStmtWhitelistEnabled"
-            :options="whitelistOptions"
-            placeholder="请选择"
-          />
         </div>
         <div class="field">
           <label>只读凭证来源 IP 白名单</label>

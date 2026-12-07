@@ -99,6 +99,27 @@ const emit = defineEmits<{
 const host = ref<HTMLDivElement | null>(null)
 const view = shallowRef<EditorView | null>(null)
 
+/**
+ * 点行号 = 选中整行（VSCode / DBeaver / DataGrip 的通行习惯）。
+ *
+ * <p><b>不实现的话就是一个坑</b>：默认点行号什么都不发生，光标还停在原来的行上 ——
+ * 用户看着选中了下面那条，按执行跑的却是上面那条，还以为自己选错了。
+ *
+ * <p><b>必须挂在 `lineNumbers()` 的 `domEventHandlers` 上</b>：
+ * `EditorView.domEventHandlers` 只监听编辑内容区，行号槽（`.cm-gutters`）
+ * 是 contentDOM 的兄弟节点，挂在那里永远收不到点击。
+ */
+const lineNumberExt = lineNumbers({
+  domEventHandlers: {
+    mousedown: (v, line) => {
+      const l = v.state.doc.lineAt(line.from)
+      v.dispatch({ selection: { anchor: l.from, head: l.to }, scrollIntoView: true })
+      v.focus()
+      return true
+    },
+  },
+})
+
 /** 语言支持（schema 变化时要重建）与只读态各用一个 compartment 动态切换 */
 const langCompartment = new Compartment()
 const readonlyCompartment = new Compartment()
@@ -122,8 +143,39 @@ const editorTheme = EditorView.theme(
     '.cm-lineNumbers .cm-gutterElement': { padding: '0 8px 0 10px' },
     '.cm-activeLineGutter': { backgroundColor: '#23262f', color: '#9aa3b2' },
     '.cm-activeLine': { backgroundColor: 'rgba(255,255,255,.035)' },
-    '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection': {
-      backgroundColor: 'rgba(64,120,192,.45)',
+    /*
+     * 选中底色。
+     *
+     * ⚠️ 必须写成 `&.cm-focused > .cm-scroller > .cm-selectionLayer ...` 这种结构化选择器：
+     * CodeMirror 内置深色主题用的是 `.ͼ3.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground`
+     * （#223333，非常淡），特异性(0,4,0) 高于普通的 `.cm-focused .cm-selectionBackground`(0,3,0) ——
+     * 只写短选择器会被它压住，改多少遍都看不见效果。
+     */
+    '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': {
+      backgroundColor: 'rgba(88,152,232,.62)',
+    },
+    '& > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': {
+      backgroundColor: 'rgba(88,152,232,.45)',
+    },
+    '.cm-content ::selection': {
+      backgroundColor: 'rgba(88,152,232,.55)',
+    },
+    /*
+     * 选中匹配高亮（`highlightSelectionMatches()` 的产物）：把「与选区文本相同的其他位置」标出来。
+     *
+     * ⚠️ CodeMirror 内置样式是亮绿 `#99ff7780`，在深色蓝调主题里非常像「多选中了一行」：
+     * 当多行内容完全相同时（例如两条一模一样的 insert），选中其中一行，
+     * 另一行会整段变绿，用户会以为选区跑偏了。
+     * 这里改成同色系的淡蓝 + 底部细线 —— 一眼能区分「选区」与「相同文本提示」。
+     */
+    '.cm-selectionMatch': {
+      backgroundColor: 'rgba(125,178,255,.16)',
+      boxShadow: 'inset 0 -1px 0 rgba(125,178,255,.5)',
+      borderRadius: '2px',
+    },
+    '&:not(.cm-focused) .cm-selectionMatch': {
+      backgroundColor: 'rgba(125,178,255,.1)',
+      boxShadow: 'inset 0 -1px 0 rgba(125,178,255,.3)',
     },
     '.cm-cursor, .cm-dropCursor': { borderLeftColor: '#7db2ff', borderLeftWidth: '1.5px' },
     '.cm-placeholder': { color: '#5c6270', fontStyle: 'italic' },
@@ -490,7 +542,7 @@ function makeState(doc: string): EditorState {
   return EditorState.create({
     doc,
     extensions: [
-      lineNumbers(),
+      lineNumberExt,
       highlightActiveLineGutter(),
       highlightSpecialChars(),
       history(),

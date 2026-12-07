@@ -64,7 +64,7 @@
           (#{ds.dsCode}, #{ds.dsName}, COALESCE(#{ds.dbType}, 'MYSQL'), #{ds.host}, #{ds.port},
            #{ds.dbName}, #{ds.schemaName},
            COALESCE(#{ds.tier}, 'L2'), COALESCE(#{ds.status}, 'ENABLED'),
-           COALESCE(#{ds.exportRowThreshold}, 10000), COALESCE(#{ds.isStmtWhitelistEnabled}, 1),
+           COALESCE(#{ds.exportRowThreshold}, 10000), COALESCE(#{ds.isStmtWhitelistEnabled}, 0),
            #{ds.roIpWhitelist},
            COALESCE(#{ds.connectTimeoutSec}, 10), COALESCE(#{ds.maxConnections}, 10),
            #{ds.remark}, #{ds.createdBy}, #{ds.updatedBy})

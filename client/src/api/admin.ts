@@ -88,7 +88,6 @@ export interface DatasourceItem {
   tier?: string | null
   status?: string | null
   exportRowThreshold?: number | null
-  isStmtWhitelistEnabled: boolean
   remark?: string | null
 }
 
@@ -185,7 +184,6 @@ export interface DsUpsertRequest {
   /** L1 / L2 / L3 */
   tier: string
   exportRowThreshold?: number
-  isStmtWhitelistEnabled?: boolean
   roIpWhitelist?: string | null
   connectTimeoutSec?: number
   maxConnections?: number
@@ -428,8 +426,8 @@ export const adminApi = {
   /**
    * 修改数据源。
    *
-   * 三类变更各自留痕：`tier` → TIER_CHANGE（L3↔L1 跨级须给理由）、
-   * `isStmtWhitelistEnabled` → WHITELIST_TOGGLE、`status` → STATUS_CHANGE。
+   * 两类变更各自留痕：`tier` → TIER_CHANGE（L3↔L1 跨级须给理由）、
+   * `status` → STATUS_CHANGE。
    */
   updateDatasource(dsId: number, payload: DsUpsertRequest): Promise<DatasourceItem> {
     return request<DatasourceItem>(`/admin/datasources/${dsId}`, { method: 'PUT', body: payload })
