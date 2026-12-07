@@ -38,6 +38,7 @@ import { assess } from '@/core/assess'
 import { classify, formatSql, highlightSQL } from '@/core/sql'
 import { copyText } from '@/core/clipboard'
 import { DEMOS } from '@/core/demos'
+import { looksMultiStatement, looksUnseparatedStatements } from '@/core/multistmt'
 import { useColumnHints } from '@/composables/useColumnHints'
 import type { Assessment } from '@/types'
 
@@ -1726,7 +1727,9 @@ async function runSQL(mode?: 'stmt' | 'all') {
     running.value = true
     statusText.value = '判定中…'
     try {
-      const a = await ticketApi.assess(dsId, text)
+      // 多语句必须按多语句模式判定，否则整段被当成一条 → 解析失败（同 openBlock）
+      const multi = looksMultiStatement(text)
+      const a = await ticketApi.assess(dsId, text, multi, multi ? ';' : null)
 
       /*
        * 语法就没解析出来（例如只写了 `*`、半截 SQL）：
@@ -1736,6 +1739,13 @@ async function runSQL(mode?: 'stmt' | 'all') {
        */
       if (isUnparsableStmts(a)) {
         const brief = text.length > 60 ? text.slice(0, 60) + '…' : text
+        // 多行但没分隔符：直接告诉他缺什么，否则只能干看着「无法解析」
+        if (looksUnseparatedStatements(text)) {
+          pushMsg('[缺分隔符] 检测到多行语句但没有分隔符：请用分号（;）把每条语句隔开后重新执行')
+          toast('检测到多行语句但没有分隔符；请用分号（;）分隔后再执行', 'warn')
+          statusText.value = '就绪'
+          return
+        }
         pushMsg(`[语法错误] 无法解析：${brief}（需是完整可执行的 SQL）`)
         /*
          * 最常见的情况：点表名生成的模板会自动选中 `*`，用户没注意就按了执行，
@@ -1763,7 +1773,10 @@ async function runSQL(mode?: 'stmt' | 'all') {
         toast(`该语句需 ${a.minApprovers} 人审批，请在新页选择审核人`, 'warn')
         running.value = false
         statusText.value = '就绪'
-        router.push({ name: 'ticket-new', query: { ds: String(dsId), sql: text } })
+        router.push({
+          name: 'ticket-new',
+          query: { ds: String(dsId), sql: text, ...(multi ? { multi: '1' } : {}) },
+        })
         return
       }
 
@@ -1774,6 +1787,9 @@ async function runSQL(mode?: 'stmt' | 'all') {
         reason: 'L1 开发测试库变更，走免审批快速通道（仍建单留痕）',
         sql: text,
         auditorUserIds: [],
+        // 必须与上面 assess 的口径一致：否则服务端重跑判定时又按单语句解析 → 42201
+        multiStatement: multi,
+        ...(multi ? { delimiter: ';' } : {}),
       })
       if (t.status === 'APPROVED') {
         const done = await ticketApi.execute(t.ticketNo)
@@ -2058,7 +2074,15 @@ async function openBlock() {
 
   srvAssessLoading.value = true
   try {
-    srvAssess.value = await ticketApi.assess(dsId, sql)
+    /*
+     * 多语句：必须按多语句模式去问服务端。
+     *
+     * 不传的话服务端把整段当一条 → 「insert…;\nupdate…;\ndelete…;」直接判「无法解析」
+     * → 弹窗被关掉、提示「不是完整可执行的 SQL」，用户根本上不了工单页。
+     * 判据用分隔符（与提单页同一份 `looksMultiStatement`），默认分隔符 `;`。
+     */
+    const multi = looksMultiStatement(sql)
+    srvAssess.value = await ticketApi.assess(dsId, sql, multi, multi ? ';' : null)
     /*
      * 整单都解析不出来（典型是只写了 `*`、半截 SQL）：
      * 这时候弹「已拦截：包含变更语句 / 2 名审核人」完全是误导 ——
@@ -2067,6 +2091,11 @@ async function openBlock() {
     if (isUnparsableStmts(srvAssess.value)) {
       blockShow.value = false
       const brief = sql.length > 60 ? sql.slice(0, 60) + '…' : sql
+      if (looksUnseparatedStatements(sql)) {
+        pushMsg('[缺分隔符] 检测到多行语句但没有分隔符：请用分号（;）把每条语句隔开后重新执行')
+        toast('检测到多行语句但没有分隔符；请用分号（;）分隔后再执行', 'warn')
+        return
+      }
       pushMsg(`[语法错误] 无法解析：${brief}（需是完整可执行的 SQL）`)
       toast(
         '当前内容不是完整可执行的 SQL，无法判定也无法提工单；请补全后再执行（如 SELECT / UPDATE / DELETE / INSERT）',
@@ -2098,7 +2127,13 @@ const srvApprovalText = computed(() => {
 function blockToTicket() {
   blockShow.value = false
   // 带上「实际要执行的那段」：execSql 已排除残留占位符选区，且可能只是光标所在的一句
-  router.push({ name: 'ticket-new', query: { sql: execSql.value || runText.value, ds: curDs.value } })
+  const text = execSql.value || runText.value
+  // multi=1：让提单页直接勾上「多语句」——
+  // 不带的话那边只能靠分隔符猜，多行写法的工单得再手动勾一次才得到正确判定
+  router.push({
+    name: 'ticket-new',
+    query: { sql: text, ds: curDs.value, ...(looksMultiStatement(text) ? { multi: '1' } : {}) },
+  })
 }
 
 function blockToGrant() {

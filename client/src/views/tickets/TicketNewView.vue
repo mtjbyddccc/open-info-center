@@ -16,7 +16,7 @@ import DsSelect from '@/components/DsSelect.vue'
 import MultiSelect, { type MultiSelectOption } from '@/components/MultiSelect.vue'
 import MultiStmtOption from '@/components/MultiStmtOption.vue'
 import SecLevelBadge from '@/components/SecLevelBadge.vue'
-import { validateDelimiter } from '@/core/multistmt'
+import { looksMultiStatement, validateDelimiter } from '@/core/multistmt'
 import { pyOf } from '@/core/pinyin'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/useToast'
@@ -328,25 +328,17 @@ onMounted(async () => {
    * 用户明明是被引导来提工单的，落地却是一堵墙。
    * 所以带进来的 SQL 只要看起来是多条，就自动勾上多语句（分隔符默认 `;`），
    * 让首屏预检就能得出正确结论；用户仍可自行关掉。
+   *
+   * 优先信工作台显式带的 `multi=1`（它已按多语句预检过，结论与服务端一致）；
+   * 没有标记时才用分隔符启发式判断（兼容旧链接 / 手写 URL）。
    */
-  if (qSql && looksMultiStatement(qSql)) {
+  if (qSql && (route.query.multi === '1' || looksMultiStatement(qSql))) {
     multiStatement.value = true
     delimiter.value = ';'
   }
   await loadPool()
   if (sql.value) await runPrecheck()
 })
-
-/**
- * 粗略判断是否多条语句：分号后面还有非空白内容。
- *
- * <p>只看分号、不做完整语法分析（那是服务端的职责）；即使误判，
- * 用户也能手动取消勾选，代价很小 —— 反之漏判则会落进「无法解析」的死路。
- */
-function looksMultiStatement(s: string): boolean {
-  const body = s.replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ')
-  return /;\s*[^\s;]/.test(body)
-}
 </script>
 
 <template>

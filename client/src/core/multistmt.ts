@@ -22,3 +22,34 @@ export function validateDelimiter(multi: boolean, d: string): string | null {
   }
   return null
 }
+
+/**
+ * 粗略判断一段 SQL 是不是多条语句：**分隔符后面还有非空白内容**。
+ *
+ * <p>只看分隔符、不做完整语法分析（那是服务端的职责）；即使误判，
+ * 用户也能手动关掉多语句，代价很小 —— 反之漏判就会把多条语句当一条，
+ * 服务端直接判「无法解析」，工作台里连工单都提不了。
+ *
+ * <p>注释先剔掉：`-- 说明\n;` 这种不算多条。
+ */
+export function looksMultiStatement(s: string): boolean {
+  const body = s.replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ')
+  return /;\s*[^\s;]/.test(body)
+}
+
+/**
+ * 「写了多行语句，但没有分隔符」——典型是每行一条 SQL 直接换行。
+ *
+ * <p>这种内容服务端只能当成一条语句 → 解析失败。光提示「无法解析」用户会一头雾水，
+ * 必须直接告诉他「缺分隔符」——这是唯一能自己修好的动作。
+ */
+export function looksUnseparatedStatements(s: string): boolean {
+  if (looksMultiStatement(s)) return false
+  const kw = /^(insert|update|delete|select|merge|replace|alter|create|drop|truncate)\b/i
+  const heads = s
+    .split('\n')
+    .map((l) => l.replace(/--.*$/, '').trim())
+    .filter((l) => l.length > 0)
+    .filter((l) => kw.test(l))
+  return heads.length > 1
+}

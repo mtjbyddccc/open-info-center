@@ -223,10 +223,13 @@ public class GovMetricService {
         payload.put("op", op);
         payload.put("metricId", target.getId());
         payload.put("metricName", target.getMetricName());
-        payload.put("before", before == null ? null : extraOf(before));
+        // before / deleteSnapshot 用**全量**快照：审计页要做字段级「变更前 → 变更后」对比，
+        // 只存 extraOf 的 12 个摘要字段会让「指标名称 / 库表 / 存储位置」等显示成「—」，
+        // 看起来像新增而不是修改（V21 起改为全量；历史工单仍只有摘要）
+        payload.put("before", before == null ? null : fullSnapshot(before));
         payload.put("after", op.equals("DELETE") ? null : extraOf(target));
         if (op.equals("DELETE")) {
-            payload.put("deleteSnapshot", extraOf(target));   // 删除时完整快照（含 OM id，供 OM 清理）
+            payload.put("deleteSnapshot", fullSnapshot(target));   // 删除时完整快照（含 OM id）
         }
         // 新增/修改：完整目标值快照（落库需要全部字段）
         if (!op.equals("DELETE")) {

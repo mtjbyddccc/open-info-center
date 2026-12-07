@@ -16,6 +16,7 @@ import NiceSelect, { type NiceOption } from '@/components/NiceSelect.vue'
 import Pager from '@/components/Pager.vue'
 import SqlBlock from '@/components/SqlBlock.vue'
 import { EXEC_STATUS, STMT_CLASS } from '@/api/ticket'
+import { METRIC_STATUS, metricTypeText } from '@/api/gov'
 import auditApi, {
   type AuditTableOption,
   type AuditUserOption,
@@ -304,6 +305,87 @@ function openSql(l: ChangeLogItem) {
 
 const stmtClassOf = (c?: string | null) => (c && STMT_CLASS[c]) || { t: c || '—', c: 'gray' }
 const execStatusOf = (s?: string | null) => (s && EXEC_STATUS[s]) || { t: s || '未执行', c: 'gray' }
+
+/* ---------------- OPS / CALIBER 工单内容弹窗 ---------------- */
+/**
+ * OPS（运维报备）与 CALIBER（口径审核）工单**没有 ticket_sql 行**，
+ * 内容都在 `ticket.ops_payload` 里，服务端已在列表接口随行返回（`payload`）。
+ * 审计页不跳工单详情就能看到「这次报备/改口径到底改了什么」。
+ */
+const caliberShow = ref(false)
+const caliberRow = ref<ChangeLogItem | null>(null)
+const opsShow = ref(false)
+const opsRow = ref<ChangeLogItem | null>(null)
+
+function openCaliber(l: ChangeLogItem) {
+  caliberRow.value = l
+  caliberShow.value = true
+}
+
+function openOps(l: ChangeLogItem) {
+  opsRow.value = l
+  opsShow.value = true
+}
+
+/** 口径快照的字段顺序（与台账表单一致，diff 表按这个顺序排） */
+const CALIBER_FIELDS: [string, string][] = [
+  ['metricName', '指标名称'],
+  ['businessAbbr', '业务缩写'],
+  ['metricType', '指标类型'],
+  ['aggType', '聚合类型'],
+  ['unit', '计量单位'],
+  ['customUnit', '自定义单位'],
+  ['updateCycle', '更新周期'],
+  ['status', '状态'],
+  ['domain', '业务域'],
+  ['scene', '业务场景'],
+  ['owner', '负责人'],
+  ['bizDesc', '业务口径'],
+  ['metricDesc', '指标说明'],
+  ['expression', '计算表达式'],
+  ['filterCondition', '过滤条件'],
+  ['analysisDims', '分析维度'],
+  ['depFields', '依赖字段'],
+  ['antiCaliber', '反口径 / 排除说明'],
+  ['dsId', '数据源 ID'],
+  ['dbName', '库名'],
+  ['tableName', '表名'],
+  ['sourceTable', '来源表'],
+  ['storageLocation', '存储位置'],
+  ['omMetricFqn', 'OM 指标 FQN'],
+  ['omMetricId', 'OM 指标 ID'],
+]
+
+const CALIBER_OP_TEXT: Record<string, string> = {
+  CREATE: '新增指标',
+  UPDATE: '修改指标',
+  DELETE: '删除指标',
+}
+
+/** 快照字段值 → 可读文案（枚举转中文，空值统一 —） */
+function caliberVal(key: string, v: unknown): string {
+  if (v === null || v === undefined || v === '') return '—'
+  if (key === 'metricType') return metricTypeText(String(v))
+  if (key === 'status') return METRIC_STATUS[String(v)]?.t || String(v)
+  if (typeof v === 'object') return JSON.stringify(v)
+  return String(v)
+}
+
+/** 变更前后对比行：CREATE 只有「变更后」；DELETE 只有「变更前」（取删除快照） */
+const caliberDiff = computed(() => {
+  const p = (caliberRow.value?.payload || {}) as Record<string, unknown>
+  const op = String(p.op || '')
+  const before = (op === 'DELETE' ? p.deleteSnapshot || p.before : p.before) as Record<string, unknown> | null
+  const after = (op === 'DELETE' ? null : p.target || p.after) as Record<string, unknown> | null
+  const b = before || {}
+  const a = after || {}
+  return CALIBER_FIELDS.map(([key, label]) => ({
+    key,
+    label,
+    from: caliberVal(key, b[key]),
+    to: caliberVal(key, a[key]),
+  })).filter((r) => (op === 'DELETE' ? r.from !== '—' : op === 'CREATE' ? r.to !== '—' : r.from !== '—' || r.to !== '—'))
+})
 </script>
 
 <template>
@@ -490,10 +572,20 @@ const execStatusOf = (s?: string | null) => (s && EXEC_STATUS[s]) || { t: s || '
               </td>
               <td class="wrap" style="font-size: 12px; color: var(--text-2); max-width: 320px">{{ l.detail || '—' }}</td>
               <td class="num nowrap">{{ l.ip || '—' }}</td>
-              <!-- 操作列固定在最右：只有工单类日志才有语句明细（导出工单 / 非工单事件没有） -->
+              <!-- 操作列固定在最右：工单类日志按内容类型给入口（SQL / 口径快照 / 运维报备） -->
               <td class="nowrap">
                 <button v-if="l.sqls && l.sqls.length" class="btn btn-sm sql-text-btn" @click="openSql(l)">
                   查看 SQL（{{ l.sqls.length }}）
+                </button>
+                <button
+                  v-else-if="l.ticketBizType === 'CALIBER'"
+                  class="btn btn-sm sql-text-btn"
+                  @click="openCaliber(l)"
+                >
+                  查看口径
+                </button>
+                <button v-else-if="l.ticketBizType === 'OPS'" class="btn btn-sm sql-text-btn" @click="openOps(l)">
+                  查看报备
                 </button>
                 <span v-else style="color: var(--text-3)">—</span>
               </td>
@@ -604,6 +696,102 @@ const execStatusOf = (s?: string | null) => (s && EXEC_STATUS[s]) || { t: s || '
       </template>
       <template #footer>
         <button class="btn" @click="sqlShow = false">关闭</button>
+      </template>
+    </AppModal>
+
+    <!-- 口径审核内容：指标字段级「变更前 → 变更后」 -->
+    <AppModal :show="caliberShow" wide title="口径审核内容" @close="caliberShow = false">
+      <template v-if="caliberRow">
+        <div class="meta" style="display: flex; flex-wrap: wrap; gap: 10px; font-size: 12.5px; margin-bottom: 10px">
+          <span>工单：<b style="font-family: var(--mono)">{{ caliberRow.bizNo || '—' }}</b></span>
+          <span>
+            动作：
+            <span class="badge" :class="actionClass(caliberRow.category, caliberRow.action)">{{ caliberRow.action }}</span>
+          </span>
+          <span>人员：<b>{{ caliberRow.userName || '—' }}</b></span>
+          <span>时间：{{ caliberRow.eventTime }}</span>
+          <span>
+            操作类型：
+            <b>{{ CALIBER_OP_TEXT[String(caliberRow.payload?.op || '')] || caliberRow.payload?.op || '—' }}</b>
+          </span>
+          <span v-if="caliberRow.payload?.metricName">
+            指标：<b>{{ caliberRow.payload.metricName }}</b>
+          </span>
+        </div>
+        <div v-if="!caliberRow.payload" class="loading-cell">该工单没有口径快照（历史数据或工单已删除）</div>
+        <table v-else class="table">
+          <thead>
+            <tr>
+              <th style="width: 170px">字段</th>
+              <th>变更前</th>
+              <th>变更后</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in caliberDiff" :key="r.key">
+              <td class="nowrap" style="color: var(--text-2)">{{ r.label }}</td>
+              <td class="wrap" style="font-size: 12px; color: var(--red); max-width: 300px">{{ r.from }}</td>
+              <td
+                class="wrap"
+                style="font-size: 12px; max-width: 300px"
+                :style="r.from !== r.to ? 'color: var(--green)' : 'color: var(--text-2)'"
+              >
+                {{ r.to }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div style="color: var(--text-3); font-size: 11.5px; margin-top: 6px">
+          快照取自工单申请时的 payload；口径台账在会签全部通过后才落库。
+          <template v-if="caliberRow.payload?.op === 'UPDATE'">
+            历史工单的「变更前」只记录了摘要字段，显示为「—」的字段表示当时未纳入快照。
+          </template>
+        </div>
+      </template>
+      <template #footer>
+        <button class="btn" @click="caliberShow = false">关闭</button>
+      </template>
+    </AppModal>
+
+    <!-- 运维报备内容 -->
+    <AppModal :show="opsShow" wide title="运维报备内容" @close="opsShow = false">
+      <template v-if="opsRow">
+        <div class="meta" style="display: flex; flex-wrap: wrap; gap: 10px; font-size: 12.5px; margin-bottom: 10px">
+          <span>工单：<b style="font-family: var(--mono)">{{ opsRow.bizNo || '—' }}</b></span>
+          <span>
+            动作：
+            <span class="badge" :class="actionClass(opsRow.category, opsRow.action)">{{ opsRow.action }}</span>
+          </span>
+          <span>人员：<b>{{ opsRow.userName || '—' }}</b></span>
+          <span>时间：{{ opsRow.eventTime }}</span>
+        </div>
+        <div v-if="!opsRow.payload" class="loading-cell">该工单没有报备内容（历史数据或工单已删除）</div>
+        <template v-else>
+          <div class="field">
+            <label>操作标题</label>
+            <div>{{ opsRow.payload.opTitle || '—' }}</div>
+          </div>
+          <div class="field">
+            <label>操作说明</label>
+            <div style="white-space: pre-wrap">{{ opsRow.payload.opDesc || '—' }}</div>
+          </div>
+          <div class="field">
+            <label>计划操作时间</label>
+            <div>{{ opsRow.payload.opTime || '—' }}</div>
+          </div>
+          <div class="field">
+            <label>关联工单</label>
+            <div style="font-family: var(--mono); font-size: 12px">{{ opsRow.payload.relatedTickets || '—' }}</div>
+          </div>
+          <div class="field">
+            <label>操作 SQL</label>
+            <SqlBlock v-if="opsRow.payload.opSql" :sql="String(opsRow.payload.opSql)" :scroll="true" :max-height="220" />
+            <div v-else style="color: var(--text-3)">—</div>
+          </div>
+        </template>
+      </template>
+      <template #footer>
+        <button class="btn" @click="opsShow = false">关闭</button>
       </template>
     </AppModal>
   </section>

@@ -121,6 +121,16 @@ export interface ChangeLogItem {
    * 导出工单同样没有 ticket_sql 行，也是缺失。
    */
   sqls?: AuditTicketSqlItem[]
+  /** 工单业务类型（仅 category=TICKET 有值）：CHANGE / EXPORT / OPS / CALIBER */
+  ticketBizType?: string | null
+  /**
+   * OPS / CALIBER 工单的申请内容（服务端从 `ticket.ops_payload` 解析）。
+   *
+   * <p>CHANGE 工单看 `sqls`；OPS / CALIBER 工单没有 `ticket_sql` 行，内容全在这里：
+   * OPS = `opTitle/opDesc/opSql/opTime/...`；
+   * CALIBER = `op(CREATE/UPDATE/DELETE) / metricName / before / after / target / deleteSnapshot`。
+   */
+  payload?: Record<string, unknown> | null
   ip?: string | null
   clientVersion?: string | null
   source?: string | null

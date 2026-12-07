@@ -248,7 +248,7 @@ public class AuditController {
         Map<Long, List<Map<String, Object>>> sqlsByTicket = ticketSqlsOf(rows);
         // OPS/CALIBER 工单日志附带申请内容：运维报备的 opSql、口径审核的 before/after 快照
         // —— 与 CHANGE 工单的 sqls 对应，审计页可不跳工单详情直接看内容
-        Map<Long, Object> payloadsByTicket = opsPayloadsOf(rows);
+        Map<Long, TicketContent> contentsByTicket = ticketContentsOf(rows);
         List<Map<String, Object>> records = new ArrayList<>(rows.size());
         for (AuditChangeLog r : rows) {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -278,11 +278,17 @@ public class AuditController {
             if (r.getBizId() != null && sqlsByTicket.containsKey(r.getBizId())) {
                 m.put("sqls", sqlsByTicket.get(r.getBizId()));
             }
-            // OPS/CALIBER 工单类日志带 payload（ops_payload 解析后的 JSON 对象）：
+            // 工单业务类型：优先用日志快照（V20 起的行才有），历史行为 null 时回查工单兜底——
+            // 否则口径/报备的老日志永远没有「查看」入口
+            TicketContent content = r.getBizId() == null ? null : contentsByTicket.get(r.getBizId());
+            if (r.getTicketBizType() == null && content != null && content.bizType() != null) {
+                m.put("ticketBizType", content.bizType().name());
+            }
+            // OPS/CALIBER 工单带 payload（ops_payload 解析后的 JSON 对象）：
             // OPS 含 opTitle/opDesc/opSql/opTime 等；CALIBER 含 op/before/after（指标前后快照）。
             // 历史无 payload 或工单已删时字段缺失，前端显示「无内容」
-            if (r.getBizId() != null && payloadsByTicket.containsKey(r.getBizId())) {
-                m.put("payload", payloadsByTicket.get(r.getBizId()));
+            if (content != null && content.payload() != null) {
+                m.put("payload", content.payload());
             }
             m.put("ip", r.getIp());
             m.put("clientVersion", r.getClientVersion());
@@ -293,7 +299,7 @@ public class AuditController {
     }
 
     /**
-     * 批量取本页 OPS / CALIBER 工单日志对应的申请内容（{@code ticket.ops_payload} 解析后的 JSON 对象）。
+     * 批量取本页工单类日志对应的「工单业务类型 + 申请内容」。
      *
      * <p>CHANGE 工单的内容看 {@code sqls}（ticket_sql 逐条语句）；OPS / CALIBER 工单没有
      * {@code ticket_sql} 行，内容都在 {@code ops_payload}：
@@ -301,15 +307,16 @@ public class AuditController {
      *   <li>OPS（运维报备）：{@code opTitle / opDesc / opSql（操作 SQL）/ opTime / relatedTickets / ip}；</li>
      *   <li>CALIBER（口径审核）：{@code op（CREATE/UPDATE/DELETE）/ before / after（指标字段级前后快照）}。</li>
      * </ul>
-     * 与 {@link #ticketSqlsOf} 同样的批量口径：只对本页出现的工单查一次，不逐条查。
      *
-     * <p>工单已删除 / payload 为空时该工单不出现在返回 Map 里（前端字段缺失即「无内容」）。
+     * <p><b>为什么要回查工单</b>：{@code audit_change_log.ticket_biz_type} 是 V20 才加的列，
+     * 历史行的该列为 NULL；只信快照的话，老的口径/报备日志就永远显示不出内容。
+     * 这里对所有「TICKET + 有 bizId」的行都取一次工单（一页最多 20~30 条，一条 IN 查询），
+     * 业务类型缺失时用 {@code ticket.biz_type} 兜底。
      */
-    private Map<Long, Object> opsPayloadsOf(List<AuditChangeLog> rows) {
+    private Map<Long, TicketContent> ticketContentsOf(List<AuditChangeLog> rows) {
         Set<Long> ids = new LinkedHashSet<>();
         for (AuditChangeLog r : rows) {
-            if (r.getCategory() == AuditCategory.TICKET && r.getBizId() != null
-                    && (r.getTicketBizType() == TicketBizType.OPS || r.getTicketBizType() == TicketBizType.CALIBER)) {
+            if (r.getCategory() == AuditCategory.TICKET && r.getBizId() != null) {
                 ids.add(r.getBizId());
             }
         }
@@ -317,14 +324,19 @@ public class AuditController {
             return new HashMap<>();
         }
         List<Ticket> tickets = ticketMapper.selectByIds(new ArrayList<>(ids));
-        Map<Long, Object> out = new HashMap<>();
+        Map<Long, TicketContent> out = new HashMap<>();
         for (Ticket t : tickets) {
-            Object payload = parseJsonOrNull(t.getOpsPayload());
-            if (payload != null) {
-                out.put(t.getId(), payload);
+            Object payload = null;
+            if (t.getBizType() == TicketBizType.OPS || t.getBizType() == TicketBizType.CALIBER) {
+                payload = parseJsonOrNull(t.getOpsPayload());
             }
+            out.put(t.getId(), new TicketContent(t.getBizType(), payload));
         }
         return out;
+    }
+
+    /** 工单内容载体：业务类型 + 申请内容（仅 OPS / CALIBER 有 payload） */
+    private record TicketContent(TicketBizType bizType, Object payload) {
     }
 
     /**
