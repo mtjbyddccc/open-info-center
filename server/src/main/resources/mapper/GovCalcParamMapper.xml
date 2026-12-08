@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  gov_calc_param 数据访问 —— 计算参数台账（V22）。
+  与指标口径台账相互独立；写操作经 CALC_PARAM 工单审核通过后由服务层落库。
+-->
+<mapper namespace="cn.infocenter.mapper.GovCalcParamMapper">
+
+    <sql id="cols">
+        `id`, `title`, `param_name`, `biz_scene`, `biz_desc`,
+        `requester`, `owner`, `executor`,
+        `ds_id`, `storage_location`, `db_name`, `table_name`,
+        `param_field`, `formula`,
+        `updated_by`, `created_at`, `updated_at`
+    </sql>
+
+    <resultMap id="paramMap" type="cn.infocenter.domain.entity.GovCalcParam">
+        <id property="id" column="id"/>
+        <result property="title" column="title"/>
+        <result property="paramName" column="param_name"/>
+        <result property="bizScene" column="biz_scene"/>
+        <result property="bizDesc" column="biz_desc"/>
+        <result property="requester" column="requester"/>
+        <result property="owner" column="owner"/>
+        <result property="executor" column="executor"/>
+        <result property="dsId" column="ds_id"/>
+        <result property="storageLocation" column="storage_location"/>
+        <result property="dbName" column="db_name"/>
+        <result property="tableName" column="table_name"/>
+        <result property="paramField" column="param_field"/>
+        <result property="formula" column="formula"/>
+        <result property="updatedBy" column="updated_by"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <select id="selectById" resultMap="paramMap">
+        SELECT <include refid="cols"/> FROM `gov_calc_param` WHERE `id` = #{id}
+    </select>
+
+    <select id="selectByName" resultMap="paramMap">
+        SELECT <include refid="cols"/> FROM `gov_calc_param` WHERE `param_name` = #{paramName}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `gov_calc_param`
+          (`title`, `param_name`, `biz_scene`, `biz_desc`,
+           `requester`, `owner`, `executor`,
+           `ds_id`, `storage_location`, `db_name`, `table_name`,
+           `param_field`, `formula`,
+           `updated_by`)
+        VALUES
+          (#{title}, #{paramName}, #{bizScene}, #{bizDesc},
+           #{requester}, #{owner}, #{executor},
+           #{dsId}, #{storageLocation}, #{dbName}, #{tableName},
+           #{paramField}, #{formula},
+           #{updatedBy})
+    </insert>
+
+    <update id="update">
+        UPDATE `gov_calc_param`
+        SET `title` = #{title},
+            `param_name` = #{paramName},
+            `biz_scene` = #{bizScene},
+            `biz_desc` = #{bizDesc},
+            `requester` = #{requester},
+            `owner` = #{owner},
+            `executor` = #{executor},
+            `ds_id` = #{dsId},
+            `storage_location` = #{storageLocation},
+            `db_name` = #{dbName},
+            `table_name` = #{tableName},
+            `param_field` = #{paramField},
+            `formula` = #{formula},
+            `updated_by` = #{updatedBy}
+        WHERE `id` = #{id}
+    </update>
+
+    <delete id="deleteById">
+        DELETE FROM `gov_calc_param` WHERE `id` = #{id}
+    </delete>
+
+    <sql id="pageWhere">
+        <where>
+            <if test="owner != null and owner != ''">AND `owner` = #{owner}</if>
+            <if test="executor != null and executor != ''">AND `executor` = #{executor}</if>
+            <if test="keyword != null and keyword != ''">
+                AND (`title` LIKE CONCAT('%', #{keyword}, '%')
+                     OR `param_name` LIKE CONCAT('%', #{keyword}, '%')
+                     OR `biz_scene` LIKE CONCAT('%', #{keyword}, '%')
+                     OR `biz_desc` LIKE CONCAT('%', #{keyword}, '%'))
+            </if>
+        </where>
+    </sql>
+
+    <select id="selectPage" resultMap="paramMap">
+        SELECT <include refid="cols"/>
+        FROM `gov_calc_param`
+        <include refid="pageWhere"/>
+        ORDER BY `updated_at` DESC, `id` DESC
+        LIMIT #{offset}, #{size}
+    </select>
+
+    <select id="countPage" resultType="long">
+        SELECT COUNT(*) FROM `gov_calc_param`
+        <include refid="pageWhere"/>
+    </select>
+
+</mapper>

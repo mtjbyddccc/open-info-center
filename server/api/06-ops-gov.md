@@ -1,12 +1,13 @@
 # 06 · 运维审计与口径审计接口契约
 
-> **版本** V1.2（V16 口径审核池化 + V19 字段补强）｜ **日期** 2026-12-03
-> **覆盖**：运维操作报备 **4 个接口** + 指标口径台账 **7 个接口** = **11 个接口**。
-> **写入落点**：`ops_operation_log`（V14）、`gov_metric`（V15）、复用 `ticket` / `ticket_approver` / `audit_change_log`；平台级候选池落 `ds_auditor`（V17，`ds_id=0` 约定）。
+> **版本** V1.3（V22 新增计算参数台账）｜ **日期** 2026-12-08
+> **覆盖**：运维操作报备 **4 个接口** + 指标口径台账 **7 个接口** + 计算参数台账 **6 个接口** = **17 个接口**。
+> **写入落点**：`ops_operation_log`（V14）、`gov_metric`（V15）、`gov_calc_param`（V22）、复用 `ticket` / `ticket_approver` / `audit_change_log`；平台级候选池落 `ds_auditor`（V17，`ds_id=0` 约定）。
 > **实现状态（2026-12-01）**：✅ **已实现**（运维报备 4 个冒烟通过；口径台账 V16 改交叉审核链路，见 §2.3a）。
 > **需求来源**：开发文档db.md §10（运维审计）、§11（口径审计）；机制详见 [`../../doc/db_design/08-运维审计与口径审计域.md`](../../doc/db_design/08-运维审计与口径审计域.md)。
 > **新权限点**（V14 注册）：`opsaudit`（运维审计审核与查看）、`governance`（数据治理 / 口径台账维护）。ADMIN 恒有，自定义角色可勾配。
 > **V16 变更**：① `opsaudit` 权限不再等于运维审核资格——管理台「审核人配置」新增**平台级运维审核池**（`ds_auditor`：`ds_id=0, kind=OPSAUDIT`），显式添加才生效（迁移 V17 已把存量持 `opsaudit` 者平滑入池）；② 口径台账新增/修改/删除**一律交叉审核**（`biz_type='CALIBER'` 工单，平台级口径审核池 `kind=CALIBER`），通过后自动落库 + 推 OM，无人可免审。
+> **V22 变更**：口径台账拆分为**指标口径**（§2，已有）与**计算参数**（§3，新增 `gov_calc_param` 表）两个**相互独立**的模块——不做 metric_id 从属、不级联、不推 OM；写操作交叉审核链路与指标口径同构（`biz_type='CALC_PARAM'` 工单，复用平台级口径审核池），通过后自动落库 + 留审计。
 
 ---
 
@@ -15,6 +16,7 @@
 - [1. 运维操作报备（opsaudit）](#1-运维操作报备opsaudit)
 - [2. 指标口径台账（governance）](#2-指标口径台账governance)
   - [2.3a 口径交叉审核（V16）](#23a-口径交叉审核v16写操作统一链路)
+- [3. 计算参数台账（governance，V22）](#3-计算参数台账governancev22)
 
 ---
 
@@ -237,3 +239,67 @@ POST /gov/metrics/apply（或 PUT /{id}/apply、DELETE /{id}/apply，提交人 =
 |---|---|---|
 | `POST /ops-audit/apply` / `GET /ops-audit` / `GET /ops-audit/{id}` / `GET /ops-audit/auditors` | 开发文档db.md §10 运维审计 | ✅ 已实现（V16 审核人改平台级池） |
 | `POST /gov/metrics/apply`、`PUT /{id}/apply`、`DELETE /{id}/apply`、`GET/POST /gov/metrics`、`GET /{id}`、`GET /{id}/auditors`、`POST /{id}/resync` | 开发文档db.md §11 口径审计 | ✅ 已实现（V16 交叉审核链路 + V19 字段补强） |
+| `GET /gov/calc-params`、`GET /{id}`、`GET /auditors`、`POST /apply`、`PUT /{id}/apply`、`DELETE /{id}/apply` | V22 计算参数台账（需求追加） | ✅ 已实现（交叉审核链路与指标口径同构；不推 OM） |
+
+---
+
+## 3. 计算参数台账（governance，V22）
+
+> 口径台账的第二个模块，与「指标口径台账」（§2）**相互独立**——各自维护、各自审核、各自留痕，现阶段不做串联（不做 metric_id 从属、不做级联删除）。落平台库 `gov_calc_param`（V22），**不推 OpenMetadata**（无 OM 同步状态字段）。
+> 写操作（新增/修改/删除）与指标口径同构：建 `biz_type='CALC_PARAM'` 审核工单交叉审核（审核人复用平台级口径审核池 `kind=CALIBER`），会签全通过后系统自动落库 + 留审计（`CALC_PARAM_CREATE/CHANGE/DELETE`，detail 存全量前后值）——驳回则数据不变。
+
+### 3.1 数据结构（GovCalcParam）
+
+| 分组 | 字段 | 说明 |
+|---|---|---|
+| 定位 | `title`（**标题，必填 ≤200**，一句话概括如「修改系数/修改公式/简述」）/ `paramName`（UK，≤200）/ `bizScene`（核心业务场景，如「订单下载」）/ `bizDesc`（业务描述，整体公式场景描述） | title 为第一个字段 |
+| 归属 | `requester`（需求方，部门或个人）/ `owner`（责任人，姓名/工号，邮件源头）/ `executor`（执行人，公式修改人） | |
+| 存储 | `dsId`（可空）/ `storageLocation`（如 192.168.3.91）/ `dbName`（如 dwd）/ `tableName`（保存自动转小写，如 dwd_ord_ordinfo_r） | dsId 传了须存在 |
+| 定义 | `paramField`（参数字段，修改参数的字段）/ `formula`（公式） | 自由文本 |
+
+### 3.2 分页检索
+
+#### GET `/api/v1/gov/calc-params`
+
+| 参数 | 说明 |
+|---|---|
+| `owner` / `executor` | 精确过滤（均可空） |
+| `keyword` | 模糊匹配（标题/参数名/场景/描述） |
+| `page` / `size` | size ≤ 200；按 `updatedAt` 倒序 |
+
+### 3.3 详情
+
+#### GET `/api/v1/gov/calc-params/{id}`
+
+### 3.4 审核人候选
+
+#### GET `/api/v1/gov/calc-params/auditors`
+
+复用平台级口径审核池（与 `GET /gov/metrics/auditors` 同构同数据），返回：
+
+```json
+[{ "userId": 1, "username": "admin", "name": "admin", "deptName": "测试部门" }]
+```
+
+### 3.5 写操作（一律交叉审核，与 §2.3a 同链路）
+
+| 接口 | 语义 | 请求体 |
+|---|---|---|
+| `POST /api/v1/gov/calc-params/apply` | 提交「新增计算参数」审核（**不直接落库**，通过后自动落库；不推 OM） | `{ "param": GovCalcParam, "auditorUserIds": integer[] }` |
+| `PUT /api/v1/gov/calc-params/{id}/apply` | 提交「修改计算参数」审核工单 | 同上（target 含修改后全量值） |
+| `DELETE /api/v1/gov/calc-params/{id}/apply` | 提交「删除计算参数」审核工单 | `{ "auditorUserIds": integer[] }`（兼容空 body → 42201） |
+
+- **响应 `data`**：`TicketView`（`bizType='CALC_PARAM'`），前端可引导跳工单详情看会签进度
+- 校验：`title` / `paramName` 必填（≤200 字）、参数名全局唯一（UK 查重）、`dsId` 传了须存在且未删除
+- payload `before` / `target` 存**全量快照**——审计页可做字段级「变更前 → 变更后」对比
+- 审计 action：`CALC_PARAM_CREATE` / `CALC_PARAM_CHANGE` / `CALC_PARAM_DELETE`（`biz_type='CALC_PARAM'`，审计页「功能模块」筛选自动多一项）
+
+**错误码**：`40301` 无 `governance` 权限；`40901` 指标 / 数据源不存在；`42201` 标题或参数名缺失超长 / 已存在 / 未勾审核人 / 审核人不在口径审核池或含本人。
+
+### 3.6 与指标口径台账的边界（重要）
+
+| 项 | 约定 |
+|---|---|
+| 独立性 | 两模块**相互独立**：计算参数不挂 metric_id、指标删除不连带删参数、参数不推 OM |
+| 审核流 | 共用平台级口径审核池（`kind=CALIBER`），但工单类型独立（`CALIBER` / `CALC_PARAM`），工单列表与审计「功能模块」筛选可区分 |
+| 串联 | 现阶段不做串联；后续若要挂到指标下（构成关系 a+b+c=指标），服务端只需加列与级联查询，契约再评估 |

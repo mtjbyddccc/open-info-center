@@ -15,7 +15,9 @@ public enum TicketBizType {
     /** 运维操作报备工单（V14：运维高权限操作留痕，无 SQL 环节，审批通过即归档 ops_operation_log） */
     OPS("运维操作报备"),
     /** 口径审核工单（V16：指标口径新增/修改/删除交叉审核，通过后自动落库 + 推 OM） */
-    CALIBER("口径审核");
+    CALIBER("口径审核"),
+    /** 计算参数审核工单（V22：计算参数台账新增/修改/删除交叉审核，通过后自动落库；不推 OM） */
+    CALC_PARAM("计算参数审核");
 
     private final String desc;
 

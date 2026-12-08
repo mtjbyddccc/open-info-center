@@ -88,7 +88,8 @@ public class TicketService {
                          InfocenterProperties infocenterProps,
                          SecLevelRule secLevelRule,
                          OpsAuditService opsAuditService,
-                         @org.springframework.context.annotation.Lazy GovMetricService govMetricService) {
+                         @org.springframework.context.annotation.Lazy GovMetricService govMetricService,
+                         @org.springframework.context.annotation.Lazy cn.infocenter.gov.GovCalcParamService govCalcParamService) {
         this.ticketMapper = ticketMapper;
         this.ticketSqlMapper = ticketSqlMapper;
         this.approverMapper = approverMapper;
@@ -105,6 +106,7 @@ public class TicketService {
         this.secLevelRule = secLevelRule;
         this.opsAuditService = opsAuditService;
         this.govMetricService = govMetricService;
+        this.govCalcParamService = govCalcParamService;
     }
 
     /** 运维操作报备（V14）：审核人候选查询 + 审批通过物化钩子（单向依赖，无环） */
@@ -112,6 +114,9 @@ public class TicketService {
 
     /** 口径审核（V16）：审批通过自动落库钩子。@Lazy 断环——GovMetricService 依赖本类 toView */
     private final GovMetricService govMetricService;
+
+    /** 计算参数审核（V22）：审批通过自动落库钩子。@Lazy 断环——GovCalcParamService 依赖本类 toView */
+    private final cn.infocenter.gov.GovCalcParamService govCalcParamService;
 
     // ==================================================================
     // §2 判定预检（不落库）
@@ -1115,7 +1120,8 @@ public class TicketService {
          * 提单时已逐个校验池资格并写入 ticket_approver —— 池成员可能不持 approve，
          * 若这里仍硬卡权限点，「单独赋值审核人」就形同虚设。
          */
-        boolean poolApproval = t.getBizType() == TicketBizType.OPS || t.getBizType() == TicketBizType.CALIBER;
+        boolean poolApproval = t.getBizType() == TicketBizType.OPS || t.getBizType() == TicketBizType.CALIBER
+                || t.getBizType() == TicketBizType.CALC_PARAM;
         if (!poolApproval && !user.hasPerm(cn.infocenter.security.ClientPerms.APPROVE)) {
             throw new BizException(ErrorCode.PERM_DENIED, "没有审批权限");
         }
@@ -1198,6 +1204,7 @@ public class TicketService {
                 switch (t.getBizType()) {
                     case OPS -> "会签全部通过（" + approvedCount + "/" + need + "），已归档运维留痕";
                     case CALIBER -> "会签全部通过（" + approvedCount + "/" + need + "），自动落库并推送 OpenMetadata";
+                    case CALC_PARAM -> "会签全部通过（" + approvedCount + "/" + need + "），自动落库";
                     default -> "会签全部通过（" + approvedCount + "/" + need + "），等待提交人执行";
                 });
         // OPS 工单没有执行环节：审批通过即完成留痕，物化 ops_operation_log（幂等）
@@ -1207,6 +1214,10 @@ public class TicketService {
         // CALIBER 工单没有执行环节：审批通过即自动落库/删除 + 推 OM + 留审计（幂等）
         if (t.getBizType() == TicketBizType.CALIBER) {
             govMetricService.applyApprovedTicket(ticketMapper.selectById(t.getId()));
+        }
+        // CALC_PARAM 工单没有执行环节：审批通过即自动落库 + 留审计（幂等；不推 OM）
+        if (t.getBizType() == TicketBizType.CALC_PARAM) {
+            govCalcParamService.applyApprovedTicket(ticketMapper.selectById(t.getId()));
         }
     }
 
@@ -1263,6 +1274,10 @@ public class TicketService {
         if (t.getBizType() == TicketBizType.CALIBER) {
             throw new BizException(ErrorCode.STATE_CONFLICT,
                     "这是口径审核工单，没有执行环节——审批通过后系统已自动落库并推送 OpenMetadata");
+        }
+        if (t.getBizType() == TicketBizType.CALC_PARAM) {
+            throw new BizException(ErrorCode.STATE_CONFLICT,
+                    "这是计算参数审核工单，没有执行环节——审批通过后系统已自动落库");
         }
         if (t.getBizType() == TicketBizType.OPS) {
             throw new BizException(ErrorCode.STATE_CONFLICT,

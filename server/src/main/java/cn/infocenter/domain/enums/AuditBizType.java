@@ -22,7 +22,9 @@ public enum AuditBizType {
     /** 审批策略矩阵行 */
     POLICY("审批策略"),
     /** 审核人配置 */
-    AUDITOR("审核人配置");
+    AUDITOR("审核人配置"),
+    /** 计算参数台账（V22：口径台账 · 计算参数模块） */
+    CALC_PARAM("计算参数台账");
 
     private final String desc;
 
