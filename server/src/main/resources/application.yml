@@ -115,6 +115,15 @@ infocenter:
     change-retention-years: 3
     export-retention-years: 3
 
+  # OpenMetadata 指标口径同步（gov_metric → OM Metric，需求 11 · 口径审计）
+  #   host 未配置 = 同步功能整体禁用（推送静默跳过，台账功能不受影响）
+  #   push-enabled 是二级开关：host/token 配好后再显式打开，避免部署环境刚配上
+  #   地址就自动开始推送（先配 host 验证连通，再放开推送）
+  om:
+    host: ${INFOCENTER_OM_HOST:}
+    token: ${INFOCENTER_OM_TOKEN:}
+    push-enabled: ${INFOCENTER_OM_PUSH_ENABLED:false}
+
 logging:
   level:
     root: INFO

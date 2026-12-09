@@ -27,8 +27,15 @@ public class GovMetric {
     /** 主键 */
     private Long id;
 
-    /** 指标名称（UK；同步到 OM Metric.name） */
+    /** 指标名称（UK，中文；同步到 OM Metric.displayName） */
     private String metricName;
+
+    /**
+     * 指标英文名（V23；同步到 OM Metric.name）。
+     * OM 实体名仅允许字母/数字/下划线等字符，中文名被拒（实测 400），
+     * 因此 OM name 用英文名、displayName 用中文名；为空时推送失败提示补填。
+     */
+    private String omMetricName;
 
     /** 业务缩写（派生/衍生 = 维度缩写_原子指标） */
     private String businessAbbr;
@@ -96,7 +103,7 @@ public class GovMetric {
     /** 反面口径 */
     private String antiCaliber;
 
-    /** OM Metric FQN */
+    /** OM Metric FQN（= omMetricName，OM 实际 FQN 与 name 一致） */
     private String omMetricFqn;
 
     /** OM Metric 实体 UUID */
