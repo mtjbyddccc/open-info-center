@@ -13,6 +13,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppModal from '@/components/AppModal.vue'
 import DsSelect from '@/components/DsSelect.vue'
+import GovLedgerTabs from '@/components/GovLedgerTabs.vue'
 import MultiSelect, { type MultiSelectOption } from '@/components/MultiSelect.vue'
 import NiceSelect, { type NiceOption } from '@/components/NiceSelect.vue'
 import Pager from '@/components/Pager.vue'
@@ -202,6 +203,7 @@ function blankForm(): GovMetric {
     metricName: '',
     businessAbbr: '',
     metricDesc: '',
+    bizDesc: '',
     dsId: null,
     dbName: '',
     tableName: '',
@@ -271,6 +273,7 @@ function openEdit(m: GovMetric) {
     // 可空文本统一成 ''，避免 v-model 在 null 上出现「空但又不是空串」的怪状态
     businessAbbr: m.businessAbbr ?? '',
     metricDesc: m.metricDesc ?? '',
+    bizDesc: m.bizDesc ?? '',
     dbName: m.dbName ?? '',
     tableName: m.tableName ?? '',
     storageLocation: m.storageLocation ?? '',
@@ -312,6 +315,7 @@ async function submitForm() {
     metricName: f.metricName.trim(),
     businessAbbr: f.businessAbbr?.trim() || null,
     metricDesc: f.metricDesc?.trim() || null,
+    bizDesc: f.bizDesc?.trim() || null,
     dsId: f.dsId === null || f.dsId === undefined || (f.dsId as unknown) === '' ? null : Number(f.dsId),
     dbName: f.dbName?.trim() || null,
     tableName: f.tableName?.trim() || null,
@@ -417,6 +421,8 @@ const syncOf = (n?: number | null) => OM_SYNC_STATUS[n ?? 0] || { t: '—', c: '
       <div class="spacer"></div>
       <button class="btn btn-primary" @click="openCreate">＋ 新增指标</button>
     </div>
+
+    <GovLedgerTabs />
 
     <div class="filters">
       <input v-model="fDomain" class="input" style="width: 130px" placeholder="域" @keyup.enter="search" />
@@ -538,6 +544,10 @@ const syncOf = (n?: number | null) => OM_SYNC_STATUS[n ?? 0] || { t: '—', c: '
         </div>
       </div>
       <div class="field">
+        <label>业务描述<span class="tip">（如：海运入库行为；仅台账展示，不推 OM）</span></label>
+        <input v-model="form.bizDesc" class="input" placeholder="如：海运入库行为" />
+      </div>
+      <div class="field">
         <label>指标描述<span class="tip">（同步到 OM description）</span></label>
         <textarea v-model="form.metricDesc" class="textarea" rows="2" placeholder="口径的业务含义与计算范围"></textarea>
       </div>
@@ -622,7 +632,7 @@ const syncOf = (n?: number | null) => OM_SYNC_STATUS[n ?? 0] || { t: '—', c: '
         </div>
         <div class="field">
           <label>指标来源表</label>
-          <input v-model="form.sourceTable" class="input" placeholder="如：dwd_order_detail" />
+          <input v-model="form.sourceTable" class="input" placeholder="如：理论库存表" />
         </div>
         <div class="field">
           <label>依赖字段</label>

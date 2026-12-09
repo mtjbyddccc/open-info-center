@@ -65,6 +65,75 @@ interface DsNode {
   host: string
 }
 
+/* ---------------- 编辑器草稿缓存（本机） ----------------
+ *
+ * <p>「写了一半、还没提交审核的语句，切走 / 刷新 / 重启后还能继续编辑」：
+ * 标签页的标题 / SQL / 绑定的数据源按<b>登录人</b>存 localStorage，进入工作台时优先恢复。
+ *
+ * <p>三条边界：
+ *   1. 只存编辑器现场，不存查询结果 / 消息（结果可能几十万行，不该进本地存储）；
+ *   2. key 带登录人 —— 同一台机器换账号登录不会看到别人的语句；
+ *   3. 上限：最多 20 个标签、单条 SQL 20 万字符，防止脏数据把 localStorage 配额撑爆。
+ *
+ * <p>只是「本机工作现场」，不是跨设备同步：未提交审核前语句不上传，服务端不参与。
+ */
+const DRAFT_PREFIX = 'infocenter.workbench.draft'
+const DRAFT_MAX_TABS = 20
+const DRAFT_MAX_SQL = 200_000
+
+/** 按登录人隔离的草稿 key（档案还没加载时退回 anon，绝不共用同一个 key 混存） */
+function draftKey(): string {
+  const who = auth.profile?.key || auth.currentUser?.key || 'anon'
+  return `${DRAFT_PREFIX}.${who}`
+}
+
+/** 草稿里的单个标签页（不含 id / 结果：id 恢复时重新分配） */
+interface DraftTab {
+  title: string
+  sql: string
+  ds: string
+  tableName?: string | null
+  autoGen?: boolean
+}
+
+interface DraftSnapshot {
+  v: 1
+  savedAt: number
+  tabs: DraftTab[]
+  /** 活动标签在 tabs 里的下标 */
+  active: number
+}
+
+/** 读取本机草稿；脏数据 / 隐私模式禁写一律当成「没有草稿」，不能因此打不开工作台 */
+function loadDraft(): DraftSnapshot | null {
+  try {
+    const raw = localStorage.getItem(draftKey())
+    if (!raw) return null
+    const o = JSON.parse(raw) as Partial<DraftSnapshot> | null
+    if (!o || o.v !== 1 || !Array.isArray(o.tabs)) return null
+    const list: DraftTab[] = []
+    for (const t of o.tabs.slice(0, DRAFT_MAX_TABS)) {
+      if (!t || typeof t.sql !== 'string') continue
+      list.push({
+        title: typeof t.title === 'string' && t.title.trim() ? t.title.slice(0, 40) : `查询 ${list.length + 1}`,
+        sql: t.sql.slice(0, DRAFT_MAX_SQL),
+        ds: typeof t.ds === 'string' ? t.ds : '',
+        tableName: typeof t.tableName === 'string' ? t.tableName : null,
+        autoGen: !!t.autoGen,
+      })
+    }
+    if (!list.length) return null
+    return {
+      v: 1,
+      savedAt: typeof o.savedAt === 'number' ? o.savedAt : 0,
+      active: typeof o.active === 'number' ? o.active : 0,
+      tabs: list,
+    }
+  } catch {
+    return null
+  }
+}
+
 /* ---------------- 编辑器多标签 ----------------
    ⚠️ 这段必须放在 `curDs` 之前：curDs 是「读取 activeTab.ds」的 computed，
    而 `watch(curDs)` 在 setup 阶段就会立即求值一次做依赖收集，
@@ -101,8 +170,16 @@ interface EditorTab {
   resTab?: ResultTab
 }
 let tabSeq = 1
-const tabs = reactive<EditorTab[]>([{ id: tabSeq, title: '查询 1', sql: DEMOS.select, ds: '' }])
-const activeTabId = ref(1)
+/** 上次未提交的编辑器现场：有草稿就恢复（标签 id 重新分配），没有才用示例 SQL 起一个标签页 */
+const restoredDraft = loadDraft()
+const tabs = reactive<EditorTab[]>(
+  restoredDraft
+    ? restoredDraft.tabs.map((t) => ({ ...t, id: ++tabSeq }))
+    : [{ id: tabSeq, title: '查询 1', sql: DEMOS.select, ds: '' }],
+)
+const activeTabId = ref(restoredDraft ? tabs[Math.min(restoredDraft.active, tabs.length - 1)].id : 1)
+/** 最近一次草稿写入时间（0 = 本机还没有草稿）；状态条据此显示「草稿已保存」 */
+const draftSavedAt = ref(restoredDraft?.savedAt ?? 0)
 
 const activeTab = computed(() => tabs.find((t) => t.id === activeTabId.value) || tabs[0])
 
@@ -677,6 +754,93 @@ function closeAllTabs() {
   closeTabMenu()
   toast('已关闭全部标签页')
 }
+
+/* ---------------- 草稿自动保存 ----------------
+ *
+ * 编辑（含增删标签、重命名、切库）后 500ms 防抖落盘；关闭 / 刷新页面前兜底 flush。
+ * 写失败（隐私模式 / 配额满）只影响「下次能不能恢复」，不影响当前使用。
+ */
+let draftTimer: number | undefined
+/**
+ * 执行「清除本机草稿」时的内容指纹。
+ *
+ * <p>清除后编辑器内容还在内存里，`beforeunload` / 卸载时的兜底保存会把同一份内容
+ * 又写回去，等于没清。这里比较指纹：内容没再变过就不回写；用户一编辑（内容变了）
+ * 就自动恢复「继续保存」的正常行为。
+ */
+let clearedFingerprint = ''
+
+function draftFingerprint(): string {
+  return JSON.stringify(tabs.map((t) => [t.title, t.sql, t.ds, t.tableName ?? null]))
+}
+
+function saveDraftNow() {
+  if (draftTimer) {
+    window.clearTimeout(draftTimer)
+    draftTimer = undefined
+  }
+  // 刚清除过草稿且内容未再编辑：不能回写
+  if (clearedFingerprint && draftFingerprint() === clearedFingerprint) return
+  clearedFingerprint = ''
+  try {
+    const snapshot: DraftSnapshot = {
+      v: 1,
+      savedAt: Date.now(),
+      active: Math.max(0, tabs.findIndex((t) => t.id === activeTabId.value)),
+      tabs: tabs.slice(0, DRAFT_MAX_TABS).map((t) => ({
+        title: t.title,
+        sql: t.sql.slice(0, DRAFT_MAX_SQL),
+        ds: t.ds,
+        tableName: t.tableName ?? null,
+        autoGen: !!t.autoGen,
+      })),
+    }
+    localStorage.setItem(draftKey(), JSON.stringify(snapshot))
+    draftSavedAt.value = snapshot.savedAt
+  } catch {
+    // 写不进去（配额满 / 隐私模式）不影响当前会话，只是下次打不开了而已
+  }
+}
+
+function scheduleSaveDraft() {
+  if (draftTimer) window.clearTimeout(draftTimer)
+  draftTimer = window.setTimeout(saveDraftNow, 500)
+}
+
+// 深监听：SQL 每个字符、标签增删 / 重命名、绑定库变化都会重置防抖计时
+watch([tabs, activeTabId], scheduleSaveDraft, { deep: true })
+
+function onBeforeUnloadDraft() {
+  saveDraftNow()
+}
+
+/**
+ * 清除本机草稿：只删 localStorage 记录，<b>不动当前编辑器内容</b>
+ * （继续编辑会重新自动保存）。给「不想让语句留在本机」留一个出口。
+ */
+function clearDraft() {
+  try {
+    localStorage.removeItem(draftKey())
+  } catch {
+    // ignore
+  }
+  if (draftTimer) {
+    window.clearTimeout(draftTimer)
+    draftTimer = undefined
+  }
+  clearedFingerprint = draftFingerprint()
+  draftSavedAt.value = 0
+  closeTabMenu()
+  toast('已清除本机保存的 SQL 草稿（编辑器内容不受影响，继续编辑会重新保存）')
+}
+
+/** 状态条上的草稿时间文案（MM-DD HH:mm） */
+const draftTimeText = computed(() => {
+  if (!draftSavedAt.value) return ''
+  const d = new Date(draftSavedAt.value)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+})
 
 /* ---- 重命名 ---- */
 const renameShow = ref(false)
@@ -2351,10 +2515,29 @@ onMounted(async () => {
   await refreshHistory()
   window.addEventListener('resize', onWinResize)
   window.addEventListener('keydown', onWindowKeydown)
+  // 关闭 / 刷新前把防抖窗口里还没落盘的最后一笔编辑写掉
+  window.addEventListener('beforeunload', onBeforeUnloadDraft)
   // 右键菜单：点页面任意位置关闭（菜单自身的点击已 stopPropagation）
   document.addEventListener('click', closeCtxMenu)
   document.addEventListener('click', closeTabMenu)
   document.addEventListener('click', closeTreeMenu)
+
+  // 恢复的不是空草稿才提示 —— 全是空标签页时默默恢复，不打扰
+  if (restoredDraft && restoredDraft.tabs.some((t) => t.sql.trim())) {
+    let when = ''
+    if (restoredDraft.savedAt) {
+      const d = new Date(restoredDraft.savedAt)
+      const p = (n: number) => String(n).padStart(2, '0')
+      when = `（保存于 ${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}）`
+    }
+    toast(`已恢复上次未提交的 ${restoredDraft.tabs.length} 个标签页${when}`, 'ok')
+  }
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', onBeforeUnloadDraft)
+  // 切模块（keep-alive 失活）/ 登出时不一定会触发 beforeunload，这里再兜底一次
+  saveDraftNow()
 })
 
 /**
@@ -2916,7 +3099,17 @@ async function reloadDatasources() {
           </template>
         </div>
 
-        <div class="res-status"><span class="dot"></span>{{ statusText }}</div>
+        <div class="res-status">
+          <span class="dot"></span>{{ statusText }}
+          <!-- 草稿态：告诉用户「未提交的语句已存在本机」，刷新 / 重启后可继续编辑 -->
+          <span
+            v-if="draftSavedAt"
+            class="draft-pill"
+            :title="`未提交审核的语句已保存在本机（不上传服务端），刷新 / 重启后可继续编辑。最近保存：${draftTimeText}；右键任意标签页可清除本机草稿`"
+          >
+            草稿已保存 {{ draftTimeText }}
+          </span>
+        </div>
       </div>
     </div>
 
@@ -2997,6 +3190,9 @@ async function reloadDatasources() {
         <div class="ctx-sep"></div>
         <div class="ctx-item" @click="closeOtherTabs(tabMenu.id)">关闭其他标签页</div>
         <div class="ctx-item" @click="closeAllTabs">关闭全部标签页</div>
+        <div class="ctx-sep"></div>
+        <!-- 语句可能含库表等敏感信息：给「不想留在本机」留一个出口 -->
+        <div class="ctx-item" @click="clearDraft">清除本机草稿（不清空编辑器）</div>
       </div>
     </Teleport>
 

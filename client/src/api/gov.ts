@@ -1,16 +1,19 @@
 /**
- * api/gov.ts · 指标口径台账（V15/V16，对应 `/api/v1/gov/metrics/*`）
+ * API/gov.ts · 口径台账（V15/V16 指标口径 + V22 计算参数，对应 `/api/v1/gov/*`）
  *
- * 契约见 `server/api/06-ops-gov.md` §2。台账是口径的单一可信源（SSOT）：
- *  - **V16 起新增/修改/删除一律交叉审核**：提交 `biz_type='CALIBER'` 工单，
- *    会签全通过后服务端自动落库 + 推 OM + 写 `audit_change_log`（字段级前后值），
- *    无人可免审（`governance` 只控制提交资格）；
- *  - 「同步状态」列展示 未同步(0) → 上传中(2) → 已同步(1) / 失败(3，可重推)。
+ * 契约见 `server/api/06-ops-gov.md` §2 / §3。口径台账拆分为两个**相互独立**的模块：
+ *  - 指标口径台账（`gov/metrics`）：SSOT，**V16 起新增/修改/删除一律交叉审核**
+ *    （`biz_type='CALIBER'` 工单），通过后自动落库 + 推 OM + 写审计（字段级前后值）；
+ *  - 计算参数台账（`gov/calc-params`，V22）：与指标口径平级，**不挂 metric_id、
+ *    不级联删除、不推 OM**；写操作同样走 `biz_type='CALC_PARAM'` 交叉审核，
+ *    审核人复用平台级口径审核池（`kind=CALIBER`）。
  *
- * OM 未配置（`INFOCENTER_OM_HOST` / `INFOCENTER_OM_TOKEN` 缺失）时推送静默跳过，
+ * 两个模块的写操作都**不直接落库**：`governance` 只控制模块可见与提交资格，无人可免审。
+ *
+ * OM 未配置（`INFOCENTER_OM_HOST` / `INFOCENTER_OM_TOKEN` 缺失）时指标推送静默跳过，
  * 状态恒为「未同步」，台账功能独立可用。
  *
- * ⚠️ 枚举字面值必须与 OM entity 严格一致（服务端强校验），前端下拉直接用本文件的字典。
+ * ⚠️ 指标枚举字面值必须与 OM entity 严格一致（服务端强校验），前端下拉直接用本文件的字典。
  */
 import { request } from './http'
 import type { PageResult } from './admin'
@@ -25,6 +28,8 @@ export interface GovMetric {
   businessAbbr?: string | null
   /** 指标描述（同步到 OM description） */
   metricDesc?: string | null
+  /** 业务描述（V19，如「海运入库行为」；仅台账展示，不推 OM） */
+  bizDesc?: string | null
   /** 来源库（未纳管时为空） */
   dsId?: number | null
   dbName?: string | null
@@ -214,6 +219,99 @@ export const metricTypeText = (v?: string | null): string =>
 export const unitText = (m: Pick<GovMetric, 'unit' | 'customUnit'>): string => {
   if (!m.unit) return '—'
   return m.unit === 'Other' ? m.customUnit || 'Other' : m.unit
+}
+
+/* =====================================================================
+ * 计算参数台账（V22 · 口径台账模块之二，对应 `/api/v1/gov/calc-params/*`）
+ *
+ * 与指标口径台账**相互独立**：不挂 metric_id、不级联删除、不推 OpenMetadata。
+ * 写操作（新增/修改/删除）一律建 `biz_type='CALC_PARAM'` 工单交叉审核，
+ * 审核人复用平台级口径审核池（`kind=CALIBER`），会签通过后服务端自动落库 + 留审计。
+ * ===================================================================== */
+
+/** 计算参数台账行（与后端 `GovCalcParam` 实体同构） */
+export interface GovCalcParam {
+  id?: number | null
+  /** 标题（第一个字段，必填 ≤200，一句话概括如「修改系数」「修改公式」） */
+  title: string
+  /** 参数名（UK，必填 ≤200） */
+  paramName: string
+  /** 核心业务场景（如「订单下载」） */
+  bizScene?: string | null
+  /** 业务描述（整体公式场景描述） */
+  bizDesc?: string | null
+  /** 需求方（部门或个人） */
+  requester?: string | null
+  /** 责任人（姓名/工号，邮件源头） */
+  owner?: string | null
+  /** 执行人（公式修改人） */
+  executor?: string | null
+  /** 数据源（可空 = 未纳管） */
+  dsId?: number | null
+  /** 存储位置（如 192.168.3.91） */
+  storageLocation?: string | null
+  /** 库名（如 dwd） */
+  dbName?: string | null
+  /** 来源表名（保存时服务端自动转小写） */
+  tableName?: string | null
+  /** 参数字段（修改参数的字段） */
+  paramField?: string | null
+  /** 公式（自由文本） */
+  formula?: string | null
+  updatedBy?: number | null
+  createdAt?: string | null
+  updatedAt?: string | null
+}
+
+export interface CalcParamListParams {
+  /** 责任人精确过滤 */
+  owner?: string
+  /** 执行人精确过滤 */
+  executor?: string
+  /** 标题 / 参数名 / 场景 / 描述模糊匹配 */
+  keyword?: string
+  page?: number
+  size?: number
+}
+
+export const calcParamApi = {
+  /** 分页检索（按 updatedAt 倒序） */
+  list(params: CalcParamListParams = {}): Promise<PageResult<GovCalcParam>> {
+    return request<PageResult<GovCalcParam>>(`/gov/calc-params${qs(params)}`)
+  },
+
+  detail(id: number): Promise<GovCalcParam> {
+    return request<GovCalcParam>(`/gov/calc-params/${id}`)
+  },
+
+  /** 审核人候选（复用平台级口径审核池，与 `/gov/metrics/auditors` 同数据） */
+  auditors(): Promise<GovMetricAuditorOption[]> {
+    return request<GovMetricAuditorOption[]>('/gov/calc-params/auditors')
+  },
+
+  /** 提交「新增计算参数」审核：不直接落库，会签通过后自动落库 */
+  applyCreate(param: GovCalcParam, auditorUserIds: number[]): Promise<TicketView> {
+    return request<TicketView>('/gov/calc-params/apply', {
+      method: 'POST',
+      body: { param, auditorUserIds },
+    })
+  },
+
+  /** 提交「修改计算参数」审核：工单通过后自动全字段更新 */
+  applyUpdate(id: number, param: GovCalcParam, auditorUserIds: number[]): Promise<TicketView> {
+    return request<TicketView>(`/gov/calc-params/${id}/apply`, {
+      method: 'PUT',
+      body: { param, auditorUserIds },
+    })
+  },
+
+  /** 提交「删除计算参数」审核：工单通过后自动删除 */
+  applyDelete(id: number, auditorUserIds: number[]): Promise<TicketView> {
+    return request<TicketView>(`/gov/calc-params/${id}/apply`, {
+      method: 'DELETE',
+      body: { auditorUserIds },
+    })
+  },
 }
 
 export default govApi

@@ -40,6 +40,14 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '指标口径台账', perms: ['governance'] },
       },
       {
+        // V22：口径台账模块之二（与指标口径相互独立），写操作同样走交叉审核。
+        // 侧边栏不单独入口——它是「口径台账」页内 tab（见 components/GovLedgerTabs.vue）。
+        path: 'gov/calc-params',
+        name: 'gov-calc-params',
+        component: () => import('@/views/gov/CalcParamView.vue'),
+        meta: { title: '计算参数台账', perms: ['governance'] },
+      },
+      {
         path: 'admin',
         name: 'admin',
         component: () => import('@/views/AdminView.vue'),

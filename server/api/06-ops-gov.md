@@ -294,7 +294,7 @@ POST /gov/metrics/apply（或 PUT /{id}/apply、DELETE /{id}/apply，提交人 =
 - payload `before` / `target` 存**全量快照**——审计页可做字段级「变更前 → 变更后」对比
 - 审计 action：`CALC_PARAM_CREATE` / `CALC_PARAM_CHANGE` / `CALC_PARAM_DELETE`（`biz_type='CALC_PARAM'`，审计页「功能模块」筛选自动多一项）
 
-**错误码**：`40301` 无 `governance` 权限；`40901` 指标 / 数据源不存在；`42201` 标题或参数名缺失超长 / 已存在 / 未勾审核人 / 审核人不在口径审核池或含本人。
+**错误码**：`40301` 无 `governance` 权限；`40901` 计算参数 / 数据源不存在；`42201` 标题或参数名缺失超长 / 已存在 / 未勾审核人 / 审核人不在口径审核池或含本人。
 
 ### 3.6 与指标口径台账的边界（重要）
 

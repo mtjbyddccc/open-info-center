@@ -171,6 +171,8 @@
 .res-body{flex:1;overflow:auto;min-height:0}
 .res-status{flex:none;display:flex;align-items:center;gap:14px;padding:5px 12px;border-top:1px solid var(--border);background:#fafbfc;color:var(--text-3);font-size:12px}
 .res-status .dot{width:7px;height:7px;border-radius:50%;background:var(--green)}
+/* 草稿态胶囊：未提交审核的语句已保存在本机（见 WorkbenchView 的 loadDraft/saveDraftNow） */
+.res-status .draft-pill{padding:1px 8px;border-radius:4px;font-size:11px;line-height:16px;color:var(--blue);background:var(--blue-bg);cursor:default}
 .msg-log{padding:10px 14px;font:12px/1.9 var(--mono);color:var(--text-2);white-space:pre-wrap}
 .msg-log .t{color:var(--text-3)}
 

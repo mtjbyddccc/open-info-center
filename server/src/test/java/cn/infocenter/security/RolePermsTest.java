@@ -33,10 +33,10 @@ class RolePermsTest {
     }
 
     @Test
-    @DisplayName("ADMIN 拥有全部 11 个权限点")
+    @DisplayName("ADMIN 拥有全部 13 个权限点")
     void adminHasAllPerms() {
         Set<String> perms = RolePerms.permsOf(List.of("ADMIN"));
-        assertEquals(11, perms.size());
+        assertEquals(13, perms.size());
         assertEquals(Set.copyOf(ClientPerms.ALL), perms);
     }
 
@@ -59,9 +59,9 @@ class RolePermsTest {
     }
 
     @Test
-    @DisplayName("权限点短码共 11 个且互不重复")
+    @DisplayName("权限点短码共 13 个且互不重复")
     void permCodesAreUnique() {
-        assertEquals(11, ClientPerms.ALL.size());
-        assertEquals(11, Set.copyOf(ClientPerms.ALL).size());
+        assertEquals(13, ClientPerms.ALL.size());
+        assertEquals(13, Set.copyOf(ClientPerms.ALL).size());
     }
 }

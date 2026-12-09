@@ -151,8 +151,18 @@ function onDsChange() {
 const loading = ref(false)
 const error = ref('')
 
+/**
+ * 变更日志行 + 前端派生的「变更类型」标记。
+ *
+ * <p>分类（category）只是事件大类，分不出「哪个功能模块产生的」：
+ * 工单流转里混着 SQL 工作台的变更工单、口径台账 / 计算参数的口径审核、运维审计的报备；
+ * 口径与计算参数落库又都记在 DATASOURCE 大类下（action=METRIC_* / CALC_PARAM_*）。
+ * 因此在加载时一次性算出 changeType，表格直接渲染，不在模板里反复判定。
+ */
+type ChangeLogRow = ChangeLogItem & { changeType: { t: string; c: string } | null }
+
 const queryRows = ref<QueryLogItem[]>([])
-const changeRows = ref<ChangeLogItem[]>([])
+const changeRows = ref<ChangeLogRow[]>([])
 const exportRows = ref<ExportLogItem[]>([])
 
 const total = ref(0)
@@ -204,7 +214,7 @@ async function load() {
         category: fCategory.value || undefined,
         bizNo: fKeyword.value.trim() || undefined,
       })
-      changeRows.value = r.records
+      changeRows.value = r.records.map((row) => ({ ...row, changeType: changeTypeOf(row) }))
       total.value = r.total
     } else {
       const r = await auditApi.exportLogs({ ...common, dsId, tableName })
@@ -289,6 +299,42 @@ function actionClass(category?: string | null, action?: string): string {
 }
 
 const categoryTxt = (c?: string | null) => (c ? (CATEGORY_OPTIONS.find((o) => o.v === c)?.t || c) : '—')
+
+/**
+ * 变更类型 = 这条留痕由哪个功能模块产生（与左侧菜单口径一致）。
+ *
+ * 判定顺序：工单业务类型 → action 前缀 → 分类大类，返回 null 表示没有模块归属（登录会话）。
+ * - TICKET 行带 `ticketBizType` 快照（服务端对历史行还会回查工单兜底）；
+ * - 口径 / 计算参数的自动落库记在 DATASOURCE 大类下，只能按 action 前缀（METRIC_ / CALC_PARAM_）识别；
+ * - 其余 PERMISSION / GRANT / DATASOURCE / POLICY / AUDITOR 均出自「系统管理」页。
+ */
+const CHANGE_TYPE_OF_BIZ: Record<string, { t: string; c: string }> = {
+  CHANGE: { t: 'SQL 工作台', c: 'blue' },
+  EXPORT: { t: '导出审批', c: 'green' },
+  OPS: { t: '运维审计', c: 'amber' },
+  CALIBER: { t: '口径台账', c: 'purple' },
+  CALC_PARAM: { t: '计算参数', c: 'purple' },
+}
+
+function changeTypeOf(l: ChangeLogItem): { t: string; c: string } | null {
+  if (l.category === 'TICKET') {
+    // 工单被删且快照为 NULL 的历史行无法判定模块，宁可不显示也不猜
+    return (l.ticketBizType && CHANGE_TYPE_OF_BIZ[l.ticketBizType]) || null
+  }
+  const action = l.action || ''
+  if (action.startsWith('METRIC_')) return { t: '口径台账', c: 'purple' }
+  if (action.startsWith('CALC_PARAM_')) return { t: '计算参数', c: 'purple' }
+  if (
+    l.category === 'PERMISSION' ||
+    l.category === 'GRANT' ||
+    l.category === 'DATASOURCE' ||
+    l.category === 'POLICY' ||
+    l.category === 'AUDITOR'
+  ) {
+    return { t: '系统管理', c: 'gray' }
+  }
+  return null
+}
 
 /* ---------------- 工单语句明细弹窗 ---------------- */
 /**
@@ -380,6 +426,57 @@ const caliberDiff = computed(() => {
   const b = before || {}
   const a = after || {}
   return CALIBER_FIELDS.map(([key, label]) => ({
+    key,
+    label,
+    from: caliberVal(key, b[key]),
+    to: caliberVal(key, a[key]),
+  })).filter((r) => (op === 'DELETE' ? r.from !== '—' : op === 'CREATE' ? r.to !== '—' : r.from !== '—' || r.to !== '—'))
+})
+
+/* ---------------- CALC_PARAM（V22 计算参数）工单内容弹窗 ---------------- */
+/**
+ * 计算参数审核工单（`ticketBizType='CALC_PARAM'`）同样没有 ticket_sql 行，
+ * 内容在 `ticket.ops_payload`（`op / paramName / before / target / deleteSnapshot`）。
+ * 与指标口径分开一套字段，避免「指标字段表印在计算参数弹窗里」。
+ */
+const calcParamShow = ref(false)
+const calcParamRow = ref<ChangeLogItem | null>(null)
+
+function openCalcParam(l: ChangeLogItem) {
+  calcParamRow.value = l
+  calcParamShow.value = true
+}
+
+const CALC_PARAM_FIELDS: [string, string][] = [
+  ['title', '标题'],
+  ['paramName', '参数名'],
+  ['bizScene', '核心业务场景'],
+  ['bizDesc', '业务描述'],
+  ['requester', '需求方'],
+  ['owner', '责任人'],
+  ['executor', '执行人'],
+  ['dsId', '数据源 ID'],
+  ['storageLocation', '存储位置'],
+  ['dbName', '库名'],
+  ['tableName', '表名'],
+  ['paramField', '参数字段'],
+  ['formula', '公式'],
+]
+
+const CALC_PARAM_OP_TEXT: Record<string, string> = {
+  CREATE: '新增计算参数',
+  UPDATE: '修改计算参数',
+  DELETE: '删除计算参数',
+}
+
+const calcParamDiff = computed(() => {
+  const p = (calcParamRow.value?.payload || {}) as Record<string, unknown>
+  const op = String(p.op || '')
+  const before = (op === 'DELETE' ? p.deleteSnapshot || p.before : p.before) as Record<string, unknown> | null
+  const after = (op === 'DELETE' ? null : p.target || p.after) as Record<string, unknown> | null
+  const b = before || {}
+  const a = after || {}
+  return CALC_PARAM_FIELDS.map(([key, label]) => ({
     key,
     label,
     from: caliberVal(key, b[key]),
@@ -536,7 +633,7 @@ const caliberDiff = computed(() => {
           <thead>
             <tr>
               <th style="min-width: 140px">发生时间</th>
-              <th>分类</th>
+              <th>分类 / 变更类型</th>
               <th>动作</th>
               <th>人员</th>
               <th>角色</th>
@@ -550,7 +647,18 @@ const caliberDiff = computed(() => {
           <tbody>
             <tr v-for="l in changeRows" :key="l.id">
               <td class="num nowrap">{{ l.eventTime }}</td>
-              <td class="nowrap">{{ categoryTxt(l.category) }}</td>
+              <!-- 分类只是事件大类；第二行「变更类型」回答这条留痕来自哪个功能模块（工作台/口径台账/运维审计/系统管理） -->
+              <td class="nowrap">
+                <div>{{ categoryTxt(l.category) }}</div>
+                <span
+                  v-if="l.changeType"
+                  class="badge"
+                  :class="'b-' + l.changeType.c"
+                  style="font-size: 11px; line-height: 16px; margin-top: 2px"
+                >
+                  {{ l.changeType.t }}
+                </span>
+              </td>
               <td class="nowrap">
                 <span class="badge" :class="actionClass(l.category, l.action)">{{ l.action }}</span>
               </td>
@@ -583,6 +691,13 @@ const caliberDiff = computed(() => {
                   @click="openCaliber(l)"
                 >
                   查看口径
+                </button>
+                <button
+                  v-else-if="l.ticketBizType === 'CALC_PARAM'"
+                  class="btn btn-sm sql-text-btn"
+                  @click="openCalcParam(l)"
+                >
+                  查看计算参数
                 </button>
                 <button v-else-if="l.ticketBizType === 'OPS'" class="btn btn-sm sql-text-btn" @click="openOps(l)">
                   查看报备
@@ -792,6 +907,61 @@ const caliberDiff = computed(() => {
       </template>
       <template #footer>
         <button class="btn" @click="opsShow = false">关闭</button>
+      </template>
+    </AppModal>
+
+    <!-- 计算参数审核内容（V22）：字段级「变更前 → 变更后」 -->
+    <AppModal :show="calcParamShow" wide title="计算参数审核内容" @close="calcParamShow = false">
+      <template v-if="calcParamRow">
+        <div class="meta" style="display: flex; flex-wrap: wrap; gap: 10px; font-size: 12.5px; margin-bottom: 10px">
+          <span>工单：<b style="font-family: var(--mono)">{{ calcParamRow.bizNo || '—' }}</b></span>
+          <span>
+            动作：
+            <span class="badge" :class="actionClass(calcParamRow.category, calcParamRow.action)">
+              {{ calcParamRow.action }}
+            </span>
+          </span>
+          <span>人员：<b>{{ calcParamRow.userName || '—' }}</b></span>
+          <span>时间：{{ calcParamRow.eventTime }}</span>
+          <span>
+            操作类型：
+            <b>
+              {{ CALC_PARAM_OP_TEXT[String(calcParamRow.payload?.op || '')] || calcParamRow.payload?.op || '—' }}
+            </b>
+          </span>
+          <span v-if="calcParamRow.payload?.paramTitle || calcParamRow.payload?.paramName">
+            参数：<b>{{ calcParamRow.payload?.paramTitle || calcParamRow.payload?.paramName }}</b>
+          </span>
+        </div>
+        <div v-if="!calcParamRow.payload" class="loading-cell">该工单没有计算参数快照（历史数据或工单已删除）</div>
+        <table v-else class="table">
+          <thead>
+            <tr>
+              <th style="width: 170px">字段</th>
+              <th>变更前</th>
+              <th>变更后</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in calcParamDiff" :key="r.key">
+              <td class="nowrap" style="color: var(--text-2)">{{ r.label }}</td>
+              <td class="wrap" style="font-size: 12px; color: var(--red); max-width: 300px">{{ r.from }}</td>
+              <td
+                class="wrap"
+                style="font-size: 12px; max-width: 300px"
+                :style="r.from !== r.to ? 'color: var(--green)' : 'color: var(--text-2)'"
+              >
+                {{ r.to }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div style="color: var(--text-3); font-size: 11.5px; margin-top: 6px">
+          快照取自工单申请时的 payload；计算参数台账在会签全部通过后才落库（与指标口径相互独立，不推 OpenMetadata）。
+        </div>
+      </template>
+      <template #footer>
+        <button class="btn" @click="calcParamShow = false">关闭</button>
       </template>
     </AppModal>
   </section>

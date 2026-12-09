@@ -79,10 +79,14 @@ const myApprover = computed(() => {
 const canApprove = computed(
   () => !!t.value && t.value.status === 'PENDING' && myApprover.value?.status === 'PENDING',
 )
-/** 运维报备（OPS）/ 口径审核（CALIBER）没有执行环节：审批通过即完成，不能再点「立即执行」 */
+/**
+ * 运维报备（OPS）/ 口径审核（CALIBER）/ 计算参数审核（CALC_PARAM）没有执行环节：
+ * 审批通过即完成，不能再点「立即执行」。
+ */
 const isOps = computed(() => t.value?.bizType === 'OPS')
 const isCaliber = computed(() => t.value?.bizType === 'CALIBER')
-const isAuditOnly = computed(() => isOps.value || isCaliber.value)
+const isCalcParam = computed(() => t.value?.bizType === 'CALC_PARAM')
+const isAuditOnly = computed(() => isOps.value || isCaliber.value || isCalcParam.value)
 /** 待执行（APPROVED）可执行；执行失败（FAILED）允许提交人直接重试，无需重新审批 */
 const canExecute = computed(
   () => !!t.value && !isAuditOnly.value && ['APPROVED', 'FAILED'].includes(t.value.status) && isSubmitter.value,
@@ -99,21 +103,21 @@ const statusOf = (s?: string | null) => (s && TICKET_STATUS[s]) || { t: s || '�
 /**
  * 状态展示。
  *
- * <p>OPS 报备审批通过 = 已归档留痕；CALIBER 口径审核通过 = 已自动落库生效——
- * 两者都没有「待执行」环节，沿用通用 APPROVED 文案会让人以为还需要点执行。
+ * <p>OPS 报备审批通过 = 已归档留痕；CALIBER / CALC_PARAM 审批通过 = 已自动落库生效——
+ * 三者都没有「待执行」环节，沿用通用 APPROVED 文案会让人以为还需要点执行。
  */
 const statusBadge = computed(() => {
   if (t.value?.status === 'APPROVED') {
     if (isOps.value) return { t: '已归档', c: 'green' }
-    if (isCaliber.value) return { t: '已生效', c: 'green' }
+    if (isCaliber.value || isCalcParam.value) return { t: '已生效', c: 'green' }
   }
   return statusOf(t.value?.status)
 })
-/** 流转记录里的状态文案：OPS / CALIBER 审批通过就是终态，不能显示成「待执行」 */
+/** 流转记录里的状态文案：OPS / CALIBER / CALC_PARAM 审批通过就是终态，不能显示成「待执行」 */
 const flowStatusOf = (s?: string | null) => {
   if (s === 'APPROVED') {
     if (isOps.value) return { t: '已归档', c: 'green' }
-    if (isCaliber.value) return { t: '已生效', c: 'green' }
+    if (isCaliber.value || isCalcParam.value) return { t: '已生效', c: 'green' }
   }
   return statusOf(s)
 }
@@ -282,6 +286,13 @@ async function doRevoke() {
             口径审核工单<b>没有执行环节</b>，无需点击执行。
           </div>
         </div>
+        <div v-else-if="t.status === 'APPROVED' && isCalcParam" class="hit-strip hit" style="margin-bottom: 0">
+          <span class="ic">✓</span>
+          <div>
+            审核已全部通过，本次计算参数已<b>自动落库生效</b>（新增 / 修改 / 删除已作用于台账）。
+            计算参数审核工单<b>没有执行环节</b>，无需点击执行。
+          </div>
+        </div>
         <div v-else-if="t.status === 'APPROVED'" class="hit-strip hit" style="margin-bottom: 0">
           <span class="ic">✓</span>
           <div>
@@ -324,13 +335,27 @@ async function doRevoke() {
                 变更明细：{{ t.reason || '—' }}
               </div>
             </div>
+            <!-- 计算参数审核（CALC_PARAM，V22）：与指标口径同构，但不推 OM -->
+            <div v-else-if="isCalcParam" class="card">
+              <div class="card-title">计算参数交叉审核 <span class="sub">通过后自动落库，无执行环节</span></div>
+              <div class="card-body" style="font-size: 12.5px; line-height: 1.7; color: var(--text-2)">
+                本条为计算参数审核工单（新增 / 修改 / 删除）。审批通过后服务端自动写入计算参数台账
+                并写字段级审计（不推 OpenMetadata）；驳回则数据不变。
+                变更明细：{{ t.reason || '—' }}
+              </div>
+            </div>
             <div v-else class="card">
               <div class="card-title">
                 变更 SQL
                 <span class="sub">共 {{ t.sqls.length }} 条 · 服务端逐条执行并回填影响行数</span>
               </div>
               <div class="card-body">
-                <div v-for="s in t.sqls" :key="s.seqNo" class="sql-item">
+                <div
+                  v-for="s in t.sqls"
+                  :key="s.seqNo"
+                  class="sql-item"
+                  :class="{ failed: s.execStatus === 'FAILED', skipped: s.execStatus === 'SKIPPED' }"
+                >
                   <div class="hd">
                     <span class="badge b-blue">{{ s.statementType }}</span>
                     <span class="badge" :class="'b-' + classOf(s.stmtClass).c">{{ classOf(s.stmtClass).t }}</span>
@@ -354,11 +379,14 @@ async function doRevoke() {
                     :title="`完整 SQL · 第 ${s.seqNo} 条`"
                     :meta="`${s.statementType} · 表 ${s.targetTable || '—'} · ${execOf(s.execStatus).t}`"
                   />
-                  <div v-if="s.stmtTemplate" style="font-size: 11.5px; color: var(--text-3); margin-top: 4px">
-                    模板：<code>{{ s.stmtTemplate }}</code>
-                  </div>
-                  <div v-if="s.errorMsg" style="font-size: 12px; color: var(--red); margin-top: 4px">
-                    {{ s.errorCode }} · {{ s.errorMsg }}
+                  <!-- 执行失败 / 未执行：错误码与全文单独成块；语句模板不再展示（对使用者无意义） -->
+                  <div v-if="s.errorMsg" class="sql-error" :class="{ skipped: s.execStatus === 'SKIPPED' }">
+                    <div class="sql-error-hd">
+                      <span class="ic">!</span>
+                      <span>{{ s.execStatus === 'SKIPPED' ? '未执行' : '执行失败' }}</span>
+                      <code v-if="s.errorCode">{{ s.errorCode }}</code>
+                    </div>
+                    <div class="sql-error-msg">{{ s.errorMsg }}</div>
                   </div>
                 </div>
               </div>
@@ -494,6 +522,9 @@ async function doRevoke() {
                   <template v-else-if="isCaliber">
                     会签规则：须全部通过才自动落库；任一驳回即终态，其余审核人转为已跳过。
                   </template>
+                  <template v-else-if="isCalcParam">
+                    会签规则：须全部通过才自动落库；任一驳回即终态，其余审核人转为已跳过。
+                  </template>
                   <template v-else>
                     会签规则：须全部通过才进入「待执行」；任一驳回即终态，其余审核人转为已跳过。
                   </template>
@@ -514,6 +545,7 @@ async function doRevoke() {
         <span class="badge" :class="'b-' + classOf(t.stmtClass).c">{{ classOf(t.stmtClass).t }}</span>
         <template v-if="isOps">运维操作报备 · 审批通过即归档留痕</template>
         <template v-else-if="isCaliber">指标口径审核 · 通过后自动落库并推 OM</template>
+        <template v-else-if="isCalcParam">计算参数审核 · 通过后自动落库（不推 OM）</template>
         <template v-else>共 {{ t.sqls.length }} 条语句</template>
       </div>
       <div class="field" style="margin-bottom: 8px">
@@ -533,6 +565,7 @@ async function doRevoke() {
         会签模式：须<b>全部</b>审核人通过；<b>任一驳回即终态</b>。
         <template v-if="isOps">审批通过后自动归档到运维留痕，<b>无执行环节</b>。</template>
         <template v-else-if="isCaliber">审批通过后自动落库并推送 OpenMetadata，<b>无执行环节</b>。</template>
+        <template v-else-if="isCalcParam">审批通过后自动落库到计算参数台账，<b>无执行环节</b>。</template>
         <template v-else>全部通过后工单进入「待执行」，由提交人在客户端点击执行。</template>
       </div>
       <template #footer>
@@ -570,3 +603,85 @@ async function doRevoke() {
     />
   </section>
 </template>
+
+<style scoped>
+/* 失败语句：红色边线 + 浅红表头，和正常语句拉开区分 */
+.sql-item.failed {
+  border-color: #f0bcbc;
+}
+.sql-item.failed .hd {
+  background: #fdf4f4;
+  border-bottom-color: #f0c8c8;
+}
+/* 因前序失败被跳过：中性灰，不跟着标红 */
+.sql-item.skipped {
+  border-color: #e2e5e9;
+}
+.sql-item.skipped .hd {
+  background: #fafbfc;
+}
+
+/* 执行失败：错误码 + 错误全文单独成块（替换原来与模板混排的一行文本） */
+.sql-error {
+  margin: 8px 10px 10px;
+  padding: 8px 10px;
+  border: 1px solid #f0c8c8;
+  border-radius: 6px;
+  background: var(--red-bg);
+}
+.sql-error-hd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--red);
+}
+.sql-error-hd .ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--red);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  flex: none;
+}
+.sql-error-hd code {
+  padding: 0 5px;
+  border: 1px solid #f0c8c8;
+  border-radius: 4px;
+  background: #fff;
+  font: 11.5px var(--mono);
+  color: var(--red);
+}
+.sql-error-msg {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: #992c2c;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+/* 未执行（SKIPPED）：中性灰，避免与真正的执行错误混淆 */
+.sql-error.skipped {
+  border-color: #e2e5e9;
+  background: #f9fafb;
+}
+.sql-error.skipped .sql-error-hd {
+  color: var(--text-2);
+}
+.sql-error.skipped .sql-error-hd .ic {
+  background: #9aa4b2;
+}
+.sql-error.skipped .sql-error-hd code {
+  border-color: #e2e5e9;
+  color: var(--text-2);
+}
+.sql-error.skipped .sql-error-msg {
+  color: var(--text-2);
+}
+</style>

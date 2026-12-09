@@ -295,9 +295,12 @@ public final class SqlAssessor {
                     continue;
                 }
                 // 删列：type 含 DROP 且有列名；改类型：colDataTypeList 非空（MODIFY/CHANGE 语法）
-                // getAction 返回类型在 4.6 为非常量字符串包装，直接用子句文本做稳健匹配
+                // getAction 返回类型在 4.6 为非常量字符串包装，直接用子句文本做稳健匹配。
+                // 列名取 getColumnName()：jsqlparser 4.6 对 DROP COLUMN 不填 getColOldName()（那是
+                // CHANGE/ALTER COLUMN 的旧列名），只查旧名会把「删列」漏判成非破坏性。
                 String op = ae.toString().toUpperCase(Locale.ROOT);
-                boolean dropColumn = op.contains("DROP") && ae.getColOldName() != null;
+                boolean dropColumn = op.contains("DROP")
+                        && (ae.getColumnName() != null || ae.getColOldName() != null);
                 boolean modifyType = ae.getColDataTypeList() != null && !ae.getColDataTypeList().isEmpty()
                         && (op.contains("MODIFY") || op.contains("CHANGE"));
                 if (dropColumn || modifyType) {

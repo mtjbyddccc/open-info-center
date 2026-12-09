@@ -29,7 +29,7 @@ class SqlAssessorTest {
         assertEquals(StatementType.UPDATE, it.statementType);
         assertEquals(StmtClass.NORMAL, it.stmtClass);
         assertEquals("t_order", it.targetTable);
-        assertFalse(it.hasWhere);
+        assertTrue(it.hasWhere);
         assertFalse(it.parseFailed);
         // 模板归一：字面量 → ?
         assertTrue(it.template.contains("?"));

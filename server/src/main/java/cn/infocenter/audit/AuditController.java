@@ -246,7 +246,7 @@ public class AuditController {
         Map<Long, String> tiers = tiersOf(rows.stream().map(AuditChangeLog::getDsId).toList());
         // 工单类日志附带语句明细：审计页要能直接看到「这次审批/执行的到底是哪几条 SQL」
         Map<Long, List<Map<String, Object>>> sqlsByTicket = ticketSqlsOf(rows);
-        // OPS/CALIBER 工单日志附带申请内容：运维报备的 opSql、口径审核的 before/after 快照
+        // OPS/CALIBER/CALC_PARAM 工单日志附带申请内容：运维报备的 opSql、口径/计算参数审核的 before/after 快照
         // —— 与 CHANGE 工单的 sqls 对应，审计页可不跳工单详情直接看内容
         Map<Long, TicketContent> contentsByTicket = ticketContentsOf(rows);
         List<Map<String, Object>> records = new ArrayList<>(rows.size());
@@ -284,8 +284,9 @@ public class AuditController {
             if (r.getTicketBizType() == null && content != null && content.bizType() != null) {
                 m.put("ticketBizType", content.bizType().name());
             }
-            // OPS/CALIBER 工单带 payload（ops_payload 解析后的 JSON 对象）：
-            // OPS 含 opTitle/opDesc/opSql/opTime 等；CALIBER 含 op/before/after（指标前后快照）。
+            // OPS/CALIBER/CALC_PARAM 工单带 payload（ops_payload 解析后的 JSON 对象）：
+            // OPS 含 opTitle/opDesc/opSql/opTime 等；CALIBER 含 op/before/after（指标前后快照）；
+            // CALC_PARAM 含 op/before/target/deleteSnapshot（计算参数字段级前后快照，V22）。
             // 历史无 payload 或工单已删时字段缺失，前端显示「无内容」
             if (content != null && content.payload() != null) {
                 m.put("payload", content.payload());
@@ -301,11 +302,12 @@ public class AuditController {
     /**
      * 批量取本页工单类日志对应的「工单业务类型 + 申请内容」。
      *
-     * <p>CHANGE 工单的内容看 {@code sqls}（ticket_sql 逐条语句）；OPS / CALIBER 工单没有
+     * <p>CHANGE 工单的内容看 {@code sqls}（ticket_sql 逐条语句）；OPS / CALIBER / CALC_PARAM 工单没有
      * {@code ticket_sql} 行，内容都在 {@code ops_payload}：
      * <ul>
      *   <li>OPS（运维报备）：{@code opTitle / opDesc / opSql（操作 SQL）/ opTime / relatedTickets / ip}；</li>
-     *   <li>CALIBER（口径审核）：{@code op（CREATE/UPDATE/DELETE）/ before / after（指标字段级前后快照）}。</li>
+     *   <li>CALIBER（口径审核）：{@code op（CREATE/UPDATE/DELETE）/ before / after（指标字段级前后快照）}；</li>
+     *   <li>CALC_PARAM（计算参数审核，V22）：{@code op / before / target / deleteSnapshot（参数字段级前后快照）}。</li>
      * </ul>
      *
      * <p><b>为什么要回查工单</b>：{@code audit_change_log.ticket_biz_type} 是 V20 才加的列，
@@ -327,7 +329,9 @@ public class AuditController {
         Map<Long, TicketContent> out = new HashMap<>();
         for (Ticket t : tickets) {
             Object payload = null;
-            if (t.getBizType() == TicketBizType.OPS || t.getBizType() == TicketBizType.CALIBER) {
+            if (t.getBizType() == TicketBizType.OPS
+                    || t.getBizType() == TicketBizType.CALIBER
+                    || t.getBizType() == TicketBizType.CALC_PARAM) {
                 payload = parseJsonOrNull(t.getOpsPayload());
             }
             out.put(t.getId(), new TicketContent(t.getBizType(), payload));
@@ -335,7 +339,7 @@ public class AuditController {
         return out;
     }
 
-    /** 工单内容载体：业务类型 + 申请内容（仅 OPS / CALIBER 有 payload） */
+    /** 工单内容载体：业务类型 + 申请内容（仅 OPS / CALIBER / CALC_PARAM 有 payload） */
     private record TicketContent(TicketBizType bizType, Object payload) {
     }
 

@@ -45,6 +45,8 @@ const activeName = computed(() => {
   const p = router.currentRoute.value.path
   if (p.startsWith('/tickets')) return 'tickets'
   if (p.startsWith('/grants')) return 'my-grants'
+  // 口径台账内部两个页签（指标口径 / 计算参数）共用同一个侧边栏入口
+  if (p.startsWith('/gov/')) return 'gov-metrics'
   return router.currentRoute.value.name as string
 })
 
