@@ -51,7 +51,7 @@
 .nav-item.on{color:#fff;background:var(--side-active);border-left-color:#7ba4ff}
 .nav-item .badge{margin-left:auto}
 .nav-item .badge.b-red{color:#fff;background:var(--red)}
-.side-foot{padding:12px 14px;border-top:1px solid rgba(255,255,255,.08);color:#61708a;font-size:11px;line-height:1.9}
+.side-foot{padding:12px 0px;border-top:1px solid rgba(255,255,255,.08);color:#61708a;font-size:11px;line-height:1.9}
 .side-foot i{display:inline-block;width:6px;height:6px;border-radius:50%;background:#3fa272;margin-right:5px}
 
 /* ---------- 侧边栏收起（只留图标） ----------

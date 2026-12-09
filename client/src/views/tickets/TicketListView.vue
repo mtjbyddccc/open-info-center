@@ -170,10 +170,7 @@ function open(no: string) {
       <button class="btn btn-primary" @click="router.push({ name: 'ticket-new' })">＋ 新建工单</button>
     </div>
 
-    <div
-      class="tabs"
-      style="background: #fff; border: 1px solid var(--border); border-radius: 6px 6px 0 0; margin-bottom: -1px"
-    >
+    <div class="tabs audit-tabs">
       <div class="tab" :class="{ on: scope === 'mine' }" @click="scope = 'mine'">我提交的</div>
       <div
         class="tab"

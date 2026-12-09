@@ -498,20 +498,20 @@ const calcParamDiff = computed(() => {
 
     <div class="stat-row">
       <div class="stat-card c-blue">
-        <div class="v">{{ tab === 'query' ? total : '—' }}</div>
+        <div class="v" :class="{ empty: tab !== 'query' }">{{ tab === 'query' ? total : '—' }}</div>
         <div class="k">查询记录（符合条件）</div>
       </div>
       <div class="stat-card c-purple">
-        <div class="v">{{ tab === 'change' ? total : '—' }}</div>
+        <div class="v" :class="{ empty: tab !== 'change' }">{{ tab === 'change' ? total : '—' }}</div>
         <div class="k">变更与授权记录</div>
       </div>
       <div class="stat-card c-amber">
-        <div class="v">{{ tab === 'export' ? total : '—' }}</div>
+        <div class="v" :class="{ empty: tab !== 'export' }">{{ tab === 'export' ? total : '—' }}</div>
         <div class="k">导出事件</div>
       </div>
     </div>
 
-    <div class="tabs" style="background: #fff; border: 1px solid var(--border); border-radius: 6px 6px 0 0; margin-bottom: -1px">
+    <div class="tabs audit-tabs">
       <div v-for="t in TABS" :key="t.key" class="tab" :class="{ on: tab === t.key }" @click="tab = t.key">
         {{ t.label }}
       </div>

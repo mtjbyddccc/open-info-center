@@ -259,8 +259,7 @@ async function submitApply() {
 
     <div
       v-if="canSeeAll"
-      class="tabs"
-      style="background: #fff; border: 1px solid var(--border); border-radius: 6px 6px 0 0; margin-bottom: -1px"
+      class="tabs audit-tabs"
     >
       <div class="tab" :class="{ on: scope === 'all' }" @click="onScopeChange('all')">全部留痕</div>
       <div class="tab" :class="{ on: scope === 'mine' }" @click="onScopeChange('mine')">我的报备</div>

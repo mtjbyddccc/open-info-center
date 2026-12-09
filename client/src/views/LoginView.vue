@@ -2,11 +2,13 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { useTheme } from '@/composables/useTheme'
 import { toast } from '@/composables/useToast'
 import { API_BASE, CLIENT_VERSION } from '@/api/config'
 
 const router = useRouter()
 const auth = useAuthStore()
+const { theme, toggleTheme } = useTheme()
 
 /** 登录名（= 旧系统 sys_user.username，唯一登录键） */
 const username = ref('')
@@ -50,6 +52,22 @@ onMounted(() => {
 <template>
   <div id="pg-login">
     <div class="auth-card">
+      <button
+        class="auth-theme"
+        type="button"
+        :title="theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
+        :aria-label="theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
+        @click="toggleTheme"
+      >
+        <svg v-if="theme === 'dark'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="4.2" />
+          <path d="M12 2.5v2M12 19.5v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M2.5 12h2M19.5 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4" />
+        </svg>
+        <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z" />
+        </svg>
+      </button>
+
       <!-- 品牌 -->
       <div class="auth-head">
         <div class="auth-logo">DB</div>
