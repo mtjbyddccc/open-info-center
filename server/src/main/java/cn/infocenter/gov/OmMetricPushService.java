@@ -1,5 +1,6 @@
 package cn.infocenter.gov;
 
+import cn.infocenter.config.InfocenterProperties;
 import cn.infocenter.domain.entity.GovMetric;
 import cn.infocenter.mapper.GovMetricMapper;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -13,38 +14,37 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
 import java.net.URI;
-import java.time.Duration;
-import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.Set;
 
 /**
- * OpenMetadata Metric 推送器（需求 11 · 口径审计，V15）。
+ * OpenMetadata Metric 推送器（需求 11 · 口径审计，V15；2026-12-09 起正式启用）。
  *
  * <p><b>字段映射严格对齐</b> {@code om_metrics/fds/pusher.py}（Python SDK 版）：
  * <ul>
  *   <li>{@code POST {host}/api/v1/metrics}（create_or_update 语义，Bot JWT 鉴权）；</li>
  *   <li>granularity / metricType / unitOfMeasurement 转 UPPERCASE enum；</li>
- *   <li>{@code metricExpression = {language: "SQL", code: expression}}；</li>
+ *   <li>{@code metricExpression = {language: "SQL", code: expression}}（空则 code=null，不编造）；</li>
  *   <li>★ description PATCH 兜底：OM 服务端对已有 Metric 的 PUT 更新不回写 description，
  *       必须用 {@code PATCH .../api/v1/metrics/{id}}（Content-Type: application/json-patch+json）单独写；</li>
- *   <li>删除 = {@code DELETE .../api/v1/metrics/{id}?hardDelete=true&recursive=true}。</li>
+ *   <li>删除 = {@code DELETE .../api/v1/metrics/{id}?hardDelete=true&recursive=true}（404 幂等视为成功）。</li>
  * </ul>
  *
- * <p>OM 地址与 Bot Token 走环境变量 {@code INFOCENTER_OM_HOST} / {@code INFOCENTER_OM_TOKEN}；
- * 未配置时推送静默跳过（状态恒「未同步」，不影响台账功能）。
+ * <p><b>映射约定（2026-12-09 拍板）</b>：
+ * <ul>
+ *   <li>OM name/FQN = {@code metric_name} 原文（中文直接推，不带域前缀）；</li>
+ *   <li>description 拼富口径文本（指标描述/业务描述/过滤条件/依赖字段/反面口径），
+ *       公式不进 description（走 metricExpression.code）；</li>
+ *   <li>draft 不推 OM（{@code synced_to_om} 恒「未同步」），deprecated 下线时 OM 硬删，
+ *       由 {@code GovMetricService} 决策、本服务只负责单条推送/删除。</li>
+ * </ul>
+ *
+ * <p>OM 地址与 Bot Token 走配置 {@code infocenter.om.*}（环境变量
+ * {@code INFOCENTER_OM_HOST} / {@code INFOCENTER_OM_TOKEN} / {@code INFOCENTER_OM_PUSH_ENABLED}）；
+ * host 未配置或 push-enabled=false 时推送静默跳过（状态恒「未同步」，不影响台账功能）。
  */
 @Service
 public class OmMetricPushService {
 
     private static final Logger log = LoggerFactory.getLogger(OmMetricPushService.class);
-
-    /** OM granularity 合法字面值（来自需求 + OM MetricGranularity enum） */
-    private static final Set<String> CYCLES = Set.of("Day", "Second", "Minute", "Hour", "Week", "Month", "Quarter", "Year");
-
-    /** OM MetricType 合法字面值（12 种聚合；unit=Other 走 customUnit） */
-    private static final Set<String> AGG_TYPES = Set.of("Average", "Count", "Max", "Median", "Min", "Mode",
-            "Other", "Percentage", "Ratio", "StandardDeviation", "Variance", "Sum");
 
     private final GovMetricMapper govMetricMapper;
     private final ObjectMapper objectMapper;
@@ -53,21 +53,30 @@ public class OmMetricPushService {
     private final String omHost;
     /** OM Bot JWT */
     private final String omToken;
+    /** 推送二级开关（host/token 之外的总闸） */
+    private final boolean pushEnabled;
 
     public OmMetricPushService(GovMetricMapper govMetricMapper,
-                               ObjectMapper objectMapper) {
+                               ObjectMapper objectMapper,
+                               InfocenterProperties properties) {
         this.govMetricMapper = govMetricMapper;
         this.objectMapper = objectMapper;
-        this.omHost = trimSlash(envOrNull("INFOCENTER_OM_HOST"));
-        this.omToken = envOrNull("INFOCENTER_OM_TOKEN");
+        InfocenterProperties.Om om = properties.getOm();
+        this.omHost = trimSlash(blankToNull(om.getHost()));
+        this.omToken = blankToNull(om.getToken());
+        this.pushEnabled = om.isPushEnabled();
         if (omHost == null || omToken == null) {
-            log.info("OpenMetadata 未配置（INFOCENTER_OM_HOST / INFOCENTER_OM_TOKEN），指标口径同步禁用（台账功能不受影响）");
+            log.info("OpenMetadata 未配置（infocenter.om.host / infocenter.om.token），指标口径同步禁用（台账功能不受影响）");
+        } else if (!pushEnabled) {
+            log.info("OpenMetadata 已配置但推送开关未打开（INFOCENTER_OM_PUSH_ENABLED=true 开启），指标口径同步暂缓推送");
+        } else {
+            log.info("OpenMetadata 指标同步已启用：{}", omHost);
         }
     }
 
-    /** OM 是否已配置（台账接口据此决定写完后的推送行为） */
+    /** OM 是否已配置且允许推送（台账接口据此决定写完后的推送行为） */
     public boolean isEnabled() {
-        return omHost != null && omToken != null;
+        return omHost != null && omToken != null && pushEnabled;
     }
 
     // ==================================================================
@@ -89,10 +98,9 @@ public class OmMetricPushService {
         try {
             String omId = createOrUpdate(m);
             if (omId != null && !omId.isBlank()) {
+                // ★ FQN = om_metric_name（OM 实际 FQN 与 name 一致；V23 起不再拼域前缀）
                 govMetricMapper.updateSyncStatus(m.getId(), GovMetric.SYNC_OK, omId,
-                        m.getDomain() == null || m.getDomain().isBlank()
-                                ? m.getMetricName() : m.getDomain() + "." + m.getMetricName(),
-                        null);
+                        m.getOmMetricName(), null);
                 return GovMetric.SYNC_OK;
             }
             govMetricMapper.updateSyncStatus(m.getId(), GovMetric.SYNC_FAILED, m.getOmMetricId(), m.getOmMetricFqn(),
@@ -123,26 +131,28 @@ public class OmMetricPushService {
         }
         String omId = idNode.asText();
         // ★ description PATCH 兜底（pusher.py 同款）：PUT 更新已有 Metric 时 description 被忽略
-        String desc = m.getMetricDesc() == null ? "" : m.getMetricDesc().trim();
-        if (!desc.isBlank()) {
-            patchDescription(omId, desc);
-        }
+        patchDescription(omId, buildDescription(m));
         return omId;
     }
 
-    /** 构造 CreateMetricRequest 等价 JSON（对齐 pusher.py _build_request） */
+    /**
+     * 构造 CreateMetricRequest 等价 JSON（对齐 pusher.py _build_request）。
+     *
+     * <p>name = {@code om_metric_name}（指标英文名，V23 新增字段）——OM 实体名拒收中文
+     * （真环境实测 400 Invalid request format，与参考项目全用英文短码的原因一致）；
+     * displayName = {@code metric_name}（中文名）。
+     */
     private ObjectNode buildRequest(GovMetric m) {
-        String name = requireField(m.getMetricName(), "metric_name");
+        String name = requireField(m.getOmMetricName(), "om_metric_name（指标英文名，同步 OM 必填）");
+        requireField(m.getMetricName(), "metric_name");
         requireField(m.getUpdateCycle(), "update_cycle");
         requireField(m.getAggType(), "agg_type");
         requireField(m.getUnit(), "unit");
 
         ObjectNode body = objectMapper.createObjectNode();
         body.put("name", name);
-        body.put("displayName", m.getMetricName());
-        if (m.getMetricDesc() != null && !m.getMetricDesc().isBlank()) {
-            body.put("description", m.getMetricDesc());
-        }
+        body.put("displayName", m.getMetricName().trim());
+        body.put("description", buildDescription(m));
         body.put("granularity", m.getUpdateCycle().trim().toUpperCase());           // Day → DAY
         body.put("metricType", normalizeAgg(m.getAggType()));                        // Sum → SUM
         body.put("unitOfMeasurement", m.getUnit().trim().toUpperCase());             // Count → COUNT
@@ -155,6 +165,34 @@ public class OmMetricPushService {
         expr.put("code", m.getExpression() == null ? null : m.getExpression().trim());
         // style 不推（OM 可选）；owner/domain/tags 本期不推（域是纯文本，非 OM FQN）
         return body;
+    }
+
+    /**
+     * 拼 OM 侧 description 富文本（拍板 ③）——仅有值的段才输出。
+     * 公式不进来（走 metricExpression.code）；存储位置/库表等来源信息不拼
+     * （OM 侧血缘二期再做，现在拼进去是噪音）。
+     *
+     * <p>推送给 {@code create_or_update} 的 body 与 PATCH 兜底共用本方法，
+     * 保证两处内容一致。
+     */
+    private String buildDescription(GovMetric m) {
+        StringBuilder sb = new StringBuilder();
+        String desc = blankToNull(m.getMetricDesc());
+        sb.append("【指标描述】\n").append(desc == null ? "（无）" : desc);
+
+        appendLine(sb, "业务描述", m.getBizDesc());
+        appendLine(sb, "过滤条件", m.getFilterCondition());
+        appendLine(sb, "依赖字段", m.getDepFields());
+        appendLine(sb, "反面口径", m.getAntiCaliber());
+        return sb.toString();
+    }
+
+    /** 追加一段「【标签】值」，值为空时跳过（description 不输出空段） */
+    private static void appendLine(StringBuilder sb, String label, String value) {
+        String v = blankToNull(value);
+        if (v != null) {
+            sb.append("\n\n【").append(label).append("】").append(v);
+        }
     }
 
     // ==================================================================
@@ -225,9 +263,8 @@ public class OmMetricPushService {
         };
     }
 
-    private static String envOrNull(String key) {
-        String v = System.getenv(key);
-        return v == null || v.isBlank() ? null : v.trim();
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
     }
 
     private static String trimSlash(String s) {

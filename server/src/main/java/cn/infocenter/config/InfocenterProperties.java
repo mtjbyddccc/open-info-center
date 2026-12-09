@@ -1,6 +1,7 @@
 package cn.infocenter.config;
 
 import lombok.Data;
+import lombok.Getter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.util.LinkedHashMap;
@@ -73,4 +74,35 @@ public class InfocenterProperties {
      * {@code ds_datasource.is_stmt_whitelist_enabled} 库级开关）。
      */
     private boolean ticketStmtWhitelistEnabled = false;
+
+    /**
+     * OpenMetadata 同步配置（{@code infocenter.om.*}，需求 11 · 口径审计）。
+     *
+     * <p>指标口径台账（{@code gov_metric}）增删改经审核通过后，
+     * 由 {@code OmMetricPushService} 异步推送 OM Metric 实体。
+     * host/token 走环境变量注入，仓库内不落明文 token。
+     */
+    private final Om om = new Om();
+
+    @Data
+    public static class Om {
+        /**
+         * OM 服务地址（如 {@code https://openmetadata.nbhooya.net}）。
+         * <b>空 = 同步功能整体禁用</b>：推送静默跳过，{@code synced_to_om} 恒「未同步」，
+         * 台账功能完全不受影响。
+         */
+        @Getter
+        private String host = "";
+
+        /** OM Bot JWT（OpenMetadata 机器人令牌，isBot=true 的 long-lived token）。 */
+        @Getter
+        private String token = "";
+
+        /**
+         * 推送二级开关（默认 false）。host/token 配好后仍需显式打开才真正推送——
+         * 避免部署环境刚配上地址就自动开始推送，便于先验证连通再放开。
+         */
+        @Getter
+        private boolean pushEnabled = false;
+    }
 }

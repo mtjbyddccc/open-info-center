@@ -117,8 +117,9 @@ POST /ops-audit/apply（申请人 = 登录人）
 ## 2. 指标口径台账（governance）
 
 > 台账是指标口径的**单一可信源（SSOT）**，落平台库 `gov_metric`。**V16 起新增/修改/删除一律走 `biz_type='CALIBER'` 工单交叉审核**（平台级口径审核池勾选 ≥1 人），会签全通过后系统**自动落库** + 留审计——驳回则数据不变。
-> **OM 推送（V19 阶段暂缓）**：推送链路代码已就绪但由总开关 `GovMetricService.OM_PUSH_ENABLED=false` 挂起——`synced_to_om` 恒 0（未同步），`POST /{id}/resync` 返回 40902 提示「OM 同步功能暂未启用」。后续启用改 `true` 即可，无其他改动。
-> OM 未配置（`INFOCENTER_OM_HOST` / `INFOCENTER_OM_TOKEN` 缺失）时推送同样静默跳过，台账功能完整可用。
+> **OM 推送（2026-12-09 已启用）**：审核通过落库后按状态自动推送——仅 `active` 推 OM（异步，AFTER_COMMIT）；`draft` 不推（恒「未同步」）；改为 `deprecated` 从 OM 硬删（OM 侧下线）。
+> 开关三层：`INFOCENTER_OM_HOST` / `INFOCENTER_OM_TOKEN` 配置 + `INFOCENTER_OM_PUSH_ENABLED=true`（二级开关，默认 false）；任一缺失推送静默跳过，台账功能完整可用。
+> 字段映射与状态策略详见 `doc/db_design/08-运维审计与口径审计域.md` §2.3。
 
 ### 2.1 通用约定
 
@@ -137,7 +138,7 @@ POST /ops-audit/apply（申请人 = 登录人）
 
 | 分组 | 字段 | 说明 |
 |---|---|---|
-| 定位 | `id` / `metricName`（UK，≤200）/ `businessAbbr` / `metricDesc` | 指标名同步到 OM Metric.name，描述同步到 description |
+| 定位 | `id` / `metricName`（UK，≤200，中文）/ `omMetricName`（**指标英文名，V23**；选填，推送 OM 必填，UK）/ `businessAbbr` / `metricDesc` | 英文名同步到 OM Metric.name（OM 拒收中文 name），中文名同步到 displayName，描述拼富文本进 description |
 | 定位（V19） | `bizDesc` | **业务描述**（如「海运入库行为」）；纯台账展示字段，**不推 OM** |
 | 存储 | `dsId`（可空）/ `dbName` / `tableName`（保存自动转小写）/ `storageLocation` | 来源库表；dsId 传了须存在 |
 | 分类 | `metricType` / `aggType` / `unit` + `customUnit` / `updateCycle` / `status` | 枚举见上 |
@@ -173,7 +174,8 @@ POST /gov/metrics/apply（或 PUT /{id}/apply、DELETE /{id}/apply，提交人 =
   → 走既有会签审批（approve / reject / flow 全复用）
   → 会签全通过（tryFinishApproval 钩子）→ 幂等自动落库（新增/修改/删除）
      + 留审计 METRIC_CREATE/CHANGE/DELETE
-     + （OM_PUSH_ENABLED=true 时）触发 OM 异步推送（删除走 OM 侧删除）——V19 阶段挂起
+     + （开关打开时）按状态触发 OM 同步：active → 异步推送；改 deprecated → 异步从 OM 硬删；
+       draft → 不推；删除 → OM 侧删除——V19 阶段曾挂起，2026-12-09 起启用
   驳回 / 跳过数据不变；CALIBER 工单无执行环节（execute 返回 40902）
 ```
 
@@ -210,7 +212,7 @@ POST /gov/metrics/apply（或 PUT /{id}/apply、DELETE /{id}/apply，提交人 =
 
 #### PUT `/api/v1/gov/metrics/{id}/apply`
 
-**不直接更新**——工单通过后自动全字段更新 + 重推 OM（覆盖 OM 同名实体；`syncedToOm` 回 0）。
+**不直接更新**——工单通过后自动全字段更新；更新后按状态触发 OM 同步：`active` → 重推 OM（覆盖 OM 同名实体）；改为 `deprecated` → 从 OM 硬删（OM 侧下线，`syncedToOm` 置回 0）；`draft` → 不推。
 
 - 请求体同 2.5；payload 的 `target` 含修改后全量值（含继承的 `omMetricFqn` / `omMetricId`），`before` 为修改前关键字段摘要
 
@@ -223,13 +225,17 @@ POST /gov/metrics/apply（或 PUT /{id}/apply、DELETE /{id}/apply，提交人 =
 - 请求体：`{ "auditorUserIds": integer[] }`（也兼容空 body → 42201 提示勾人）
 - payload 含 `deleteSnapshot`（完整快照含 OM id，供 OM 清理）；**响应 `data`**：`TicketView`
 
-### 2.8 手动重推 OM（暂缓，V19）
+### 2.8 手动重推 OM
 
 #### POST `/api/v1/gov/metrics/{id}/resync`
 
-**V19 阶段 OM 推送未启用，本接口固定返回 `40902`**（msg「OM 同步功能暂未启用」）。启用后语义：`synced_to_om=3`（失败态）时前端「重试」按钮调用；重推后状态回 2（上传中）。响应 `data` 省略。
+**2026-12-09 起已启用**。可用条件：`status='active'` 且 `synced_to_om` ∈ {0 未同步, 3 失败}——前端「重试」按钮调用；重推后状态回 2（上传中）。响应 `data` 省略。
 
-**失败语义**：`40301` 无 `governance` 权限；`40901` 指标 / 数据源不存在；`42201` 枚举非法 / 名称超长 / 已存在 / `unit=Other` 未填自定义单位 / 未勾审核人 / 审核人不在口径审核池或含本人。
+- `status=draft` → `40902`「草稿指标不推送 OpenMetadata，转 active 后自动推送」
+- `status=deprecated` → `40902`「已废弃指标不再推送 OpenMetadata（OM 侧已下线），如需恢复请改回 active」
+- OM 开关未打开（host/token 未配或 `INFOCENTER_OM_PUSH_ENABLED=false`）→ `40902`「OM 同步功能未启用」
+
+**失败语义**：`40301` 无 `governance` 权限；`40901` 指标 / 数据源不存在；`42201` 枚举非法 / 名称超长 / 已存在 / `omMetricName` 格式非法（字母开头 + 字母/数字/下划线，V23）/ `unit=Other` 未填自定义单位 / 未勾审核人 / 审核人不在口径审核池或含本人。
 
 ---
 
@@ -238,7 +244,7 @@ POST /gov/metrics/apply（或 PUT /{id}/apply、DELETE /{id}/apply，提交人 =
 | 接口 | 需求来源 | 状态 |
 |---|---|---|
 | `POST /ops-audit/apply` / `GET /ops-audit` / `GET /ops-audit/{id}` / `GET /ops-audit/auditors` | 开发文档db.md §10 运维审计 | ✅ 已实现（V16 审核人改平台级池） |
-| `POST /gov/metrics/apply`、`PUT /{id}/apply`、`DELETE /{id}/apply`、`GET/POST /gov/metrics`、`GET /{id}`、`GET /{id}/auditors`、`POST /{id}/resync` | 开发文档db.md §11 口径审计 | ✅ 已实现（V16 交叉审核链路 + V19 字段补强） |
+| `POST /gov/metrics/apply`、`PUT /{id}/apply`、`DELETE /{id}/apply`、`GET/POST /gov/metrics`、`GET /{id}`、`GET /{id}/auditors`、`POST /{id}/resync` | 开发文档db.md §11 口径审计 | ✅ 已实现（V16 交叉审核链路 + V19 字段补强 + V23 指标英文名；OM 推送 2026-12-09 启用） |
 | `GET /gov/calc-params`、`GET /{id}`、`GET /auditors`、`POST /apply`、`PUT /{id}/apply`、`DELETE /{id}/apply` | V22 计算参数台账（需求追加） | ✅ 已实现（交叉审核链路与指标口径同构；不推 OM） |
 
 ---

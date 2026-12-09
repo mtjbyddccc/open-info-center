@@ -47,14 +47,17 @@ import java.util.concurrent.Executors;
 /**
  * 指标口径台账服务（需求 11 · 口径审计，V15）。
  *
- * <p><b>一条线语义</b>（用户拍板口径）：
+ * <p>一条线语义（用户拍板口径）：
  * <ol>
  *   <li>同事务：写 {@code gov_metric} + 写 {@code audit_change_log}（字段级前后值）——权威留痕，永不因 OM 失败回滚；</li>
  *   <li>事务提交后（AFTER_COMMIT）：单线程异步推送 OM（create_or_update Metric），结果回写 synced_to_om；</li>
  *   <li>前端列表「同步状态」列轮询展示：未同步(0) / 上传中(2) / 已同步(1) / 失败(3，可重推)。</li>
  * </ol>
  *
- * <p>OM 未配置（INFOCENTER_OM_HOST/TOKEN 缺失）时推送静默跳过——台账功能独立可用。
+ * <p><b>状态推送策略（2026-12-09 拍板）</b>：draft 不推（恒「未同步」）；
+ * deprecated 落库后从 OM 硬删（下线）；仅 active 推送/重推。
+ *
+ * <p>OM 未配置或推送开关未打开（infocenter.om.push-enabled=false）时推送静默跳过——台账功能独立可用。
  */
 @Service
 public class GovMetricService {
@@ -63,11 +66,18 @@ public class GovMetricService {
     private static final java.time.format.DateTimeFormatter TICKET_NO_DATE = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd");
 
     /**
-     * OM 推送总开关（V19 阶段暂不实现推送，先走「本地保存/修改/删除」）。
-     * false 时 synced_to_om 恒 0（未同步）；启用推送改 true 即可——
-     * 推送链路（schedulePush / deleteFromOm 调用点）已完整保留。
+     * OM 推送二级开关（2026-12-09 启用推送，配置 {@code infocenter.om.push-enabled}，
+     * 默认 false；env {@code INFOCENTER_OM_PUSH_ENABLED}）。
+     *
+     * <p>启用条件 = host/token 已配（{@code pushService.isEnabled()}）+ 本开关 true。
+     * 推送链路（schedulePush / deleteFromOm 调用点）随开关即时生效，无需改代码。
+     * <b>状态策略</b>：draft 不推（恒「未同步」）、deprecated 落库后从 OM 硬删、
+     * 仅 active 且未同步/失败态可 resync（见 applyApprovedTicket / resync）。
      */
-    private static final boolean OM_PUSH_ENABLED = false;
+    private final boolean omPushEnabled;
+
+    /** 指标英文名合法字符（OM Metric.name 字符集白名单；与参考项目 fds.xxx / center.xxx 短码一致） */
+    private static final java.util.regex.Pattern OM_NAME_PATTERN = java.util.regex.Pattern.compile("^[A-Za-z][A-Za-z0-9_]{0,198}$");
 
     private static final Set<String> METRIC_TYPES = Set.of("atomic", "derived", "derivative");
     private static final Set<String> AGG_TYPES = Set.of("Average", "Count", "Max", "Median", "Min", "Mode",
@@ -100,6 +110,7 @@ public class GovMetricService {
                             AuditService auditService,
                             OmMetricPushService pushService,
                             ObjectMapper objectMapper,
+                            cn.infocenter.config.InfocenterProperties properties,
                             cn.infocenter.mapper.DsAuditorMapper dsAuditorMapper,
                             cn.infocenter.mapper.TicketMapper ticketMapper,
                             cn.infocenter.mapper.TicketApproverMapper approverMapper,
@@ -110,6 +121,7 @@ public class GovMetricService {
         this.auditService = auditService;
         this.pushService = pushService;
         this.objectMapper = objectMapper;
+        this.omPushEnabled = properties.getOm().isPushEnabled();
         this.dsAuditorMapper = dsAuditorMapper;
         this.ticketMapper = ticketMapper;
         this.approverMapper = approverMapper;
@@ -315,7 +327,8 @@ public class GovMetricService {
                         row.getId(), row.getMetricName(), row.getDsId(), null,
                         null, row.getStatus(),
                         "口径审核通过（工单 " + t.getTicketNo() + "），自动落库：" + toJson(extraOf(row)), null, null);
-                if (OM_PUSH_ENABLED) {
+                // 状态策略：draft 不推 OM（恒「未同步」），active 才异步推送
+                if (omPushEnabled && "active".equals(row.getStatus())) {
                     schedulePush(row.getId());
                 }
             }
@@ -333,8 +346,13 @@ public class GovMetricService {
                         before.getStatus(), row.getStatus(),
                         "口径审核通过（工单 " + t.getTicketNo() + "），自动更新：{from="
                                 + toJson(extraOf(before)) + ", to=" + toJson(extraOf(row)) + "}", null, null);
-                if (OM_PUSH_ENABLED) {
-                    schedulePush(metricId);
+                if (omPushEnabled) {
+                    // 状态策略：改废弃 = OM 下线（硬删，404 幂等）；否则 active/草稿回active 才推送
+                    if ("deprecated".equals(row.getStatus())) {
+                        scheduleDeleteFromOm(metricId);
+                    } else if ("active".equals(row.getStatus())) {
+                        schedulePush(metricId);
+                    }
                 }
             }
             case "DELETE" -> {
@@ -349,7 +367,7 @@ public class GovMetricService {
                         before.getStatus(), "DELETED",
                         "口径审核通过（工单 " + t.getTicketNo() + "），自动删除：" + toJson(extraOf(before)), null, null);
                 // OM 侧删除也异步（失败不影响台账；可经 resync 思路后续补删）
-                if (OM_PUSH_ENABLED && pushService.isEnabled()) {
+                if (omPushEnabled && pushService.isEnabled()) {
                     try {
                         pushService.deleteFromOm(before);
                     } catch (Exception e) {
@@ -362,14 +380,23 @@ public class GovMetricService {
     }
 
     /**
-     * 手动重推（synced_to_om=3 失败态或 0 未同步时可用）。
-     * V19 阶段 OM 推送未启用（{@link #OM_PUSH_ENABLED}=false），直接拒绝并提示。
+     * 手动重推（仅 {@code status=active} 且 synced_to_om∈{0 未同步, 3 失败} 可用）。
+     *
+     * <p>状态策略：draft 恒不推送（提示草稿不推送）；deprecated 已从 OM 下线，
+     * 无可重推的实体（提示废弃口径不下发 OM）。
      */
     public void resync(LoginUser me, Long id) {
         GovMetric row = requireRow(id);
-        if (!OM_PUSH_ENABLED) {
+        if (!omPushEnabled || !pushService.isEnabled()) {
             throw new BizException(ErrorCode.STATE_CONFLICT,
-                    "OM 同步功能暂未启用，指标当前以本地台账为准（synced_to_om 恒为「未同步」）");
+                    "OM 同步功能未启用（需配置 INFOCENTER_OM_HOST/TOKEN 并打开 INFOCENTER_OM_PUSH_ENABLED），指标当前以本地台账为准");
+        }
+        if ("draft".equals(row.getStatus())) {
+            throw new BizException(ErrorCode.STATE_CONFLICT, "草稿指标不推送 OpenMetadata，转 active 后自动同步");
+        }
+        if ("deprecated".equals(row.getStatus())) {
+            throw new BizException(ErrorCode.STATE_CONFLICT,
+                    "已废弃指标不再推送（OM 侧已下线），如需恢复请改回 active 后重推");
         }
         auditService.recordConfig(cn.infocenter.domain.enums.AuditCategory.DATASOURCE,
                 "METRIC_CHANGE", cn.infocenter.domain.enums.AuditBizType.DATASOURCE,
@@ -405,6 +432,34 @@ public class GovMetricService {
         });
     }
 
+    /**
+     * 事务提交后异步从 OM 硬删（改废弃 / 删除场景；失败仅记日志，不影响台账落库）。
+     * 删除成功 / 404 幂等后把 synced_to_om 置回「未同步」——deprecated 行恒「未同步」是预期展示。
+     */
+    private void scheduleDeleteFromOm(Long id) {
+        if (!pushService.isEnabled()) {
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                pushExecutor.submit(() -> {
+                    try {
+                        GovMetric m = govMetricMapper.selectById(id);
+                        if (m == null) {
+                            return; // 已被物理删（DELETE 工单），OM 删除由 DELETE 分支处理
+                        }
+                        pushService.deleteFromOm(m);
+                        govMetricMapper.updateSyncStatus(m.getId(), GovMetric.SYNC_PENDING, null, null,
+                                "已废弃，OM 侧已下线");
+                    } catch (Exception e) {
+                        log.warn("[OM DELETE] 指标 id={} 删除任务异常：{}", id, e.getMessage());
+                    }
+                });
+            }
+        });
+    }
+
     /** 写入校验：枚举字面值必须与 OM entity 一致（同步不报错的底线） */
     private void validate(GovMetric m, Long selfId) {
         if (m.getMetricName() == null || m.getMetricName().isBlank()) {
@@ -412,6 +467,15 @@ public class GovMetricService {
         }
         if (m.getMetricName().trim().length() > 200) {
             throw new BizException(ErrorCode.INVALID_PARAM, "指标名称不能超过 200 字");
+        }
+        // 指标英文名（V23）：选填，但填了必须合法——推送 OM 时做 Metric.name，
+        // OM 实体名拒收中文/特殊字符（真环境实测 400），提交时就拦下避免推送阶段才发现
+        if (m.getOmMetricName() != null && !m.getOmMetricName().isBlank()) {
+            String omName = m.getOmMetricName().trim();
+            if (!OM_NAME_PATTERN.matcher(omName).matches()) {
+                throw new BizException(ErrorCode.INVALID_PARAM,
+                        "指标英文名只能以字母开头，含字母/数字/下划线（同步 OM 用），当前值非法：" + omName);
+            }
         }
         if (!METRIC_TYPES.contains(m.getMetricType())) {
             throw new BizException(ErrorCode.INVALID_PARAM, "指标类型只能是 atomic/derived/derivative");
@@ -459,6 +523,7 @@ public class GovMetricService {
         return new GovMetric(
                 selfId,
                 req.getMetricName().trim(),
+                trimToNull(req.getOmMetricName()),
                 trimToNull(req.getBusinessAbbr()),
                 trimToNull(req.getMetricDesc()),
                 trimToNull(req.getBizDesc()),
@@ -489,6 +554,7 @@ public class GovMetricService {
     private Map<String, Object> fullSnapshot(GovMetric m) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("metricName", m.getMetricName());
+        map.put("omMetricName", m.getOmMetricName());
         map.put("businessAbbr", m.getBusinessAbbr());
         map.put("metricDesc", m.getMetricDesc());
         map.put("bizDesc", m.getBizDesc());
@@ -524,6 +590,7 @@ public class GovMetricService {
         return new GovMetric(
                 id,
                 str(map.get("metricName")),
+                str(map.get("omMetricName")),
                 str(map.get("businessAbbr")),
                 str(map.get("metricDesc")),
                 str(map.get("bizDesc")),

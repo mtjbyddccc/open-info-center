@@ -7,7 +7,7 @@
 <mapper namespace="cn.infocenter.mapper.GovMetricMapper">
 
     <sql id="cols">
-        `id`, `metric_name`, `business_abbr`, `metric_desc`, `biz_desc`,
+        `id`, `metric_name`, `om_metric_name`, `business_abbr`, `metric_desc`, `biz_desc`,
         `ds_id`, `db_name`, `table_name`, `storage_location`,
         `metric_type`, `agg_type`, `unit`, `custom_unit`, `update_cycle`, `status`,
         `owner`, `domain`, `scene`, `analysis_dims`,
@@ -19,6 +19,7 @@
     <resultMap id="govMap" type="cn.infocenter.domain.entity.GovMetric">
         <id property="id" column="id"/>
         <result property="metricName" column="metric_name"/>
+        <result property="omMetricName" column="om_metric_name"/>
         <result property="businessAbbr" column="business_abbr"/>
         <result property="metricDesc" column="metric_desc"/>
         <result property="bizDesc" column="biz_desc"/>
@@ -61,14 +62,14 @@
 
     <insert id="insert" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO `gov_metric`
-          (`metric_name`, `business_abbr`, `metric_desc`, `biz_desc`,
+          (`metric_name`, `om_metric_name`, `business_abbr`, `metric_desc`, `biz_desc`,
            `ds_id`, `db_name`, `table_name`, `storage_location`,
            `metric_type`, `agg_type`, `unit`, `custom_unit`, `update_cycle`, `status`,
            `owner`, `domain`, `scene`, `analysis_dims`,
            `expression`, `filter_condition`, `source_table`, `dep_fields`, `anti_caliber`,
            `updated_by`)
         VALUES
-          (#{metricName}, #{businessAbbr}, #{metricDesc}, #{bizDesc},
+          (#{metricName}, #{omMetricName}, #{businessAbbr}, #{metricDesc}, #{bizDesc},
            #{dsId}, #{dbName}, #{tableName}, #{storageLocation},
            #{metricType}, #{aggType}, #{unit}, #{customUnit}, #{updateCycle}, #{status},
            #{owner}, #{domain}, #{scene}, #{analysisDims},
@@ -79,6 +80,7 @@
     <update id="update">
         UPDATE `gov_metric`
         SET `metric_name` = #{metricName},
+            `om_metric_name` = #{omMetricName},
             `business_abbr` = #{businessAbbr},
             `metric_desc` = #{metricDesc},
             `biz_desc` = #{bizDesc},
