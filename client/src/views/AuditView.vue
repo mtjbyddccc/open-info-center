@@ -155,8 +155,9 @@ const error = ref('')
  * 变更日志行 + 前端派生的「变更类型」标记。
  *
  * <p>分类（category）只是事件大类，分不出「哪个功能模块产生的」：
- * 工单流转里混着 SQL 工作台的变更工单、口径台账 / 计算参数的口径审核、运维审计的报备；
- * 口径与计算参数落库又都记在 DATASOURCE 大类下（action=METRIC_* / CALC_PARAM_*）。
+ * 工单流转里混着 SQL 工作台的变更工单、口径台账（指标口径 / 计算参数两个子模块）的
+ * 口径审核、运维审计的报备；口径与计算参数落库又都记在 DATASOURCE 大类下
+ * （action=METRIC_* / CALC_PARAM_*）。
  * 因此在加载时一次性算出 changeType，表格直接渲染，不在模板里反复判定。
  */
 type ChangeLogRow = ChangeLogItem & { changeType: { t: string; c: string } | null }
@@ -305,7 +306,8 @@ const categoryTxt = (c?: string | null) => (c ? (CATEGORY_OPTIONS.find((o) => o.
  *
  * 判定顺序：工单业务类型 → action 前缀 → 分类大类，返回 null 表示没有模块归属（登录会话）。
  * - TICKET 行带 `ticketBizType` 快照（服务端对历史行还会回查工单兜底）；
- * - 口径 / 计算参数的自动落库记在 DATASOURCE 大类下，只能按 action 前缀（METRIC_ / CALC_PARAM_）识别；
+ * - 口径台账包含「指标口径」与「计算参数」两个子模块：CALIBER / CALC_PARAM 工单、
+ *   METRIC_* / CALC_PARAM_* 自动落库审计，一律归到「口径台账」，不单独列功能模块；
  * - 其余 PERMISSION / GRANT / DATASOURCE / POLICY / AUDITOR 均出自「系统管理」页。
  */
 const CHANGE_TYPE_OF_BIZ: Record<string, { t: string; c: string }> = {
@@ -313,7 +315,7 @@ const CHANGE_TYPE_OF_BIZ: Record<string, { t: string; c: string }> = {
   EXPORT: { t: '导出审批', c: 'green' },
   OPS: { t: '运维审计', c: 'amber' },
   CALIBER: { t: '口径台账', c: 'purple' },
-  CALC_PARAM: { t: '计算参数', c: 'purple' },
+  CALC_PARAM: { t: '口径台账', c: 'purple' },
 }
 
 function changeTypeOf(l: ChangeLogItem): { t: string; c: string } | null {
@@ -322,8 +324,9 @@ function changeTypeOf(l: ChangeLogItem): { t: string; c: string } | null {
     return (l.ticketBizType && CHANGE_TYPE_OF_BIZ[l.ticketBizType]) || null
   }
   const action = l.action || ''
-  if (action.startsWith('METRIC_')) return { t: '口径台账', c: 'purple' }
-  if (action.startsWith('CALC_PARAM_')) return { t: '计算参数', c: 'purple' }
+  if (action.startsWith('METRIC_') || action.startsWith('CALC_PARAM_')) {
+    return { t: '口径台账', c: 'purple' }
+  }
   if (
     l.category === 'PERMISSION' ||
     l.category === 'GRANT' ||
@@ -910,8 +913,8 @@ const calcParamDiff = computed(() => {
       </template>
     </AppModal>
 
-    <!-- 计算参数审核内容（V22）：字段级「变更前 → 变更后」 -->
-    <AppModal :show="calcParamShow" wide title="计算参数审核内容" @close="calcParamShow = false">
+    <!-- 口径台账 · 计算参数审核内容（V22）：字段级「变更前 → 变更后」 -->
+    <AppModal :show="calcParamShow" wide title="口径台账 · 计算参数审核内容" @close="calcParamShow = false">
       <template v-if="calcParamRow">
         <div class="meta" style="display: flex; flex-wrap: wrap; gap: 10px; font-size: 12.5px; margin-bottom: 10px">
           <span>工单：<b style="font-family: var(--mono)">{{ calcParamRow.bizNo || '—' }}</b></span>

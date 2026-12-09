@@ -124,16 +124,17 @@ export interface ChangeLogItem {
   /**
    * 工单业务类型（仅 category=TICKET 有值）：
    * CHANGE（SQL 工作台变更）/ EXPORT（导出审批）/ OPS（运维审计报备）/
-   * CALIBER（口径台账）/ CALC_PARAM（计算参数）。
+   * CALIBER（口径台账·指标口径）/ CALC_PARAM（口径台账·计算参数）。
    * 历史行该列可能为 NULL，服务端会用 `ticket.biz_type` 兜底。
    */
   ticketBizType?: string | null
   /**
-   * OPS / CALIBER 工单的申请内容（服务端从 `ticket.ops_payload` 解析）。
+   * OPS / CALIBER / CALC_PARAM 工单的申请内容（服务端从 `ticket.ops_payload` 解析）。
    *
-   * <p>CHANGE 工单看 `sqls`；OPS / CALIBER 工单没有 `ticket_sql` 行，内容全在这里：
+   * <p>CHANGE 工单看 `sqls`；OPS / CALIBER / CALC_PARAM 工单没有 `ticket_sql` 行，内容全在这里：
    * OPS = `opTitle/opDesc/opSql/opTime/...`；
-   * CALIBER = `op(CREATE/UPDATE/DELETE) / metricName / before / after / target / deleteSnapshot`。
+   * CALIBER = `op(CREATE/UPDATE/DELETE) / metricName / before / after / target / deleteSnapshot`；
+   * CALC_PARAM = `op / paramName / before / target / deleteSnapshot`（口径台账·计算参数）。
    */
   payload?: Record<string, unknown> | null
   ip?: string | null
