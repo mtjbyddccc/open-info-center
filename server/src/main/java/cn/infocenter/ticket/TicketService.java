@@ -69,6 +69,9 @@ public class TicketService {
     private final ObjectMapper objectMapper;
     private final InfocenterProperties infocenterProps;
     private final SecLevelRule secLevelRule;
+    private final cn.infocenter.mapper.TicketImportFileMapper importFileMapper;
+    private final cn.infocenter.excelimport.ExcelImportService excelImportService;
+    private final cn.infocenter.excelimport.ExcelImportProperties excelImportProps;
 
     /** 重复提交冷却：userId|dsId|hash → 上次提交时间戳 */
     private final Map<String, Long> lastSubmitAt = new java.util.concurrent.ConcurrentHashMap<>();
@@ -89,7 +92,11 @@ public class TicketService {
                          SecLevelRule secLevelRule,
                          OpsAuditService opsAuditService,
                          @org.springframework.context.annotation.Lazy GovMetricService govMetricService,
-                         @org.springframework.context.annotation.Lazy cn.infocenter.gov.GovCalcParamService govCalcParamService) {
+                         @org.springframework.context.annotation.Lazy cn.infocenter.gov.GovCalcParamService govCalcParamService,
+                         cn.infocenter.mapper.TicketImportFileMapper importFileMapper,
+                         cn.infocenter.excelimport.ExcelImportService excelImportService,
+                         cn.infocenter.excelimport.ExcelImportProperties excelImportProps,
+                         @org.springframework.context.annotation.Lazy cn.infocenter.excelimport.ExcelImportExecutor excelImportExecutor) {
         this.ticketMapper = ticketMapper;
         this.ticketSqlMapper = ticketSqlMapper;
         this.approverMapper = approverMapper;
@@ -107,6 +114,10 @@ public class TicketService {
         this.opsAuditService = opsAuditService;
         this.govMetricService = govMetricService;
         this.govCalcParamService = govCalcParamService;
+        this.importFileMapper = importFileMapper;
+        this.excelImportService = excelImportService;
+        this.excelImportProps = excelImportProps;
+        this.excelImportExecutor = excelImportExecutor;
     }
 
     /** 运维操作报备（V14）：审核人候选查询 + 审批通过物化钩子（单向依赖，无环） */
@@ -117,6 +128,9 @@ public class TicketService {
 
     /** 计算参数审核（V22）：审批通过自动落库钩子。@Lazy 断环——GovCalcParamService 依赖本类 toView */
     private final cn.infocenter.gov.GovCalcParamService govCalcParamService;
+
+    /** Excel 导入异步执行器（V24）。@Lazy 断环——执行器依赖本类 toViewPublic，本类 execute 又要分流给它 */
+    private final cn.infocenter.excelimport.ExcelImportExecutor excelImportExecutor;
 
     // ==================================================================
     // §2 判定预检（不落库）
@@ -651,6 +665,178 @@ public class TicketService {
                 autoApprove
                         ? "导出申请免审批（" + tableName + " " + rowCount + " 行）"
                         : "导出申请提交审核，勾选 " + picked.size() + " 名审核人（" + tableName + " " + rowCount + " 行）");
+        return toView(fresh);
+    }
+
+    // ==================================================================
+    // §3.4 Excel 导入提单（V24，biz_type='IMPORT'）
+    // ==================================================================
+
+    /**
+     * Excel 导入建表提单：重读临时文件重做类型推断（红线「服务端重做解析」，
+     * 不信任解析预览接口的结论）→ 表冲突再查一次 → 矩阵 tier × NORMAL → 会签审批。
+     *
+     * <p>与 {@link #submitExport} 的差异：
+     * <ul>
+     *   <li>{@code stmtClass} 固定 {@code NORMAL}（建表 + 插自有数据 = 普通 DDL+DML），</li>
+     *   <li>{@code ticket_sql} 写 1 行 CREATE TABLE 全文 —— 审批人能看到完整 DDL；</li>
+     *   <li>执行由系统异步完成（{@code ExcelImportExecutor}），进度可轮询。</li>
+     * </ul>
+     * <b>审批规则跟随目标库</b>：矩阵按 {@code ds.tier × NORMAL} 查，授权闸门用该库 {@code can_submit}；
+     * 新表无敏感分级记录，不触发就高提升。
+     */
+    @Transactional
+    public TicketView submitImport(LoginUser user, cn.infocenter.excelimport.dto.ExcelImportDtos.SubmitImportRequest req,
+                                   String ip, String clientVersion) {
+        DsDatasource ds = requireEnabledDs(req.dsId());
+        requireSubmitGrant(user.userId(), req.dsId(), null);
+
+        // ① importId 校验：存在、未被绑定（一文件一单）、未过期
+        TicketImportFile file = importFileMapper.selectByImportId(req.importId());
+        if (file == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "导入文件不存在或已过期，请重新上传");
+        }
+        if (!user.userId().equals(file.getCreatedBy())) {
+            throw new BizException(ErrorCode.PERM_DENIED, "只能使用本人上传的导入文件提单");
+        }
+        if (file.getTicketId() != null) {
+            throw new BizException(ErrorCode.RULE_VIOLATION, "该导入文件已绑定其他工单，请重新上传");
+        }
+        java.nio.file.Path xlsx = excelImportService.fileOf(file.getImportId());
+        if (!java.nio.file.Files.exists(xlsx)) {
+            throw new BizException(ErrorCode.RULE_VIOLATION, "导入文件已过期清理，请重新上传");
+        }
+
+        // ② 服务端重做解析（红线：不信任解析预览接口的结论）
+        cn.infocenter.excelimport.ExcelImportService.SheetParse sp =
+                excelImportService.reparse(xlsx, file.getSheetName());
+
+        // ③ 目标表名（请求指定优先，缺省由文件名派生）+ 冲突检查（默认拒绝）
+        String rawName = req.tableName() == null || req.tableName().isBlank()
+                ? file.getFileName() : req.tableName();
+        String sanitized = cn.infocenter.excelimport.IdentifierSanitizer.sanitizeTableName(rawName);
+        if (excelImportService.tableExists(ds, sanitized)) {
+            throw new BizException(ErrorCode.RULE_VIOLATION,
+                    "目标表 " + sanitized + " 已存在，请更换表名（预览接口返回的建议名可用）");
+        }
+
+        // ④ 审批人数：查矩阵 tier × NORMAL（审批规则跟随目标库；新表无敏感分级，不触发就高提升）
+        PolicyApprovalMatrix row = matrixMapper.selectByTierAndClass(ds.getTier(), StmtClass.NORMAL);
+        int minApprovers;
+        boolean requireOwner;
+        if (row == null) {
+            log.warn("审批矩阵缺失：tier={} stmtClass=NORMAL，按兜底口径", ds.getTier());
+            minApprovers = 2;
+            requireOwner = ds.getTier() == DsTier.L3;
+        } else {
+            minApprovers = row.getMinApprovers() == null ? 1 : row.getMinApprovers();
+            requireOwner = Boolean.TRUE.equals(row.getRequireOwner());
+        }
+
+        List<Long> picked = req.auditorUserIds() == null ? List.of() : req.auditorUserIds();
+        Map<Long, AuditorKind> kindOf = validateApprovers(user, req.dsId(), picked, minApprovers, requireOwner);
+        boolean autoApprove = minApprovers == 0;
+
+        // ⑤ 生成 DDL + payload（审批人在 ticket_sql 里能看到完整 CREATE TABLE）
+        String ddl = cn.infocenter.excelimport.DdlBuilder.buildCreateTable(
+                ds.getDbType(), ds.getSchemaName(), sanitized, sp.cols(), file.getFileName());
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("importId", file.getImportId());
+        payload.put("fileName", file.getFileName());
+        payload.put("fileSize", file.getFileSize());
+        payload.put("sheetName", sp.selectedSheet());
+        payload.put("sheetNo", sp.sheetNo());
+        payload.put("targetTable", sanitized);
+        payload.put("schema", ds.getDbType() == DbType.SQLSERVER
+                ? (ds.getSchemaName() == null || ds.getSchemaName().isBlank() ? "dbo" : ds.getSchemaName())
+                : null);
+        payload.put("dbType", ds.getDbType().name());
+        payload.put("columns", sp.payloadColumns());
+        payload.put("totalRows", sp.totalRows());
+        payload.put("batchSize", excelImportProps.getBatchSize());
+
+        Ticket t = Ticket.builder()
+                .ticketNo(nextTicketNo())
+                .bizType(TicketBizType.IMPORT)
+                .dsId(ds.getId())
+                .dsNameSnapshot(ds.getDsName())
+                .dbTypeSnapshot(ds.getDbType())
+                .title(req.title().trim())
+                .reason(req.reason().trim())
+                .status(TicketStatus.DRAFT)
+                // 导入内容结构化（非任意 SQL）：等级 NORMAL，审批人数来自矩阵 tier × NORMAL
+                .stmtClass(StmtClass.NORMAL)
+                .minApprovers(minApprovers)
+                .requireOwner(requireOwner)
+                .estAffectedRows(null)
+                .estScanRows(sp.totalRows())
+                .isFullTable(false)
+                .dangerSnapshot(toJson(Map.of(
+                        "bizType", "IMPORT",
+                        "fileName", file.getFileName(),
+                        "sheetName", String.valueOf(payload.get("sheetName")),
+                        "totalRows", sp.totalRows(),
+                        "targetTable", sanitized,
+                        "minApprovers", minApprovers,
+                        "requireOwner", requireOwner)))
+                .importPayload(toJson(payload))
+                .approverCount(autoApprove ? 0 : picked.size())
+                .approvedCount(0)
+                .rejectedCount(0)
+                .createdBy(user.userId())
+                .build();
+        ticketMapper.insert(t);
+
+        // ⑥ ticket_sql 写 1 行 CREATE TABLE 全文（审批人能看到完整 DDL）
+        ticketSqlMapper.insert(TicketSql.builder()
+                .ticketId(t.getId())
+                .seqNo(1)
+                .sqlText(ddl)
+                .statementType(StatementType.DDL)
+                .stmtClass(StmtClass.NORMAL)
+                .targetTable(sanitized)
+                .execStatus(ExecStatus.PENDING)
+                .build());
+
+        // ⑦ 审批人行 + 状态流转（与 submitExport 同款）
+        if (!autoApprove) {
+            Map<Long, SysUser> userMap = loadUsers(picked);
+            int seq = 0;
+            for (Long uid : picked) {
+                seq++;
+                SysUser u = userMap.get(uid);
+                approverMapper.insert(TicketApprover.builder()
+                        .ticketId(t.getId())
+                        .userId(uid)
+                        .userNameSnapshot(u == null ? null : u.getName())
+                        .deptNameSnapshot(u == null ? null : u.getDeptName())
+                        .auditorKind(kindOf.getOrDefault(uid, AuditorKind.AUDITOR))
+                        .seqNo(seq)
+                        .status(ApproverStatus.PENDING)
+                        .build());
+            }
+        }
+        if (autoApprove) {
+            ticketMapper.markApprovedFromDraft(t.getId());
+        } else {
+            ticketMapper.markSubmitted(t.getId());
+        }
+
+        // ⑧ 文件绑定工单（守卫 UPLOADED，一文件一单；绑定失败说明并发已绑定）
+        int bound = importFileMapper.bindTicket(file.getId(), t.getId(),
+                sp.selectedSheet(), sp.totalRows(), toJson(sp.payloadColumns()));
+        if (bound == 0) {
+            throw new BizException(ErrorCode.STATE_CONFLICT, "导入文件已被其它工单绑定，请重新上传");
+        }
+
+        Ticket fresh = ticketMapper.selectById(t.getId());
+        auditService.recordTicket(fresh, AuditAction.SUBMIT,
+                TicketStatus.DRAFT, fresh.getStatus(),
+                user.userId(), user.name(), user.deptName(), operatorRoleOf(user),
+                autoApprove
+                        ? "Excel 导入免审批提交（" + file.getFileName() + " " + sp.totalRows() + " 行）"
+                        : "Excel 导入提交审核，勾选 " + picked.size() + " 名审核人（" + file.getFileName()
+                        + " " + sp.totalRows() + " 行）");
         return toView(fresh);
     }
 
@@ -1283,6 +1469,11 @@ public class TicketService {
             throw new BizException(ErrorCode.STATE_CONFLICT,
                     "这是运维操作报备工单，审批通过即归档留痕，没有执行环节");
         }
+        // Excel 导入（V24）：异步旁路 —— 状态流转/审计/并发闸门在 ExcelImportExecutor.launch 内完成，
+        // 立即返回 EXECUTING 视图，前端轮询 import-progress 接口渲染进度条。
+        if (t.getBizType() == TicketBizType.IMPORT) {
+            return excelImportExecutor.launch(user, t);
+        }
         TicketStatus from = t.getStatus();
         if (from != TicketStatus.APPROVED && from != TicketStatus.FAILED) {
             throw new BizException(ErrorCode.STATE_CONFLICT,
@@ -1819,6 +2010,7 @@ public class TicketService {
                 parseJsonOrNull(t.getDangerSnapshot()),
                 parseJsonOrNull(t.getExportPayload()),
                 TicketStatus.DRAFT.equals(t.getStatus()) ? parseJsonOrNull(t.getDraftPayload()) : null,
+                parseJsonOrNull(t.getImportPayload()),
                 fmt(t.getExpectExecAt()), fmt(t.getSubmittedAt()), fmt(t.getApprovedAt()),
                 fmt(t.getExecutedAt()), nn(t.getExecBatchNo()),
                 fmt(t.getRevokedAt()), t.getRevokedBy(), t.getErrorMsg(),

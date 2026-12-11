@@ -24,6 +24,12 @@ spring:
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: Asia/Shanghai
 
+  # Excel 导入上传限额（V24）：默认单文件 1MB 不够 .xlsx 用
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 25MB
+
   datasource:
     url: ${INFOCENTER_DB_URL:jdbc:mysql://127.0.0.1:3306/center_security?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true}
     username: ${INFOCENTER_DB_USERNAME:infocenter}
@@ -108,6 +114,19 @@ infocenter:
     # 默认 false：所有变更语句一律走审批（「相似申请免审批」功能关闭）。
     # 历史放行资格是查表算出来的，关掉即刻失效，无需清数据。
     stmt-whitelist-enabled: ${INFOCENTER_STMT_WHITELIST:false}
+
+  # Excel 导入建表（V24）—— 零配置可用；k8s 建议把 dir 指到 hostPath 持久卷
+  excel-import:
+    # 临时文件目录；空 = {java.io.tmpdir}/infocenter-import
+    dir: ${INFOCENTER_IMPORT_DIR:}
+    max-file-size: ${INFOCENTER_IMPORT_MAX_FILE_SIZE:20971520}
+    max-rows: 500000
+    max-columns: 200
+    sample-rows: 100
+    batch-size: 500
+    ttl-hours: 24
+    executor-threads: 2
+    execute-timeout-minutes: 120
 
   # 审计保留策略（对齐 doc/db_design/README.md §6 常量）
   audit:

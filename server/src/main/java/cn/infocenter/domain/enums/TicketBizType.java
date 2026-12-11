@@ -17,7 +17,9 @@ public enum TicketBizType {
     /** 口径审核工单（V16：指标口径新增/修改/删除交叉审核，通过后自动落库 + 推 OM） */
     CALIBER("口径审核"),
     /** 计算参数审核工单（V22：计算参数台账新增/修改/删除交叉审核，通过后自动落库；不推 OM） */
-    CALC_PARAM("计算参数审核");
+    CALC_PARAM("计算参数审核"),
+    /** Excel 导入建表工单（V24：上传 .xlsx → 解析推断列型 → 审批 → 异步建表 + 分批写入，进度可轮询） */
+    IMPORT("Excel导入建表");
 
     private final String desc;
 
