@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.infocenter.mapper.TicketImportFileMapper">
+
+    <sql id="cols">
+        `id`, `import_id`, `file_name`, `file_size`, `sheet_name`, `total_rows`, `columns_meta`,
+        `status`, `ticket_id`, `purged_at`, `created_by`, `created_at`
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `ticket_import_file`
+          (`import_id`, `file_name`, `file_size`, `sheet_name`, `total_rows`, `columns_meta`,
+           `status`, `created_by`)
+        VALUES
+          (#{importId}, #{fileName}, #{fileSize}, #{sheetName}, COALESCE(#{totalRows}, 0),
+           #{columnsMeta}, COALESCE(#{status}, 'UPLOADED'), #{createdBy})
+    </insert>
+
+    <select id="selectByImportId" resultType="cn.infocenter.domain.entity.TicketImportFile">
+        SELECT <include refid="cols"/> FROM `ticket_import_file` WHERE `import_id` = #{importId}
+    </select>
+
+    <!-- 绑定工单：守卫 UPLOADED（防一文件多单竞态），同时刷新解析结论快照 -->
+    <update id="bindTicket">
+        UPDATE `ticket_import_file`
+        SET `ticket_id` = #{ticketId}, `sheet_name` = #{sheetName},
+            `total_rows` = #{totalRows}, `columns_meta` = #{columnsMeta}, `status` = 'BOUND'
+        WHERE `id` = #{id} AND `status` = 'UPLOADED'
+    </update>
+
+    <update id="markConsumed">
+        UPDATE `ticket_import_file` SET `status` = 'CONSUMED' WHERE `id` = #{id} AND `status` = 'BOUND'
+    </update>
+
+    <update id="markPurged">
+        UPDATE `ticket_import_file` SET `status` = 'PURGED', `purged_at` = NOW(3)
+        WHERE `id` = #{id} AND `status` IN ('UPLOADED', 'BOUND')
+    </update>
+
+    <!-- 上传后一直没提单（超时即放弃） -->
+    <select id="selectUnboundExpired" resultType="cn.infocenter.domain.entity.TicketImportFile">
+        SELECT <include refid="cols"/> FROM `ticket_import_file`
+        WHERE `status` = 'UPLOADED' AND `created_at` &lt; #{before}
+    </select>
+
+    <!-- 已绑定且工单已终态（成功/失败/驳回/取消）的登记行：超过 TTL 后清文件
+         （join ticket 取终态；失败工单的文件在终态超时前保留供重试） -->
+    <select id="selectBoundExpired" resultType="cn.infocenter.domain.entity.TicketImportFile">
+        SELECT f.`id`, f.`import_id`, f.`file_name`, f.`file_size`, f.`sheet_name`, f.`total_rows`,
+               f.`columns_meta`, f.`status`, f.`ticket_id`, f.`purged_at`, f.`created_by`, f.`created_at`
+        FROM `ticket_import_file` f
+        INNER JOIN `ticket` t ON t.`id` = f.`ticket_id`
+        WHERE f.`status` = 'BOUND'
+          AND f.`created_at` &lt; #{before}
+          AND t.`status` IN ('SUCCESS', 'FAILED', 'REJECTED', 'CANCELED')
+    </select>
+</mapper>

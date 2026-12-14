@@ -103,6 +103,16 @@
       <version>${jsqlparser.version}</version>
     </dependency>
 
+    <!--
+      Excel 导入解析（V24）：EasyExcel 流式 SAX 读，内存平稳，
+      不要换成裸 POI usermodel —— 50 万行全量入堆会直接 OOM。
+    -->
+    <dependency>
+      <groupId>com.alibaba</groupId>
+      <artifactId>easyexcel</artifactId>
+      <version>4.0.3</version>
+    </dependency>
+
     <!-- OpenAPI 文档：springdoc 自动扫描生成 /v3/api-docs + Swagger UI -->
     <dependency>
       <groupId>org.springdoc</groupId>

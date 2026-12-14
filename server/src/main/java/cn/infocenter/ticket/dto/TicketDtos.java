@@ -219,6 +219,8 @@ public final class TicketDtos {
             Object opsPayload,
             /** 草稿原文（仅 DRAFT 态有值）：{sql, multiStatement, delimiter}，编辑回显用 */
             Object draftPayload,
+            /** Excel 导入定义（V24，仅 bizType=IMPORT 有值）：{importId,fileName,sheetName,targetTable,columns[],totalRows} */
+            Object importPayload,
             String expectExecAt,
             String submittedAt,
             String approvedAt,

@@ -47,10 +47,13 @@ public class TicketRecoveryRunner {
 
     private final TicketMapper ticketMapper;
     private final AuditService auditService;
+    private final cn.infocenter.mapper.TicketImportProgressMapper importProgressMapper;
 
-    public TicketRecoveryRunner(TicketMapper ticketMapper, AuditService auditService) {
+    public TicketRecoveryRunner(TicketMapper ticketMapper, AuditService auditService,
+                                cn.infocenter.mapper.TicketImportProgressMapper importProgressMapper) {
         this.ticketMapper = ticketMapper;
         this.auditService = auditService;
+        this.importProgressMapper = importProgressMapper;
     }
 
     /**
@@ -71,6 +74,17 @@ public class TicketRecoveryRunner {
                 return;
             }
             log.warn("发现 {} 条工单卡在 EXECUTING（上次进程异常退出遗留），已统一收尾为 FAILED", changed);
+
+            // Excel 导入（V24）：残留的执行中进度行同步置 INTERRUPTED（与工单 FAILED 对齐）
+            try {
+                int ip = importProgressMapper.markInterrupted(
+                        "服务中断（重启或异常退出），导入结果未知；请确认目标库数据后重试");
+                if (ip > 0) {
+                    log.warn("发现 {} 条 Excel 导入进度行残留执行中，已置 INTERRUPTED", changed);
+                }
+            } catch (Exception e) {
+                log.warn("Excel 导入进度恢复失败（不影响工单恢复）：{}", e.getMessage());
+            }
 
             for (Ticket t : stuck) {
                 try {

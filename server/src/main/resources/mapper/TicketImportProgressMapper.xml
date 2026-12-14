@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.infocenter.mapper.TicketImportProgressMapper">
+
+    <sql id="cols">
+        `id`, `ticket_id`, `phase`, `total_rows`, `imported_rows`, `failed_rows`,
+        `batch_size`, `speed_rows_per_sec`, `error_msg`, `started_at`, `finished_at`, `updated_at`
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `ticket_import_progress`
+          (`ticket_id`, `phase`, `total_rows`, `imported_rows`, `failed_rows`, `batch_size`,
+           `speed_rows_per_sec`, `started_at`)
+        VALUES
+          (#{ticketId}, COALESCE(#{phase}, 'PENDING'), COALESCE(#{totalRows}, 0),
+           COALESCE(#{importedRows}, 0), COALESCE(#{failedRows}, 0), COALESCE(#{batchSize}, 500),
+           #{speedRowsPerSec}, #{startedAt})
+    </insert>
+
+    <select id="selectByTicketId" resultType="cn.infocenter.domain.entity.TicketImportProgress">
+        SELECT <include refid="cols"/> FROM `ticket_import_progress` WHERE `ticket_id` = #{ticketId}
+    </select>
+
+    <!-- 每批写入后刷新进度（单行 UPDATE，微秒级） -->
+    <update id="updateProgress">
+        UPDATE `ticket_import_progress`
+        SET `phase` = #{phase}, `imported_rows` = #{importedRows}, `speed_rows_per_sec` = #{speedRowsPerSec},
+            `error_msg` = #{errorMsg}
+        WHERE `ticket_id` = #{ticketId}
+    </update>
+
+    <!-- 重试时重置进度（从建表阶段重新开始） -->
+    <update id="resetForRetry">
+        UPDATE `ticket_import_progress`
+        SET `phase` = 'PENDING', `total_rows` = COALESCE(#{totalRows}, `total_rows`),
+            `imported_rows` = 0, `failed_rows` = 0,
+            `speed_rows_per_sec` = NULL, `error_msg` = NULL,
+            `started_at` = NULL, `finished_at` = NULL
+        WHERE `ticket_id` = #{ticketId}
+    </update>
+
+    <update id="markFinished">
+        UPDATE `ticket_import_progress`
+        SET `phase` = #{phase}, `error_msg` = #{errorMsg}, `finished_at` = NOW(3)
+        WHERE `ticket_id` = #{ticketId}
+    </update>
+
+    <!-- 服务重启后残留的执行中行：恢复器置 INTERRUPTED -->
+    <update id="markInterrupted">
+        UPDATE `ticket_import_progress`
+        SET `phase` = 'INTERRUPTED', `error_msg` = #{errorMsg}, `finished_at` = NOW(3)
+        WHERE `phase` IN ('CREATING_TABLE', 'INSERTING')
+    </update>
+</mapper>

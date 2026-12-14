@@ -102,6 +102,9 @@ public class Ticket {
     /** 草稿原始内容（仅 DRAFT 态使用，JSON 原文：sql/multiStatement/delimiter）；提交时才跑判定，提交后保留作溯源 */
     private String draftPayload;
 
+    /** biz_type=IMPORT 时的导入定义（V24，JSON 原文：importId/fileName/sheetName/targetTable/columns/totalRows） */
+    private String importPayload;
+
     /** 期望执行时间 */
     private LocalDateTime expectExecAt;
 
