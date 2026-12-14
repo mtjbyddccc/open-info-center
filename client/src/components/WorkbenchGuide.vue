@@ -77,6 +77,12 @@ const emit = defineEmits<{ (e: 'close'): void; (e: 'tour'): void }>()
       <ul>
         <li><b>＋</b> 新建查询；<b>中键单击</b>标签页可直接关闭。</li>
         <li>标签上的小圆点颜色 = 该库的分级（<b>绿 L1 开发测试库 / 黄 L2 一般业务库 / 红 L3 核心生产库</b>）。</li>
+        <li>
+          <b>打开 / 保存 / 另存为</b>：标签栏右侧按钮。打开（<span class="kbd">Ctrl</span>+<span class="kbd">O</span>）可多选
+          <code>.sql</code> / <code>.txt</code>，空标签页原地载入、否则新开；保存（<span class="kbd">Ctrl</span>+<span class="kbd">S</span>）
+          首次弹框、之后静默写回关联文件；另存为用 <span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">S</span>。
+        </li>
+        <li>标签标题显示关联文件名；有未保存修改时标题后出现 <b>●</b>，保存后消失。也可以把 SQL 文件<b>直接拖进编辑区</b>导入。</li>
       </ul>
 
       <h4>6. 结果集操作</h4>

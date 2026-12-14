@@ -24,6 +24,19 @@ interface InfocenterBridge {
   openExternal: (url: string) => Promise<boolean>
   /** 退出客户端（强制升级弹窗用） */
   quit: () => Promise<boolean>
+  /** 打开本地 SQL 文件（系统选择器）；path 用于后续静默写回 */
+  openSql: () => Promise<{
+    canceled: boolean
+    files: { path: string; name: string; content: string; encoding?: string }[]
+    error?: string
+  }>
+  /** 保存 SQL 文本：带 path 且非另存为 → 静默写回；否则弹保存对话框 */
+  saveSql: (payload: {
+    content: string
+    defaultName?: string
+    path?: string | null
+    saveAs?: boolean
+  }) => Promise<{ canceled: boolean; path?: string; name?: string }>
   isElectron: boolean
 }
 

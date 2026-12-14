@@ -16,6 +16,12 @@ contextBridge.exposeInMainWorld('infocenter', {
   /** 退出客户端（强制升级弹窗用） */
   quit: () => ipcRenderer.invoke('app:quit'),
 
+  /** 打开本地 SQL 文件（系统文件选择器，可多选，返回内容 + 绝对路径） */
+  openSql: () => ipcRenderer.invoke('file:openSql'),
+
+  /** 保存 SQL 文本；带 path 且非另存为时静默写回，否则弹保存对话框 */
+  saveSql: (payload) => ipcRenderer.invoke('file:saveSql', payload),
+
   /** 是否运行在 Electron 内（渲染进程据此决定用真 IPC 还是浏览器 mock） */
   isElectron: true,
 })

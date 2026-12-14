@@ -18,7 +18,9 @@ import org.springframework.scheduling.annotation.EnableScheduling;
  */
 @SpringBootApplication
 @MapperScan("cn.infocenter.mapper")
-@ConfigurationPropertiesScan("cn.infocenter.config")
+// 扫描整个 cn.infocenter 而不只是 config：ExcelImportProperties 在 excelimport 包下，
+// 原来只扫 config 会漏注册 → 启动直接 UnsatisfiedDependency 失败
+@ConfigurationPropertiesScan("cn.infocenter")
 @EnableScheduling
 public class InfoCenterApplication {
 

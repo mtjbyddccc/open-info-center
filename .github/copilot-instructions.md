@@ -99,6 +99,10 @@ cd client; npm run dev
     `window.addEventListener('scroll', onViewportChange, true)` 在页面滚动时收起浮层；捕获阶段也会收到
     **浮层自身的滚动**，结果一滚就收起（表现为「根本不能滚」）。修法：`onViewportChange(e)` 里先判断
     `e.target` 是否落在 `panel` 内，是则直接 return。注意 `resize` 的 `e.target` 是 window，不受影响。
+13. **本地文件读写必须走 Electron IPC**：渲染层是 `sandbox:true`，没有 fs，拖进来的 `File` 也没有 `path`。
+    工作台的 SQL 打开 / 保存用 `preload` 暴露的 `window.infocenter.openSql / saveSql`（主进程
+    `file:openSql` / `file:saveSql`）。改动 `electron/main.js` 必须同步改 `preload.js` 与 `src/env.d.ts` 的类型；
+    浏览器环境由 `src/core/sqlFile.ts` 兜底（File System Access 或下载）。
 
 ## 7. 代码落点（改哪儿）
 

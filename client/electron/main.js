@@ -14,7 +14,8 @@
  * 注：原 infocenter:// 自定义协议（企微扫码登录回跳）已于 2026-11-12 移除 ——
  * 登录改为内网统一账号密码，不再需要浏览器回跳客户端。
  */
-const { app, BrowserWindow, shell, ipcMain } = require('electron')
+const { app, BrowserWindow, dialog, shell, ipcMain } = require('electron')
+const fs = require('node:fs/promises')
 const path = require('node:path')
 
 const isDev = !app.isPackaged
@@ -127,6 +128,116 @@ ipcMain.handle('shell:openExternal', async (_e, url) => {
 ipcMain.handle('app:quit', () => {
   setImmediate(() => app.quit())
   return true
+})
+
+/* ============================================================
+   本地 SQL 文件（工作台「打开 / 保存 / 另存为」）
+
+   为什么必须放主进程：渲染进程是 sandbox + contextIsolation，拿不到 fs，
+   拖进来的 File 也没有 path。这里只开两个很窄的口子：
+     - file:openSql  系统文件选择器 + 读文本（带编码识别）
+     - file:saveSql  已关联路径静默写回 / 未关联弹保存对话框
+   写盘只允许 .sql / .txt（静默写回时校验），并有 20MB 上限，
+   避免渲染层把这个通道当成任意文件写入口。
+============================================================ */
+
+const SQL_FILE_EXT = /\.(sql|txt)$/i
+const MAX_SQL_BYTES = 20 * 1024 * 1024
+
+/**
+ * 解码 .sql 文本：BOM 优先（UTF-8/UTF-16），无 BOM 先严格 UTF-8，失败再按 GBK 兜底。
+ * 内网有大量历史 GBK 脚本，直接按 UTF-8 读会把中文变成乱码/问号。
+ */
+function decodeSqlBuffer(buf) {
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    return { content: buf.subarray(3).toString('utf8'), encoding: 'utf-8-bom' }
+  }
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return { content: new TextDecoder('utf-16le').decode(buf.subarray(2)), encoding: 'utf-16le' }
+  }
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    return { content: new TextDecoder('utf-16be').decode(buf.subarray(2)), encoding: 'utf-16be' }
+  }
+  try {
+    return { content: new TextDecoder('utf-8', { fatal: true }).decode(buf), encoding: 'utf-8' }
+  } catch {
+    try {
+      return { content: new TextDecoder('gbk').decode(buf), encoding: 'gbk' }
+    } catch {
+      return { content: buf.toString('utf8'), encoding: 'utf-8' }
+    }
+  }
+}
+
+/** 打开本地 .sql / .txt（可多选）；返回文件内容 + 绝对路径（保存时据此静默写回） */
+ipcMain.handle('file:openSql', async () => {
+  const win = BrowserWindow.getFocusedWindow() || mainWindow
+  const options = {
+    title: '打开 SQL 文件',
+    properties: ['openFile', 'multiSelections'],
+    filters: [
+      { name: 'SQL 脚本', extensions: ['sql', 'txt'] },
+      { name: '所有文件', extensions: ['*'] },
+    ],
+  }
+  const r = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+  if (r.canceled || !r.filePaths.length) return { canceled: true, files: [] }
+
+  const files = []
+  for (const p of r.filePaths) {
+    try {
+      const stat = await fs.stat(p)
+      if (!stat.isFile()) continue
+      if (stat.size > MAX_SQL_BYTES) {
+        return { canceled: false, files, error: `文件超过 20MB，未载入：${path.basename(p)}` }
+      }
+      const decoded = decodeSqlBuffer(await fs.readFile(p))
+      files.push({ path: p, name: path.basename(p), content: decoded.content, encoding: decoded.encoding })
+    } catch (e) {
+      return { canceled: false, files, error: `读取失败：${path.basename(p)}（${e.message}）` }
+    }
+  }
+  return { canceled: false, files }
+})
+
+/**
+ * 保存 SQL 文本。
+ * `path` 有值且不是「另存为」→ 静默写回（Ctrl+S 不重复弹框，对齐 SSMS）；
+ * 写回失败（文件被删 / 目录不可写）自动退化为保存对话框。
+ */
+ipcMain.handle('file:saveSql', async (_e, payload) => {
+  const content = typeof payload?.content === 'string' ? payload.content : null
+  // 空文件也允许保存（SSMS 同样允许），只拦「根本没传内容」
+  if (content == null) throw new Error('没有可保存的内容')
+  if (Buffer.byteLength(content, 'utf8') > MAX_SQL_BYTES) throw new Error('内容超过 20MB，无法保存')
+
+  const existing = typeof payload?.path === 'string' ? payload.path : ''
+  const saveAs = payload?.saveAs === true
+  const win = BrowserWindow.getFocusedWindow() || mainWindow
+
+  if (!saveAs && existing && SQL_FILE_EXT.test(existing)) {
+    try {
+      await fs.writeFile(existing, content, 'utf8')
+      return { canceled: false, path: existing, name: path.basename(existing) }
+    } catch {
+      // 落到下面的保存对话框，让用户重新选位置
+    }
+  }
+
+  const defaultName =
+    typeof payload?.defaultName === 'string' && payload.defaultName ? payload.defaultName : 'query.sql'
+  const options = {
+    title: saveAs ? 'SQL 另存为' : '保存 SQL 文件',
+    defaultPath: existing || defaultName,
+    filters: [
+      { name: 'SQL 脚本', extensions: ['sql'] },
+      { name: '文本文件', extensions: ['txt'] },
+    ],
+  }
+  const r = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+  if (r.canceled || !r.filePath) return { canceled: true }
+  await fs.writeFile(r.filePath, content, 'utf8')
+  return { canceled: false, path: r.filePath, name: path.basename(r.filePath) }
 })
 
 /**

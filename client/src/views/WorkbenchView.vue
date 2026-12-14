@@ -9,7 +9,7 @@
  *
  * ⚠️ 本地拦截只是体验层；真正的强制在服务端 AST 重新判定 + 只读账号 DB 权限兜底。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import SqlEditor from '@/components/SqlEditor.vue'
 import SqlBlock from '@/components/SqlBlock.vue'
@@ -39,6 +39,15 @@ import { classify, formatSql, highlightSQL } from '@/core/sql'
 import { copyText } from '@/core/clipboard'
 import { DEMOS } from '@/core/demos'
 import { looksMultiStatement, looksUnseparatedStatements } from '@/core/multistmt'
+import {
+  isSqlFileName,
+  openSqlFiles,
+  readDroppedSqlFile,
+  saveSqlFile,
+  suggestSqlFileName,
+  type OpenedSqlFile,
+  type SqlFileHandle,
+} from '@/core/sqlFile'
 import { useColumnHints } from '@/composables/useColumnHints'
 import type { Assessment } from '@/types'
 
@@ -94,6 +103,12 @@ interface DraftTab {
   ds: string
   tableName?: string | null
   autoGen?: boolean
+  /** 关联的本地文件显示名（导入 / 保存后才有） */
+  fileName?: string | null
+  /** 关联文件绝对路径（仅 Electron 原生对话框 / 拖拽能拿到） */
+  filePath?: string | null
+  /** 有未保存到文件的修改（不存 savedSql 全文，避免草稿体积翻倍） */
+  dirty?: boolean
 }
 
 interface DraftSnapshot {
@@ -120,6 +135,9 @@ function loadDraft(): DraftSnapshot | null {
         ds: typeof t.ds === 'string' ? t.ds : '',
         tableName: typeof t.tableName === 'string' ? t.tableName : null,
         autoGen: !!t.autoGen,
+        fileName: typeof t.fileName === 'string' && t.fileName.trim() ? t.fileName.slice(0, 120) : null,
+        filePath: typeof t.filePath === 'string' && t.filePath.trim() ? t.filePath : null,
+        dirty: t.dirty === true,
       })
     }
     if (!list.length) return null
@@ -158,6 +176,19 @@ interface EditorTab {
   autoGen?: boolean
   /** 该标签页对应的表名（`null`/空 = 手写查询），用于「同表不重复开」去重 */
   tableName?: string | null
+  /** 关联的本地文件显示名（打开 / 保存 / 另存为后才有），标签标题优先显示它 */
+  fileName?: string | null
+  /** 关联文件绝对路径（仅 Electron 原生对话框 / 拖拽能拿到；浏览器为 null） */
+  filePath?: string | null
+  /**
+   * 最近一次落盘 / 载入时的内容快照，用于计算脏标记。
+   *
+   * <p>`null` = 明确有未保存修改（草稿恢复时用）：不把整篇 SQL 再存一份，
+   * 否则 localStorage 里的每条语句都要翻倍。
+   */
+  savedSql?: string | null
+  /** 浏览器 File System Access 句柄（仅内存，用于「再次保存静默写回」；不持久化） */
+  fileHandle?: SqlFileHandle | null
   /** 本标签页的结果（懒初始化，见 curResult） */
   result?: TabResult
   /**
@@ -174,8 +205,27 @@ let tabSeq = 1
 const restoredDraft = loadDraft()
 const tabs = reactive<EditorTab[]>(
   restoredDraft
-    ? restoredDraft.tabs.map((t) => ({ ...t, id: ++tabSeq }))
-    : [{ id: tabSeq, title: '查询 1', sql: DEMOS.select, ds: '' }],
+    ? restoredDraft.tabs.map((t) => ({
+        id: ++tabSeq,
+        title: t.title,
+        sql: t.sql,
+        ds: t.ds,
+        tableName: t.tableName ?? null,
+        autoGen: !!t.autoGen,
+        fileName: t.fileName ?? null,
+        filePath: t.filePath ?? null,
+        // 草稿只记 dirty 布尔：恢复后把「基线」补回来，后续编辑仍能正常算出脏状态
+        savedSql: t.dirty ? null : t.sql,
+      }))
+    : [
+        {
+          id: tabSeq,
+          title: '查询 1',
+          sql: DEMOS.select,
+          ds: '',
+          savedSql: DEMOS.select,
+        },
+      ],
 )
 const activeTabId = ref(restoredDraft ? tabs[Math.min(restoredDraft.active, tabs.length - 1)].id : 1)
 /** 最近一次草稿写入时间（0 = 本机还没有草稿）；状态条据此显示「草稿已保存」 */
@@ -476,7 +526,7 @@ async function openTemplate(t: DsTableItem, kind: 'insert' | 'update') {
 function openInNewTab(title: string, sql: string, selStart: number, selEnd: number) {
   tabSeq++
   const id = tabSeq
-  tabs.push({ id, title, sql, ds: curDs.value, tableName: null, autoGen: true })
+  tabs.push({ id, title, sql, ds: curDs.value, tableName: null, autoGen: true, savedSql: sql })
   activeTabId.value = id
   void nextTick(() => editorRef.value?.replaceAll(sql, selStart, selEnd))
 }
@@ -620,8 +670,11 @@ function openTableQuery(t: DsTableItem) {
   const cur = activeTab.value
 
   // ② 当前是空白的初始标签页 → 原地复用，不留空壳
-  if (cur && !cur.sql.trim() && !cur.tableName) {
+  //    关联了本地文件的标签页不算「空白页」：复用它会把文件内容覆盖成模板，
+  //    之后 Ctrl+S 还会静默写回原文件，是隐性的数据破坏。
+  if (cur && !cur.sql.trim() && !cur.tableName && !cur.fileName) {
     cur.sql = sql
+    cur.savedSql = sql
     cur.title = t.table
     cur.tableName = t.table
     cur.autoGen = true
@@ -629,7 +682,7 @@ function openTableQuery(t: DsTableItem) {
     // ③ 新开一个标签页（继承当前数据源连接，与 SSMS 在哪个连接下新建查询一致）
     tabSeq++
     const id = tabSeq
-    tabs.push({ id, title: t.table, sql, ds: curDs.value, tableName: t.table, autoGen: true })
+    tabs.push({ id, title: t.table, sql, ds: curDs.value, tableName: t.table, autoGen: true, savedSql: sql })
     activeTabId.value = id
   }
 
@@ -661,7 +714,7 @@ function addTab() {
   tabSeq++
   const id = tabSeq
   // 新标签页沿用当前连接：在 A 库下点「＋ 新建查询」，预期还是 A，不是清空成未绑定
-  tabs.push({ id, title: `查询 ${id}`, sql: '', ds: curDs.value, tableName: null })
+  tabs.push({ id, title: `查询 ${id}`, sql: '', ds: curDs.value, tableName: null, savedSql: '' })
   activeTabId.value = id
 }
 
@@ -689,7 +742,23 @@ function tabTitle(t: EditorTab): string {
   const d = tabDs(t)
   const dbPart = d ? `${d.dsName || d.name}（${d.type} · ${d.db}）` : t.ds ? '绑定的库已不可用' : '未选择数据源'
   const tbl = t.tableName ? `表 ${t.tableName} · ` : ''
-  return `${tbl}${dbPart} · 中键可关闭`
+  const file = t.filePath || t.fileName
+    ? `文件 ${t.filePath || t.fileName}${isDirty(t) ? '（有未保存修改）' : ''} · `
+    : ''
+  return `${file}${tbl}${dbPart} · 中键可关闭`
+}
+
+/**
+ * 标签页是否有「未保存到文件」的修改。
+ *
+ * <p>口径是「与最近一次落盘 / 载入的内容比较」，而不是模糊的「改过没有」：
+ * 点表名生成的模板、示例 SQL、历史语句载入都算初始基线，用户没再改过就不脏。
+ * `savedSql === null` 是草稿恢复时的「明确有改动」标记（不把整篇 SQL 再存一份）。
+ */
+function isDirty(t: EditorTab | undefined | null): boolean {
+  if (!t) return false
+  if (t.savedSql === undefined) return false
+  return t.savedSql === null || t.sql !== t.savedSql
 }
 
 function closeTab(id: number) {
@@ -749,10 +818,217 @@ function closeAllTabs() {
     sql: '',
     ds: curDs.value,
     tableName: null,
+    savedSql: '',
   })
   activeTabId.value = id
   closeTabMenu()
   toast('已关闭全部标签页')
+}
+
+/* ---------------- 本地 .sql 文件：打开 / 保存 / 另存为 / 拖拽导入 ----------------
+ *
+ * 交互语义对齐 SSMS：
+ *   - 首次保存 / 另存为 → 弹系统保存对话框；
+ *   - 再次 Ctrl+S → 静默写回已关联文件，不重复弹框；
+ *   - 打开文件 → 空标签页原地复用，否则新开（与 openTableQuery 同规则）；
+ *   - 标签标题显示关联文件名，有未保存修改时加 ● 脏标记。
+ *
+ * Electron 走主进程 IPC（能记住绝对路径），网页端走 File System Access / 下载兜底，
+ * 详见 core/sqlFile.ts。
+ */
+const savingTab = ref(false)
+const importingSql = ref(false)
+
+async function saveActiveTab(opts: { saveAs?: boolean } = {}) {
+  const t = activeTab.value
+  if (!t || savingTab.value) return
+  savingTab.value = true
+  // 落盘的是「按下按钮这一刻」的内容；对话框期间继续编辑不应被误清脏标记
+  const content = t.sql
+  try {
+    const r = await saveSqlFile({
+      content,
+      defaultName: suggestSqlFileName(t.fileName || t.title),
+      path: opts.saveAs ? null : t.filePath ?? null,
+      handle: opts.saveAs ? null : t.fileHandle ?? null,
+      saveAs: !!opts.saveAs,
+    })
+    if (r.canceled) return
+    t.fileName = r.name || t.fileName || suggestSqlFileName(t.title)
+    t.filePath = r.path ?? t.filePath ?? null
+    if (r.handle) t.fileHandle = r.handle
+    t.savedSql = content
+    // SSMS 语义：保存后标签标题改为文件名
+    t.title = t.fileName
+    if (!r.path && !r.handle) {
+      toast(`已下载 ${t.fileName}（网页端不支持写回原文件，下次保存会重新下载）`, 'warn')
+    } else {
+      toast(`已保存 ${t.fileName}`, 'ok')
+    }
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '保存失败', 'warn')
+  } finally {
+    savingTab.value = false
+  }
+}
+
+/**
+ * 把已读到的文件灌进标签页。
+ *
+ * <p>复用规则与 openTableQuery 一致：当前标签页是「空的初始页」→ 原地复用，
+ * 其余文件逐个新开；多个文件时激活第一个（与打开顺序一致）。
+ */
+function loadSqlFiles(files: OpenedSqlFile[]) {
+  const usable = files.filter((f) => f && typeof f.content === 'string')
+  if (!usable.length) return
+  const cur = activeTab.value
+  let reuse: EditorTab | null =
+    cur && !cur.sql.trim() && !cur.tableName && !cur.fileName ? cur : null
+  const opened: EditorTab[] = []
+
+  for (const f of usable) {
+    const name = f.name || 'query.sql'
+    if (reuse) {
+      reuse.title = name
+      reuse.sql = f.content
+      reuse.savedSql = f.content
+      reuse.fileName = name
+      reuse.filePath = f.path
+      reuse.fileHandle = null
+      reuse.tableName = null
+      reuse.autoGen = false
+      opened.push(reuse)
+      reuse = null
+    } else {
+      tabSeq++
+      const t: EditorTab = {
+        id: tabSeq,
+        title: name,
+        sql: f.content,
+        ds: curDs.value,
+        tableName: null,
+        autoGen: false,
+        fileName: name,
+        filePath: f.path,
+        savedSql: f.content,
+        fileHandle: null,
+      }
+      tabs.push(t)
+      opened.push(t)
+    }
+  }
+
+  activeTabId.value = opened[0].id
+  // 内容由 sqlText → v-model watch 同步进编辑器，这里只负责把焦点交回去
+  void nextTick(() => editorRef.value?.focus())
+
+  const big = usable.some((f) => f.content.length > DRAFT_MAX_SQL)
+  const enc = usable.find((f) => /gbk|utf-16/i.test(f.encoding))?.encoding
+  if (big) {
+    toast(`已打开 ${opened.length} 个文件 · 文件超过 20 万字符，本机草稿只保留前 20 万，建议直接保存到文件`, 'warn')
+  } else {
+    toast(
+      `已打开 ${opened.length === 1 ? opened[0].title : `${opened.length} 个 SQL 文件`}` +
+        (enc ? `（按 ${enc.toUpperCase()} 解码）` : ''),
+      'ok',
+    )
+  }
+}
+
+/** 「打开」按钮 / Ctrl+O：选本地 .sql / .txt 并载入标签页 */
+async function openSqlFilesFromDisk() {
+  if (importingSql.value) return
+  importingSql.value = true
+  try {
+    const r = await openSqlFiles()
+    if (r.error) toast(r.error, 'warn')
+    if (r.canceled || !r.files.length) return
+    loadSqlFiles(r.files)
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '打开文件失败', 'warn')
+  } finally {
+    importingSql.value = false
+  }
+}
+
+/* ---- 拖拽 .sql 到编辑区 ----
+ *
+ * 用深度计数而不是直接 true/false：dragleave 在子元素之间移动时也会触发，
+ * 直接置 false 会让遮罩一闪一闪。遮罩本身 pointer-events:none，不影响 drop。
+ */
+const dragDepth = ref(0)
+const dragActive = computed(() => dragDepth.value > 0)
+
+function hasFileDrag(e: DragEvent): boolean {
+  const dt = e.dataTransfer
+  if (!dt) return false
+  return Array.from(dt.types || []).includes('Files')
+}
+
+function onEditorDragEnter(e: DragEvent) {
+  if (!hasFileDrag(e)) return
+  e.preventDefault()
+  // 捕获阶段拦下来：否则 CodeMirror 会把文件名当文本插入编辑器
+  e.stopPropagation()
+  dragDepth.value++
+}
+
+function onEditorDragOver(e: DragEvent) {
+  if (!hasFileDrag(e)) return
+  e.preventDefault()
+  e.stopPropagation()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+}
+
+function onEditorDragLeave(e: DragEvent) {
+  if (!hasFileDrag(e)) return
+  e.preventDefault()
+  e.stopPropagation()
+  dragDepth.value = Math.max(0, dragDepth.value - 1)
+}
+
+async function onEditorDrop(e: DragEvent) {
+  if (!hasFileDrag(e)) return
+  e.preventDefault()
+  e.stopPropagation()
+  dragDepth.value = 0
+  const all = Array.from(e.dataTransfer?.files || [])
+  const sqls = all.filter((f) => isSqlFileName(f.name))
+  if (!sqls.length) {
+    toast(`只支持 .sql / .txt 文件（拖入了 ${all.length} 个不支持的文件）`, 'warn')
+    return
+  }
+  if (all.length > sqls.length) {
+    toast(`已忽略 ${all.length - sqls.length} 个非 .sql 文件`, 'warn')
+  }
+  importingSql.value = true
+  try {
+    const opened: OpenedSqlFile[] = []
+    for (const f of sqls) opened.push(await readDroppedSqlFile(f))
+    loadSqlFiles(opened)
+  } catch (err) {
+    toast(err instanceof Error ? err.message : '读取拖入文件失败', 'warn')
+  } finally {
+    importingSql.value = false
+  }
+}
+
+/**
+ * 页面级兜底：文件拖到编辑区以外时，浏览器 / Electron 默认会直接导航到该文件，
+ * 当前工作台现场（标签、结果）全部丢失。这里统一 preventDefault，只提示导入位置。
+ */
+function onWindowDragOverFile(e: DragEvent) {
+  if (!pageActive.value || !hasFileDrag(e)) return
+  e.preventDefault()
+}
+
+function onWindowDropFile(e: DragEvent) {
+  if (!pageActive.value || !hasFileDrag(e)) return
+  e.preventDefault()
+  dragDepth.value = 0
+  const el = e.target as Node | null
+  if (el && editorPaneRef.value?.contains(el)) return
+  toast('请把 .sql 文件拖到编辑区（SQL 编辑器区域）内导入', 'warn')
 }
 
 /* ---------------- 草稿自动保存 ----------------
@@ -771,7 +1047,7 @@ let draftTimer: number | undefined
 let clearedFingerprint = ''
 
 function draftFingerprint(): string {
-  return JSON.stringify(tabs.map((t) => [t.title, t.sql, t.ds, t.tableName ?? null]))
+  return JSON.stringify(tabs.map((t) => [t.title, t.sql, t.ds, t.tableName ?? null, t.fileName ?? null]))
 }
 
 function saveDraftNow() {
@@ -793,6 +1069,9 @@ function saveDraftNow() {
         ds: t.ds,
         tableName: t.tableName ?? null,
         autoGen: !!t.autoGen,
+        fileName: t.fileName ?? null,
+        filePath: t.filePath ?? null,
+        dirty: isDirty(t),
       })),
     }
     localStorage.setItem(draftKey(), JSON.stringify(snapshot))
@@ -930,7 +1209,11 @@ function loadDemo(key: string) {
   sqlText.value = DEMOS[key] ?? ''
   // 示例 SQL 现在是用户正在看的内容，后续点表名应新开标签页而不是覆盖它
   const t = tabs.find((x) => x.id === activeTabId.value)
-  if (t) t.autoGen = false
+  if (t) {
+    t.autoGen = false
+    // 示例是「载入的初始内容」，不算用户未保存修改
+    t.savedSql = t.sql
+  }
 }
 
 function formatSQL() {
@@ -1284,16 +1567,39 @@ function onWinResize() {
 }
 
 /**
- * F5 兜底：焦点不在编辑器时也要执行查询，而不是刷新整个客户端。
+ * F5 兜底 + 全局文件快捷键。
  *
  * <p>编辑器内的 F5 由 CodeMirror keymap 接管（返回 true 即 preventDefault）。
  * 但焦点落在结果区、按钮、或页面空白处时，F5 仍是浏览器/Electron 的默认「刷新」——
  * 一按整页重载、查询结果全丢，这在客户端里代价太大。
  *
- * <p>例外：焦点在输入框 / 文本域里交给原生处理（那些地方 F5 没有刷新语义，
- * 但也不该被我们拦下来触发查询，避免「填变更原因时误执行 SQL」）。
+ * <p>Ctrl/Cmd+S / Shift+S / O 也在这里兜：
+ * 焦点不在编辑器内时同样要生效，且必须 preventDefault 拦掉浏览器默认的「保存网页」；
+ * 编辑器内 CodeMirror 没绑定这两个组合，事件会正常冒泡到这里。
+ *
+ * <p>例外：焦点在输入框 / 文本域里时，F5 交给原生处理（那些地方 F5 没有刷新语义，
+ * 但也不该被我们拦下来触发查询，避免「填变更原因时误执行 SQL」）；
+ * Ctrl+S 不受此限制 —— 保存是全局语义，填备注时按 Ctrl+S 也应该保存当前标签页。
  */
 function onWindowKeydown(e: KeyboardEvent) {
+  // 工作台被 keep-alive 缓存：切到别的模块后监听器仍在，不能在那里劫持 F5 / Ctrl+S
+  if (!pageActive.value) return
+
+  const mod = e.ctrlKey || e.metaKey
+  if (mod && !e.altKey) {
+    const k = e.key.toLowerCase()
+    if (k === 's') {
+      e.preventDefault()
+      void saveActiveTab({ saveAs: e.shiftKey })
+      return
+    }
+    if (k === 'o' && !e.shiftKey) {
+      e.preventDefault()
+      void openSqlFilesFromDisk()
+      return
+    }
+  }
+
   if (e.key !== 'F5' || e.ctrlKey || e.metaKey || e.altKey) return
   const el = e.target as HTMLElement | null
   const tag = el?.tagName
@@ -1301,6 +1607,11 @@ function onWindowKeydown(e: KeyboardEvent) {
   e.preventDefault()
   void runSQL()
 }
+
+/** 当前工作台是否处于激活状态（keep-alive 失活时不再接管全局快捷键） */
+const pageActive = ref(true)
+onActivated(() => (pageActive.value = true))
+onDeactivated(() => (pageActive.value = false))
 
 onBeforeUnmount(() => {
   onSplitterUp()
@@ -2196,6 +2507,7 @@ function loadHistoryToTab(h: QueryHistoryItem) {
     title: `历史 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`,
     sql: h.sqlText,
     ds: code,
+    savedSql: h.sqlText,
   }
   tabs.push(t)
   activeTabId.value = t.id
@@ -2523,6 +2835,9 @@ onMounted(async () => {
   await refreshHistory()
   window.addEventListener('resize', onWinResize)
   window.addEventListener('keydown', onWindowKeydown)
+  // 文件拖到编辑区外时不要让浏览器直接打开它（见 onWindowDropFile）
+  window.addEventListener('dragover', onWindowDragOverFile)
+  window.addEventListener('drop', onWindowDropFile)
   // 关闭 / 刷新前把防抖窗口里还没落盘的最后一笔编辑写掉
   window.addEventListener('beforeunload', onBeforeUnloadDraft)
   // 右键菜单：点页面任意位置关闭（菜单自身的点击已 stopPropagation）
@@ -2544,6 +2859,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', onBeforeUnloadDraft)
+  window.removeEventListener('dragover', onWindowDragOverFile)
+  window.removeEventListener('drop', onWindowDropFile)
   // 切模块（keep-alive 失活）/ 登出时不一定会触发 beforeunload，这里再兜底一次
   saveDraftNow()
 })
@@ -2822,7 +3139,15 @@ async function reloadDatasources() {
       </div>
 
       <!-- 编辑器 -->
-      <div ref="editorPaneRef" class="editor" :style="editorPaneStyle">
+      <div
+        ref="editorPaneRef"
+        class="editor"
+        :style="editorPaneStyle"
+        @dragenter.capture="onEditorDragEnter"
+        @dragover.capture="onEditorDragOver"
+        @dragleave.capture="onEditorDragLeave"
+        @drop.capture="onEditorDrop"
+      >
         <div class="ed-tabs">
           <!-- 标签页多了要能横向滚动，否则新开的表会被挤出可视区 -->
           <div class="ed-tabs-scroll">
@@ -2839,12 +3164,46 @@ async function reloadDatasources() {
               <!-- 表标签页加个小图标，和手写查询区分开 -->
               <span v-if="t.tableName" class="tbl-ic" aria-hidden="true">▤</span>
               <span class="t-name">{{ t.title }}</span>
+              <!-- 脏标记：编辑后出现，保存 / 载入后消失 -->
+              <span v-if="isDirty(t)" class="dirty-dot" title="有未保存到文件的修改">●</span>
               <!-- 每个标签页绑定的库都印在标签上：切回来时一眼知道这条 SQL 连的是哪个库 -->
               <span class="t-ds" :class="'dot-' + (tabDs(t)?.tier || 'none')">{{ tabDsLabel(t) }}</span>
               <span v-if="tabs.length > 1" class="x" title="关闭" @click.stop="closeTab(t.id)">✕</span>
             </div>
           </div>
           <div class="ed-tab add" title="新建查询标签页" @click="addTab">＋</div>
+          <!-- 文件操作：与 SSMS 的 Open / Save / Save As 对齐；不放进顶栏是因为
+               顶栏已有执行 / 导出 / 上限等控件，再多会把运行提示挤掉 -->
+          <div class="ed-file-acts">
+            <button
+              type="button"
+              class="ed-fact"
+              :disabled="importingSql"
+              title="打开本地 .sql / .txt 文件（Ctrl+O）；也可以直接把文件拖进编辑区"
+              @click="openSqlFilesFromDisk"
+            >
+              打开
+            </button>
+            <button
+              type="button"
+              class="ed-fact"
+              :class="{ dirty: isDirty(activeTab) }"
+              :disabled="savingTab"
+              title="保存到关联文件（Ctrl+S）；未关联文件时弹出另存为"
+              @click="saveActiveTab()"
+            >
+              保存
+            </button>
+            <button
+              type="button"
+              class="ed-fact"
+              :disabled="savingTab"
+              title="另存为…（Ctrl+Shift+S），保存后标签关联新文件"
+              @click="saveActiveTab({ saveAs: true })"
+            >
+              另存为
+            </button>
+          </div>
         </div>
 
         <SqlEditor
@@ -2858,6 +3217,14 @@ async function reloadDatasources() {
           @selection-change="onSelectionChange"
           @cursor-change="onCursorChange"
         />
+
+        <!-- 拖拽遮罩：只提示，不挡事件（pointer-events:none） -->
+        <div v-if="dragActive" class="ed-drop-mask">
+          <div class="ed-drop-box">
+            松开导入 SQL 文件
+            <span>.sql / .txt · 可多选</span>
+          </div>
+        </div>
 
         <div class="stmt-bar">
           <span>语句识别：</span>

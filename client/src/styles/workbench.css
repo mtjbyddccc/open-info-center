@@ -114,7 +114,7 @@
 .wb-splitter:hover .grip,.wb-splitter.dragging .grip{background:var(--primary);width:72px}
 
 /* ---------- SQL 编辑器（深色） ---------- */
-.editor{flex:1.05;min-height:120px;display:flex;flex-direction:column;background:#21232b;border:1px solid #2c2f38;border-radius:var(--radius);overflow:hidden}
+.editor{flex:1.05;min-height:120px;display:flex;flex-direction:column;background:#21232b;border:1px solid #2c2f38;border-radius:var(--radius);overflow:hidden;position:relative}
 .ed-tabs{display:flex;background:#1b1d24;border-bottom:1px solid #2c2f38;flex:none;min-width:0}
 /* 标签页横向滚动容器：表开多了不能把「＋」挤出可视区 */
 .ed-tabs-scroll{display:flex;flex:1;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
@@ -143,6 +143,23 @@
 .ed-tab.on .t-ds::before{box-shadow:0 0 0 2px rgba(255,255,255,.08)}
 .ed-tab .x{opacity:.5;font-size:13px;flex:none}
 .ed-tab .x:hover{opacity:1;color:var(--red)}
+/* 脏标记：有未保存到文件的修改。用琥珀色而不是红色 —— 红色留给「关闭」与危险操作 */
+.ed-tab .dirty-dot{flex:none;font-size:10px;line-height:1;color:#e0a52b}
+.ed-tab.on .dirty-dot{color:#ffc54d}
+/* 标签栏右侧的文件操作（对齐 SSMS 的 Open / Save / Save As），不随标签滚动 */
+.ed-file-acts{display:flex;align-items:center;gap:2px;padding:0 6px;flex:none;border-left:1px solid #2c2f38;background:#1b1d24}
+.ed-fact{background:transparent;border:1px solid transparent;color:#8b93a1;font-size:11.5px;padding:2px 7px;border-radius:4px;cursor:pointer;white-space:nowrap}
+.ed-fact:hover:not(:disabled){background:#2b2f3a;border-color:#3a3f4d;color:#e8eaf0}
+.ed-fact:disabled{opacity:.45;cursor:default}
+/* 有未保存修改时「保存」按钮亮起来，提醒落盘 */
+.ed-fact.dirty{color:#ffc54d;border-color:rgba(224,165,43,.35)}
+.ed-fact.dirty:hover:not(:disabled){color:#ffe1a0;border-color:rgba(224,165,43,.6);background:rgba(224,165,43,.12)}
+/* 拖拽导入遮罩：pointer-events:none，否则会挡住 drop 目标 */
+.ed-drop-mask{position:absolute;inset:0;z-index:20;pointer-events:none;display:flex;align-items:center;justify-content:center;
+  background:rgba(20,24,33,.72);backdrop-filter:blur(1px)}
+.ed-drop-box{border:2px dashed #5b82c9;border-radius:10px;padding:22px 34px;text-align:center;
+  color:#dbe7ff;font-size:14px;font-weight:600;background:rgba(43,95,217,.14);line-height:1.5}
+.ed-drop-box span{display:block;margin-top:4px;font-size:11.5px;font-weight:400;color:#9fc0ff}
 /* 新建按钮固定在右侧，不随标签滚动 */
 .ed-tab.add{flex:none;border-right:0;color:#8b93a1}
 .ed-tab.add:hover{background:#2b2f3a;color:#9fc0ff}
