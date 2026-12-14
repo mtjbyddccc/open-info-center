@@ -198,9 +198,13 @@ async function loadAuditors() {
   }
 }
 
+/** 指标英文名：OM Metric.name / FQN 的字符集约束（与服务端 V23 校验同款） */
+const OM_NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,198}$/
+
 function blankForm(): GovMetric {
   return {
     metricName: '',
+    omMetricName: '',
     businessAbbr: '',
     metricDesc: '',
     bizDesc: '',
@@ -271,6 +275,7 @@ function openEdit(m: GovMetric) {
     ...blankForm(),
     ...m,
     // 可空文本统一成 ''，避免 v-model 在 null 上出现「空但又不是空串」的怪状态
+    omMetricName: m.omMetricName ?? '',
     businessAbbr: m.businessAbbr ?? '',
     metricDesc: m.metricDesc ?? '',
     bizDesc: m.bizDesc ?? '',
@@ -300,6 +305,11 @@ async function submitForm() {
   const f = form.value
   if (!f.metricName.trim()) return toast('请填写指标名称', 'warn')
   if (f.metricName.trim().length > 200) return toast('指标名称不能超过 200 字', 'warn')
+  // V23：英文名选填；一旦填写必须是 OM 可接受的实体名，否则推送阶段才失败
+  const omName = f.omMetricName?.trim() || ''
+  if (omName && !OM_NAME_RE.test(omName)) {
+    return toast('指标英文名需以字母开头，仅含字母/数字/下划线（最长 199 位）', 'warn')
+  }
   if (!f.metricType) return toast('请选择指标类型', 'warn')
   if (!f.status) return toast('请选择指标状态', 'warn')
   if (f.unit === 'Other' && !f.customUnit?.trim()) {
@@ -313,6 +323,7 @@ async function submitForm() {
   // 原样回传既无意义，也会受时间格式影响（服务端已做宽松解析，但仍应保持请求最小化）
   const payload: GovMetric = {
     metricName: f.metricName.trim(),
+    omMetricName: omName || null,
     businessAbbr: f.businessAbbr?.trim() || null,
     metricDesc: f.metricDesc?.trim() || null,
     bizDesc: f.bizDesc?.trim() || null,
@@ -460,6 +471,9 @@ const syncOf = (n?: number | null) => OM_SYNC_STATUS[n ?? 0] || { t: '—', c: '
             <tr v-for="m in rows" :key="m.id ?? m.metricName" class="clickable" @click="openEdit(m)">
               <td class="wrap">
                 <div style="font-weight: 600">{{ m.metricName }}</div>
+                <div v-if="m.omMetricName" style="font-size: 11.5px; color: var(--text-3)">
+                  <code>{{ m.omMetricName }}</code>
+                </div>
                 <div v-if="m.businessAbbr" style="font-size: 11.5px; color: var(--text-3)">
                   {{ m.businessAbbr }}
                 </div>
@@ -490,14 +504,18 @@ const syncOf = (n?: number | null) => OM_SYNC_STATUS[n ?? 0] || { t: '—', c: '
                 <span class="badge" :class="'b-' + syncOf(m.syncedToOm).c" :title="m.lastError || ''">
                   {{ syncOf(m.syncedToOm).t }}
                 </span>
+                <!--
+                  「重推」只对 active 且 未同步(0)/失败(3) 显示：
+                  draft 不推 OM；deprecated 行恒「未同步」+ lastError「已废弃，OM 侧已下线」是预期状态。
+                -->
                 <button
-                  v-if="m.syncedToOm === 3"
+                  v-if="m.status === 'active' && (m.syncedToOm === 0 || m.syncedToOm === 3)"
                   class="btn btn-sm"
                   style="margin-left: 6px"
                   :disabled="resyncing === m.id"
                   @click.stop="doResync(m)"
                 >
-                  {{ resyncing === m.id ? '推送中…' : '重试' }}
+                  {{ resyncing === m.id ? '推送中…' : '重推' }}
                 </button>
               </td>
               <td class="num nowrap">{{ m.updatedAt || '—' }}</td>
@@ -535,17 +553,32 @@ const syncOf = (n?: number | null) => OM_SYNC_STATUS[n ?? 0] || { t: '—', c: '
       <div class="form-sec">定位</div>
       <div class="two-col">
         <div class="field">
-          <label>指标名称 <span class="req">*</span><span class="tip">（唯一，≤200 字；同步到 OM Metric.name）</span></label>
+          <label>指标名称 <span class="req">*</span><span class="tip">（唯一，≤200 字；中文名同步到 OM displayName）</span></label>
           <input v-model="form.metricName" class="input" maxlength="200" placeholder="如：日销售额" />
         </div>
+        <div class="field">
+          <label>
+            指标英文名
+            <span class="tip">（同步 OpenMetadata 用，字母开头，仅字母/数字/下划线；选填，但推送 OM 必填）</span>
+          </label>
+          <input
+            v-model="form.omMetricName"
+            class="input"
+            maxlength="199"
+            pattern="[A-Za-z][A-Za-z0-9_]*"
+            placeholder="如：big_location_count"
+          />
+        </div>
+      </div>
+      <div class="two-col">
         <div class="field">
           <label>业务缩写<span class="tip">（派生/衍生 = 维度缩写_原子指标）</span></label>
           <input v-model="form.businessAbbr" class="input" placeholder="如：day_sales_amt" />
         </div>
-      </div>
-      <div class="field">
-        <label>业务描述<span class="tip">（如：海运入库行为；仅台账展示，不推 OM）</span></label>
-        <input v-model="form.bizDesc" class="input" placeholder="如：海运入库行为" />
+        <div class="field">
+          <label>业务描述<span class="tip">（如：海运入库行为；仅台账展示，不推 OM）</span></label>
+          <input v-model="form.bizDesc" class="input" placeholder="如：海运入库行为" />
+        </div>
       </div>
       <div class="field">
         <label>指标描述<span class="tip">（同步到 OM description）</span></label>
@@ -645,7 +678,8 @@ const syncOf = (n?: number | null) => OM_SYNC_STATUS[n ?? 0] || { t: '—', c: '
       </div>
 
       <div v-if="editingId != null" class="sync-note">
-        同步信息：FQN <code>{{ form.omMetricFqn || '（尚未同步）' }}</code> · 最近成功时间
+        同步信息：指标英文名 <code>{{ form.omMetricName || '（未填）' }}</code> · FQN
+        <code>{{ form.omMetricFqn || '（尚未同步）' }}</code> · 最近成功时间
         {{ form.syncedAt || '—' }}
         <div v-if="form.lastError" style="color: var(--red); margin-top: 2px">最近错误：{{ form.lastError }}</div>
       </div>

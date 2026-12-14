@@ -22,8 +22,13 @@ import type { TicketView } from './ticket'
 /** 指标口径台账行（与后端 `GovMetric` 实体同构） */
 export interface GovMetric {
   id?: number | null
-  /** 指标名称（UK，≤200；同步到 OM Metric.name） */
+  /** 指标名称（UK，≤200；中文名，同步到 OM Metric.displayName） */
   metricName: string
+  /**
+   * 指标英文名（V23，UK，选填；OM Metric.name / FQN）。
+   * OM 实体名拒收中文，推送 OM 时英文名必填：字母开头，仅字母/数字/下划线。
+   */
+  omMetricName?: string | null
   /** 业务缩写（派生/衍生 = 维度缩写_原子指标） */
   businessAbbr?: string | null
   /** 指标描述（同步到 OM description） */
@@ -142,7 +147,7 @@ export const govApi = {
     })
   },
 
-  /** 手动重推 OM（同步失败时的「重试」） */
+  /** 手动重推 OM（仅 active 且 未同步(0)/失败(3) 可用；其余状态服务端 40902） */
   resync(id: number): Promise<void> {
     return request<void>(`/gov/metrics/${id}/resync`, { method: 'POST', body: {} })
   },

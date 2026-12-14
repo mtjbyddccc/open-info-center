@@ -317,8 +317,14 @@ onMounted(async () => {
   if (qTable) fromTable.value = qTable
   if (qSec) fromSecLevel.value = qSec
   if (qDs != null) {
-    const n = Number(qDs)
-    if (Number.isFinite(n) && dsList.value.some((d) => d.id === n)) dsId.value = n
+    // 兼容两种写法：新链接传真实 dsId；旧链接/手写 URL 可能传数据源编码。
+    // 只认 id 会把编码静默忽略，回落到第一个数据源 —— 用户看到的目标库就错了。
+    const raw = String(qDs)
+    const n = Number(raw)
+    const hit = Number.isFinite(n) && raw.trim() !== ''
+      ? dsList.value.find((d) => d.id === n)
+      : dsList.value.find((d) => d.dsCode === raw)
+    if (hit) dsId.value = hit.id
   }
   if (qSql) sql.value = qSql
   /*

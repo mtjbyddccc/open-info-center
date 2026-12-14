@@ -49,11 +49,11 @@ function check(name, cond, extra = '') {
 
 const STAMP = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)
 const METRIC_NAME = `【联调】日销售额测试指标_${STAMP}`
+const METRIC_OM_NAME = `smoke_day_sales_${STAMP}`
 const OP_TITLE = `【联调测试】刷新测试库广告费_${STAMP}`
 
 const sam = await login('sam')
 const raphael = await login('raphael')
-const lx = await login('liangxinyu')
 
 /* ---------------- 运维报备 ---------------- */
 
@@ -119,10 +119,13 @@ check('OPS 工单拒绝执行（无执行环节）', exec.code !== 0, `code=${ex
 
 // 8. 口径审核池候选
 const calAuditors = await call('/gov/metrics/auditors', { token: sam })
-const lxCandidate = (calAuditors.data || []).find((u) => u.username === 'liangxinyu') || (calAuditors.data || [])[0]
+// 池成员随管理台配置变化，不能写死用户名；排除提交人 sam（自审禁止）
+const lxCandidate = (calAuditors.data || []).find((u) => u.username && u.username !== 'sam')
 check('GET /gov/metrics/auditors 返回口径审核池', calAuditors.code === 0 && (calAuditors.data || []).length > 0,
   `候选 ${calAuditors.data?.length ?? 0} 人：${(calAuditors.data || []).map((u) => u.username).join('、')}`)
 const auditorIds = [lxCandidate?.userId]
+// 用被选中的审核人本人登录审批（种子账号初始口令 123456）
+const lx = lxCandidate?.username ? await login(lxCandidate.username) : null
 
 // 9. 提交「新增」审核（含 unit=Other 自定义单位）
 const applyCreate = await call('/gov/metrics/apply', {
@@ -131,6 +134,7 @@ const applyCreate = await call('/gov/metrics/apply', {
   body: {
     metric: {
       metricName: METRIC_NAME,
+      omMetricName: METRIC_OM_NAME,
       businessAbbr: 'day_sales_amt_smoke',
       metricDesc: '联调冒烟用指标，验证口径工单增删改查与 OM 同步状态语义',
       metricType: 'atomic',
@@ -177,6 +181,17 @@ if (dup.code === 0) {
   })
 }
 
+// 12.1 指标英文名格式非法 → 42201（OM name 只允许字母开头 + 字母/数字/下划线）
+const badOmName = await call('/gov/metrics/apply', {
+  method: 'POST',
+  token: sam,
+  body: {
+    metric: { metricName: `${METRIC_NAME}_om`, metricType: 'atomic', status: 'draft', omMetricName: '123-bad' },
+    auditorUserIds: auditorIds,
+  },
+})
+check('指标英文名格式非法被拒', badOmName.code === 42201, `code=${badOmName.code} ${badOmName.msg}`)
+
 // 13. 非法枚举 → 42201
 const badEnum = await call('/gov/metrics/apply', {
   method: 'POST',
@@ -206,6 +221,18 @@ check('审批后自动落库可检索', list.code === 0 && !!row, row ? `id=${ro
 const metricId = row?.id
 check('表名保存自动转小写', row?.tableName === 'dwd_sales_day', row?.tableName)
 check('新增后同步状态=未同步(0)', row?.syncedToOm === 0, `syncedToOm=${row?.syncedToOm}`)
+check('指标英文名落库', row?.omMetricName === METRIC_OM_NAME, row?.omMetricName)
+
+// 15.1 指标英文名 UK 重复 → 42201（不同中文名、同一英文名）
+const dupOmName = await call('/gov/metrics/apply', {
+  method: 'POST',
+  token: sam,
+  body: {
+    metric: { metricName: `${METRIC_NAME}_dupom`, omMetricName: METRIC_OM_NAME, metricType: 'atomic', status: 'draft' },
+    auditorUserIds: auditorIds,
+  },
+})
+check('指标英文名重复被拒', dupOmName.code === 42201, `code=${dupOmName.code} ${dupOmName.msg}`)
 
 // 16. 详情
 const detail = await call(`/gov/metrics/${metricId}`, { token: sam })
@@ -226,9 +253,13 @@ check('修改审核通过', updateApprove.code === 0 && updateApprove.data?.stat
 const afterUpdate = await call(`/gov/metrics/${metricId}`, { token: sam })
 check('台账已更新为 active', afterUpdate.data?.status === 'active', afterUpdate.data?.metricDesc)
 
-// 18. 手动重推（OM 未配置 → 不报错，只记 last_error）
+// 18. 手动重推：
+//   OM 未配置/开关未打开 → 40902；已启用且指标处于未同步/失败 → 0；
+//   已同步/上传中 → 40902（新契约：仅 active + synced∈{0,3} 可重推）。
+// 因此这里接受 0 / 40902，二者都说明接口按开关与状态正确分流。
 const resync = await call(`/gov/metrics/${metricId}/resync`, { method: 'POST', token: sam, body: {} })
-check('POST /gov/metrics/{id}/resync', resync.code === 0, `code=${resync.code}`)
+check('POST /gov/metrics/{id}/resync 按开关/状态分流', resync.code === 0 || resync.code === 40902,
+  `code=${resync.code} ${resync.msg}`)
 
 // 19. 权限：raphael 无 governance → 40301
 const noPerm = await call('/gov/metrics?page=1&size=5', { token: raphael })

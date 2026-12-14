@@ -1818,6 +1818,9 @@ public class TicketService {
                 t.getEstAffectedRows(), t.getEstScanRows(), Boolean.TRUE.equals(t.getIsFullTable()),
                 parseJsonOrNull(t.getDangerSnapshot()),
                 parseJsonOrNull(t.getExportPayload()),
+                // 申请内容快照（OPS / CALIBER / CALC_PARAM 才有值）：口径审核工单没有 ticket_sql 行，
+                // 审核人要在工单界面看到「改前 → 改后」只能靠这份快照
+                parseJsonOrNull(t.getOpsPayload()),
                 TicketStatus.DRAFT.equals(t.getStatus()) ? parseJsonOrNull(t.getDraftPayload()) : null,
                 fmt(t.getExpectExecAt()), fmt(t.getSubmittedAt()), fmt(t.getApprovedAt()),
                 fmt(t.getExecutedAt()), nn(t.getExecBatchNo()),

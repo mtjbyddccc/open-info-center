@@ -60,6 +60,10 @@
         SELECT <include refid="cols"/> FROM `gov_metric` WHERE `metric_name` = #{metricName}
     </select>
 
+    <select id="selectByOmName" resultMap="govMap">
+        SELECT <include refid="cols"/> FROM `gov_metric` WHERE `om_metric_name` = #{omMetricName}
+    </select>
+
     <insert id="insert" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO `gov_metric`
           (`metric_name`, `om_metric_name`, `business_abbr`, `metric_desc`, `biz_desc`,

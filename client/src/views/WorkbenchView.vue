@@ -2294,9 +2294,17 @@ function blockToTicket() {
   const text = execSql.value || runText.value
   // multi=1：让提单页直接勾上「多语句」——
   // 不带的话那边只能靠分隔符猜，多行写法的工单得再手动勾一次才得到正确判定
+  //
+  // ds 必须传真实 dsId：curDs 是数据源编码（如 local-cxtrade），
+  // 建单页按 id 匹配，传编码会匹配不上而回落到第一个数据源 → 目标库显示错误。
+  const id = dsIdByCode.value[curDs.value]
   router.push({
     name: 'ticket-new',
-    query: { sql: text, ds: curDs.value, ...(looksMultiStatement(text) ? { multi: '1' } : {}) },
+    query: {
+      sql: text,
+      ...(id != null ? { ds: String(id) } : {}),
+      ...(looksMultiStatement(text) ? { multi: '1' } : {}),
+    },
   })
 }
 

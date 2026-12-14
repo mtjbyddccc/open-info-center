@@ -12,6 +12,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppModal from '@/components/AppModal.vue'
+import CaliberDiffTable, { CALIBER_OP_TEXT } from '@/components/CaliberDiffTable.vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
 import NiceSelect, { type NiceOption } from '@/components/NiceSelect.vue'
 import ResubmitTicketModal from '@/components/ResubmitTicketModal.vue'
@@ -87,6 +88,14 @@ const isOps = computed(() => t.value?.bizType === 'OPS')
 const isCaliber = computed(() => t.value?.bizType === 'CALIBER')
 const isCalcParam = computed(() => t.value?.bizType === 'CALC_PARAM')
 const isAuditOnly = computed(() => isOps.value || isCaliber.value || isCalcParam.value)
+/**
+ * 口径审核（CALIBER）申请内容：来自 `ticket.ops_payload` 快照。
+ *
+ * <p>该工单没有 `ticket_sql` 行，审核人要判断「改得对不对」必须先看到口径内容，
+ * 所以详情页直接展示字段级「变更前 → 变更后」（与审计页共用 `CaliberDiffTable`）。
+ */
+const caliberOpText = computed(() => CALIBER_OP_TEXT[String(t.value?.opsPayload?.op || '')] || '口径审核')
+const caliberMetricName = computed(() => String(t.value?.opsPayload?.metricName || ''))
 /** 待执行（APPROVED）可执行；执行失败（FAILED）允许提交人直接重试，无需重新审批 */
 const canExecute = computed(
   () => !!t.value && !isAuditOnly.value && ['APPROVED', 'FAILED'].includes(t.value.status) && isSubmitter.value,
@@ -326,13 +335,24 @@ async function doRevoke() {
                 审批通过后自动归档到「运维审计」模块；如需查看操作留痕，请前往该模块检索本工单号。
               </div>
             </div>
-            <!-- 口径审核（CALIBER）：审批通过后由服务端自动落库 + 推 OM，无 SQL 执行 -->
-            <div v-else-if="isCaliber" class="card">
-              <div class="card-title">指标口径交叉审核 <span class="sub">通过后自动落库并推 OM，无执行环节</span></div>
-              <div class="card-body" style="font-size: 12.5px; line-height: 1.7; color: var(--text-2)">
-                本条为指标口径审核工单（新增 / 修改 / 删除）。审批通过后服务端自动写入台账、
-                写字段级审计并异步推送 OpenMetadata；驳回则数据不变。
-                变更明细：{{ t.reason || '—' }}
+            <!-- 口径审核（CALIBER）：无 ticket_sql 行，内容全在 ops_payload 快照里（审批前必须可见） -->
+            <div v-else-if="isCaliber" class="card cal-card">
+              <div class="card-title">
+                指标口径内容
+                <span class="sub">审批通过后自动落库并推 OM，无执行环节</span>
+              </div>
+              <div class="card-body">
+                <div class="cal-meta">
+                  <span>操作类型：<b>{{ caliberOpText }}</b></span>
+                  <span v-if="caliberMetricName">指标：<b>{{ caliberMetricName }}</b></span>
+                </div>
+                <CaliberDiffTable :payload="t.opsPayload" fill />
+                <div class="cal-foot">
+                  快照取自提交时的申请内容；口径台账在会签全部通过后才落库，驳回则数据不变。
+                  <template v-if="t.opsPayload?.op === 'UPDATE'">
+                    「变更前」为「—」的字段表示当时未纳入快照（历史工单）。
+                  </template>
+                </div>
               </div>
             </div>
             <!-- 计算参数审核（CALC_PARAM，V22）：与指标口径同构，但不推 OM -->
@@ -605,6 +625,61 @@ async function doRevoke() {
 </template>
 
 <style scoped>
+/* ---------- 一屏显示：详情页外层不再滚动 ----------
+   全局 .detail-wrap 是 overflow:auto，窗口矮于内容时整页出现滚动条。
+   这里改为固定高度布局：页头 / 横幅固定，.d-grid 吃掉剩余高度，
+   溢出只发生在列内（左列 / 右列各自滚动），口径表格再在卡片内滚动。 */
+.detail-wrap {
+  overflow: hidden;
+}
+.detail-wrap > * {
+  flex: none;
+}
+.d-grid {
+  flex: 1;
+  min-height: 0;
+  align-items: stretch;
+}
+.d-grid .l,
+.d-grid .r {
+  min-height: 0;
+  overflow: auto;
+}
+
+/* 口径审核卡片：撑满左列剩余高度，内容表格自己滚（.cal-scroll.fill） */
+.cal-card {
+  flex: 1 1 auto;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+}
+.cal-card > .card-title {
+  flex: none;
+}
+.cal-card > .card-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 口径审核内容：操作类型 / 指标名 / 变更明细与下方 diff 表之间留出呼吸感 */
+.cal-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  flex: none;
+}
+.cal-foot {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  flex: none;
+}
+
 /* 失败语句：红色边线 + 浅红表头，和正常语句拉开区分 */
 .sql-item.failed {
   border-color: #f0bcbc;

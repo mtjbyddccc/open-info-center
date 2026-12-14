@@ -182,6 +182,11 @@ public class GovMetricService {
         if (govMetricMapper.selectByName(req.getMetricName().trim()) != null) {
             throw new BizException(ErrorCode.INVALID_PARAM, "指标已存在：" + req.getMetricName().trim());
         }
+        // V23：om_metric_name 是 UK —— 提前给出可读提示，避免落库时撞唯一键变 500
+        String omName = trimToNull(req.getOmMetricName());
+        if (omName != null && govMetricMapper.selectByOmName(omName) != null) {
+            throw new BizException(ErrorCode.INVALID_PARAM, "指标英文名已存在：" + omName);
+        }
         GovMetric normalized = normalize(req, null);
         return createCaliberTicket(me, "CREATE", null, normalized, auditorUserIds);
     }
@@ -197,6 +202,14 @@ public class GovMetricService {
         GovMetric byName = govMetricMapper.selectByName(req.getMetricName().trim());
         if (byName != null && !byName.getId().equals(id)) {
             throw new BizException(ErrorCode.INVALID_PARAM, "指标已存在：" + req.getMetricName().trim());
+        }
+        // V23：英文名 UK 同样要提前判重（排除自身）
+        String omName = trimToNull(req.getOmMetricName());
+        if (omName != null) {
+            GovMetric byOmName = govMetricMapper.selectByOmName(omName);
+            if (byOmName != null && !byOmName.getId().equals(id)) {
+                throw new BizException(ErrorCode.INVALID_PARAM, "指标英文名已存在：" + omName);
+            }
         }
         GovMetric normalized = normalize(req, id);
         return createCaliberTicket(me, "UPDATE", before, normalized, auditorUserIds);
@@ -385,6 +398,7 @@ public class GovMetricService {
      * <p>状态策略：draft 恒不推送（提示草稿不推送）；deprecated 已从 OM 下线，
      * 无可重推的实体（提示废弃口径不下发 OM）。
      */
+    @Transactional
     public void resync(LoginUser me, Long id) {
         GovMetric row = requireRow(id);
         if (!omPushEnabled || !pushService.isEnabled()) {
@@ -398,10 +412,21 @@ public class GovMetricService {
             throw new BizException(ErrorCode.STATE_CONFLICT,
                     "已废弃指标不再推送（OM 侧已下线），如需恢复请改回 active 后重推");
         }
+        // 契约：可用条件 active 且 synced_to_om ∈ {0 未同步, 3 失败}。
+        // 上传中/已同步再点重推只会重复打 OM，直接拒绝。
+        Integer sync = row.getSyncedToOm();
+        if (sync != null && sync != GovMetric.SYNC_PENDING && sync != GovMetric.SYNC_FAILED) {
+            throw new BizException(ErrorCode.STATE_CONFLICT,
+                    "当前同步状态为「" + syncText(sync) + "」，无需重推（仅未同步/失败可重推）");
+        }
+        // 事务内先置「上传中」：接口返回时前端立即看到 2；真正推送在提交后异步执行。
+        // 该方法必须带 @Transactional —— schedulePush 依赖事务同步回调（AFTER_COMMIT）。
+        govMetricMapper.updateSyncStatus(id, GovMetric.SYNC_PUSHING,
+                row.getOmMetricId(), row.getOmMetricFqn(), null);
         auditService.recordConfig(cn.infocenter.domain.enums.AuditCategory.DATASOURCE,
                 "METRIC_CHANGE", cn.infocenter.domain.enums.AuditBizType.DATASOURCE,
                 row.getId(), row.getMetricName(), row.getDsId(), null,
-                String.valueOf(row.getSyncedToOm()), String.valueOf(GovMetric.SYNC_PENDING),
+                String.valueOf(row.getSyncedToOm()), String.valueOf(GovMetric.SYNC_PUSHING),
                 null, "手动重推 OpenMetadata", me);
         schedulePush(id);
     }
@@ -415,19 +440,26 @@ public class GovMetricService {
         if (!pushService.isEnabled()) {
             return; // OM 未配置：状态保持「未同步」
         }
+        Runnable task = () -> {
+            try {
+                GovMetric m = govMetricMapper.selectById(id);
+                if (m != null) {
+                    pushService.push(m);
+                }
+            } catch (Exception e) {
+                log.warn("[OM PUSH] 指标 id={} 推送任务异常：{}", id, e.getMessage());
+            }
+        };
+        // 没有活动事务时（如被非事务方法直接调用）立即异步执行，
+        // 否则 registerSynchronization 会抛 IllegalStateException。
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            pushExecutor.submit(task);
+            return;
+        }
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
-                pushExecutor.submit(() -> {
-                    try {
-                        GovMetric m = govMetricMapper.selectById(id);
-                        if (m != null) {
-                            pushService.push(m);
-                        }
-                    } catch (Exception e) {
-                        log.warn("[OM PUSH] 指标 id={} 推送任务异常：{}", id, e.getMessage());
-                    }
-                });
+                pushExecutor.submit(task);
             }
         });
     }
@@ -516,6 +548,16 @@ public class GovMetricService {
 
     private static String blankToNull(String s) {
         return s == null || s.isBlank() ? null : s.trim();
+    }
+
+    private static String syncText(int sync) {
+        return switch (sync) {
+            case GovMetric.SYNC_PENDING -> "未同步";
+            case GovMetric.SYNC_PUSHING -> "上传中";
+            case GovMetric.SYNC_OK -> "已同步";
+            case GovMetric.SYNC_FAILED -> "失败";
+            default -> String.valueOf(sync);
+        };
     }
 
     /** 提交前归一化：表名小写、指标名 trim、状态缺省 draft */

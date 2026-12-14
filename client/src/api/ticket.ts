@@ -153,6 +153,12 @@ export interface TicketView {
   isFullTable: boolean
   dangerSnapshot: Record<string, unknown> | null
   exportPayload: Record<string, unknown> | null
+  /**
+   * 申请内容快照（`ticket.ops_payload` 解析后），仅 OPS / CALIBER / CALC_PARAM 工单有值：
+   * CALIBER = `op(CREATE/UPDATE/DELETE) / metricName / before / after / target / deleteSnapshot`；
+   * CALC_PARAM = `op / paramName / before / target / deleteSnapshot`；OPS = `opTitle/opDesc/opSql/opTime…`。
+   */
+  opsPayload?: Record<string, unknown> | null
   expectExecAt: string | null
   submittedAt: string | null
   approvedAt: string | null

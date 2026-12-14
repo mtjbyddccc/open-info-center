@@ -143,7 +143,11 @@ public class OmMetricPushService {
      * displayName = {@code metric_name}（中文名）。
      */
     private ObjectNode buildRequest(GovMetric m) {
-        String name = requireField(m.getOmMetricName(), "om_metric_name（指标英文名，同步 OM 必填）");
+        String name = blankToNull(m.getOmMetricName());
+        if (name == null) {
+            // 前端会原样透出 last_error —— 文案里直接给出「补填后重推」的出路
+            throw new IllegalStateException("指标英文名为空（推送 OpenMetadata 必填），请补填指标英文名后重推");
+        }
         requireField(m.getMetricName(), "metric_name");
         requireField(m.getUpdateCycle(), "update_cycle");
         requireField(m.getAggType(), "agg_type");

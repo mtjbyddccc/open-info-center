@@ -18,6 +18,9 @@ public interface GovMetricMapper {
     /** 按指标名查（唯一键冲突校验） */
     GovMetric selectByName(@Param("metricName") String metricName);
 
+    /** 按指标英文名查（V23 UK 冲突校验；NULL 不参与唯一性） */
+    GovMetric selectByOmName(@Param("omMetricName") String omMetricName);
+
     /** 新增 */
     int insert(GovMetric row);
 

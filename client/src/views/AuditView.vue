@@ -11,6 +11,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import AppModal from '@/components/AppModal.vue'
+import CaliberDiffTable, { CALIBER_OP_TEXT } from '@/components/CaliberDiffTable.vue'
 import DsTierBadge from '@/components/DsTierBadge.vue'
 import NiceSelect, { type NiceOption } from '@/components/NiceSelect.vue'
 import Pager from '@/components/Pager.vue'
@@ -376,42 +377,7 @@ function openOps(l: ChangeLogItem) {
   opsShow.value = true
 }
 
-/** 口径快照的字段顺序（与台账表单一致，diff 表按这个顺序排） */
-const CALIBER_FIELDS: [string, string][] = [
-  ['metricName', '指标名称'],
-  ['businessAbbr', '业务缩写'],
-  ['metricType', '指标类型'],
-  ['aggType', '聚合类型'],
-  ['unit', '计量单位'],
-  ['customUnit', '自定义单位'],
-  ['updateCycle', '更新周期'],
-  ['status', '状态'],
-  ['domain', '业务域'],
-  ['scene', '业务场景'],
-  ['owner', '负责人'],
-  ['bizDesc', '业务口径'],
-  ['metricDesc', '指标说明'],
-  ['expression', '计算表达式'],
-  ['filterCondition', '过滤条件'],
-  ['analysisDims', '分析维度'],
-  ['depFields', '依赖字段'],
-  ['antiCaliber', '反口径 / 排除说明'],
-  ['dsId', '数据源 ID'],
-  ['dbName', '库名'],
-  ['tableName', '表名'],
-  ['sourceTable', '来源表'],
-  ['storageLocation', '存储位置'],
-  ['omMetricFqn', 'OM 指标 FQN'],
-  ['omMetricId', 'OM 指标 ID'],
-]
-
-const CALIBER_OP_TEXT: Record<string, string> = {
-  CREATE: '新增指标',
-  UPDATE: '修改指标',
-  DELETE: '删除指标',
-}
-
-/** 快照字段值 → 可读文案（枚举转中文，空值统一 —） */
+/** 快照字段值 → 可读文案（枚举转中文，空值统一 —；计算参数 diff 也复用） */
 function caliberVal(key: string, v: unknown): string {
   if (v === null || v === undefined || v === '') return '—'
   if (key === 'metricType') return metricTypeText(String(v))
@@ -419,22 +385,6 @@ function caliberVal(key: string, v: unknown): string {
   if (typeof v === 'object') return JSON.stringify(v)
   return String(v)
 }
-
-/** 变更前后对比行：CREATE 只有「变更后」；DELETE 只有「变更前」（取删除快照） */
-const caliberDiff = computed(() => {
-  const p = (caliberRow.value?.payload || {}) as Record<string, unknown>
-  const op = String(p.op || '')
-  const before = (op === 'DELETE' ? p.deleteSnapshot || p.before : p.before) as Record<string, unknown> | null
-  const after = (op === 'DELETE' ? null : p.target || p.after) as Record<string, unknown> | null
-  const b = before || {}
-  const a = after || {}
-  return CALIBER_FIELDS.map(([key, label]) => ({
-    key,
-    label,
-    from: caliberVal(key, b[key]),
-    to: caliberVal(key, a[key]),
-  })).filter((r) => (op === 'DELETE' ? r.from !== '—' : op === 'CREATE' ? r.to !== '—' : r.from !== '—' || r.to !== '—'))
-})
 
 /* ---------------- CALC_PARAM（V22 计算参数）工单内容弹窗 ---------------- */
 /**
@@ -836,29 +786,7 @@ const calcParamDiff = computed(() => {
             指标：<b>{{ caliberRow.payload.metricName }}</b>
           </span>
         </div>
-        <div v-if="!caliberRow.payload" class="loading-cell">该工单没有口径快照（历史数据或工单已删除）</div>
-        <table v-else class="table">
-          <thead>
-            <tr>
-              <th style="width: 170px">字段</th>
-              <th>变更前</th>
-              <th>变更后</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="r in caliberDiff" :key="r.key">
-              <td class="nowrap" style="color: var(--text-2)">{{ r.label }}</td>
-              <td class="wrap" style="font-size: 12px; color: var(--red); max-width: 300px">{{ r.from }}</td>
-              <td
-                class="wrap"
-                style="font-size: 12px; max-width: 300px"
-                :style="r.from !== r.to ? 'color: var(--green)' : 'color: var(--text-2)'"
-              >
-                {{ r.to }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <CaliberDiffTable :payload="caliberRow.payload" />
         <div style="color: var(--text-3); font-size: 11.5px; margin-top: 6px">
           快照取自工单申请时的 payload；口径台账在会签全部通过后才落库。
           <template v-if="caliberRow.payload?.op === 'UPDATE'">

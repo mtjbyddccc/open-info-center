@@ -295,6 +295,7 @@
 | `estAffectedRows` / `estScanRows` / `isFullTable` | | 判定快照 |
 | `dangerSnapshot` | object | 判定明细快照（服务端判定内核输出原样） |
 | `exportPayload` | object\|null | 仅 `bizType='EXPORT'`：`{ tableName, columns[], rowCount, filter }` |
+| `opsPayload` | object\|null | **V1.7 新增**：申请内容快照（`ticket.ops_payload` 解析后），仅 `OPS` / `CALIBER` / `CALC_PARAM` 工单有值。`CALIBER`：`{ op(CREATE/UPDATE/DELETE), metricName, before, after, target, deleteSnapshot }`，工单页据此渲染字段级「变更前 → 变更后」，审核人审批前即可看到口径内容；`CALC_PARAM`：`{ op, paramName, before, target, deleteSnapshot }`；`OPS`：`{ opTitle, opDesc, opSql, opTime, relatedTickets, ip }` |
 | `draftPayload` | object\|null | **V1.6 新增**：草稿原文 `{ sql, multiStatement, delimiter }`，**仅 `status='DRAFT'` 有值**（编辑回显用）；提交后接口不再下发（库中保留作溯源） |
 | `expectExecAt` | string\|null | |
 | `submittedAt` / `approvedAt` / `executedAt` | string\|null | |

@@ -207,6 +207,16 @@ public final class TicketDtos {
             boolean isFullTable,
             Object dangerSnapshot,
             Object exportPayload,
+            /**
+             * 申请内容快照（{@code ticket.ops_payload} 解析后），仅 OPS / CALIBER / CALC_PARAM 工单有值：
+             * OPS = opTitle/opDesc/opSql/opTime…；
+             * CALIBER = op(CREATE/UPDATE/DELETE) / metricName / before / after / target / deleteSnapshot；
+             * CALC_PARAM = op / paramName / before / target / deleteSnapshot。
+             *
+             * <p>这三类工单没有 {@code ticket_sql} 行（{@code sqls} 为空），审核人必须靠快照看到
+             * 「到底改了哪些口径字段」，因此在详情接口下发，供工单页面做字段级前后对比。
+             */
+            Object opsPayload,
             /** 草稿原文（仅 DRAFT 态有值）：{sql, multiStatement, delimiter}，编辑回显用 */
             Object draftPayload,
             String expectExecAt,
