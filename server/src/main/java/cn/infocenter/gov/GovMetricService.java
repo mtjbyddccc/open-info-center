@@ -50,7 +50,7 @@ import java.util.concurrent.Executors;
  * <p>一条线语义（用户拍板口径）：
  * <ol>
  *   <li>同事务：写 {@code gov_metric} + 写 {@code audit_change_log}（字段级前后值）——权威留痕，永不因 OM 失败回滚；</li>
- *   <li>事务提交后（AFTER_COMMIT）：单线程异步推送 OM（create_or_update Metric），结果回写 synced_to_om；</li>
+ *   <li>事务提交后（AFTER_COMMIT）：单线程异步推送 OM（新增 = POST 创建；修改 = OM 硬删旧实体 + 重新插入 del+insert），结果回写 synced_to_om；</li>
  *   <li>前端列表「同步状态」列轮询展示：未同步(0) / 上传中(2) / 已同步(1) / 失败(3，可重推)。</li>
  * </ol>
  *
@@ -360,11 +360,13 @@ public class GovMetricService {
                         "口径审核通过（工单 " + t.getTicketNo() + "），自动更新：{from="
                                 + toJson(extraOf(before)) + ", to=" + toJson(extraOf(row)) + "}", null, null);
                 if (omPushEnabled) {
-                    // 状态策略：改废弃 = OM 下线（硬删，404 幂等）；否则 active/草稿回active 才推送
+                    // 状态策略：改废弃 = OM 下线（硬删，404 幂等）；
+                    // 修改 = OM 硬删旧实体 + 重新插入最新版本（del + insert，2026-12-14 拍板）；
+                    // 其他（draft）不推 OM。
                     if ("deprecated".equals(row.getStatus())) {
                         scheduleDeleteFromOm(metricId);
                     } else if ("active".equals(row.getStatus())) {
-                        schedulePush(metricId);
+                        scheduleReplaceInOm(metricId, before);
                     }
                 }
             }
@@ -452,6 +454,48 @@ public class GovMetricService {
         };
         // 没有活动事务时（如被非事务方法直接调用）立即异步执行，
         // 否则 registerSynchronization 会抛 IllegalStateException。
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            pushExecutor.submit(task);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                pushExecutor.submit(task);
+            }
+        });
+    }
+
+    /**
+     * 事务提交后异步替换 OM 实体（修改场景：del + insert）。
+     *
+     * <p>OM 的 POST /api/v1/metrics 是创建语义（同名 409），不能用 POST 做更新。
+     * 拍板契约：修改口径 = OM 硬删旧实体（按旧 om_metric_id / 旧英文名回查）+
+     * 以最新台账值重新 create（push 内部自带 409 撞名兜底，并回写 synced_to_om）。
+     */
+    private void scheduleReplaceInOm(Long id, GovMetric old) {
+        if (!pushService.isEnabled()) {
+            return;
+        }
+        Runnable task = () -> {
+            try {
+                // 1) 删旧实体（失败不阻断重插；重插自带的同名冲突兜底会再试一次）
+                if (old != null) {
+                    try {
+                        pushService.deleteFromOm(old);
+                    } catch (Exception e) {
+                        log.warn("[OM REPLACE] 指标 id={} 旧实体删除失败，继续尝试重插：{}", id, e.getMessage());
+                    }
+                }
+                // 2) 以最新台账值重新插入
+                GovMetric fresh = govMetricMapper.selectById(id);
+                if (fresh != null) {
+                    pushService.push(fresh);
+                }
+            } catch (Exception e) {
+                log.warn("[OM REPLACE] 指标 id={} 替换任务异常：{}", id, e.getMessage());
+            }
+        };
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
             pushExecutor.submit(task);
             return;

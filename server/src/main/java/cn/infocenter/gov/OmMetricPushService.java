@@ -12,6 +12,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 
 import java.net.URI;
 
@@ -20,7 +21,7 @@ import java.net.URI;
  *
  * <p><b>字段映射严格对齐</b> {@code om_metrics/fds/pusher.py}（Python SDK 版）：
  * <ul>
- *   <li>{@code POST {host}/api/v1/metrics}（create_or_update 语义，Bot JWT 鉴权）；</li>
+ *   <li>{@code POST {host}/api/v1/metrics}（创建语义，Bot JWT 鉴权；同名 409 时按 del+insert 先硬删旧实体再重插）；</li>
  *   <li>granularity / metricType / unitOfMeasurement 转 UPPERCASE enum；</li>
  *   <li>{@code metricExpression = {language: "SQL", code: expression}}（空则 code=null，不编造）；</li>
  *   <li>★ description PATCH 兜底：OM 服务端对已有 Metric 的 PUT 更新不回写 description，
@@ -80,7 +81,7 @@ public class OmMetricPushService {
     }
 
     // ==================================================================
-    // §1 推送单条（create_or_update）
+    // §1 推送单条（POST 创建；同名 409 时 del+insert 替换）
     // ==================================================================
 
     /**
@@ -115,9 +116,33 @@ public class OmMetricPushService {
         }
     }
 
-    /** create_or_update：POST /api/v1/metrics；成功返回 OM UUID */
+    /**
+     * 推送单条指标（create）：POST /api/v1/metrics；成功返回 OM UUID。
+     *
+     * <p><b>2026-12-14 修订</b>：OM 的 POST /api/v1/metrics 是「创建」语义，同名已存在直接
+     * 409 Entity already exists（不是 create_or_update）。按拍板契约「修改 = OM 硬删旧实体 +
+     * 重新插入最新版本（del + insert）」：遇到 409 时按 name 回查旧实体 → 硬删 → 重插一次。
+     */
     private String createOrUpdate(GovMetric m) throws Exception {
         ObjectNode body = buildRequest(m);
+        try {
+            return doCreate(body, m);
+        } catch (Exception e) {
+            if (isConflict(e)) {
+                String name = body.path("name").asText(null);
+                String oldId = resolveIdByName(name);
+                if (oldId != null) {
+                    log.info("[OM PUSH] 同名实体 {} 已存在（id={}），硬删旧实体后重插", name, oldId);
+                    deleteOmEntity(oldId);
+                    return doCreate(body, m);
+                }
+            }
+            throw e;
+        }
+    }
+
+    /** 真正执行 create + description PATCH 兜底 */
+    private String doCreate(ObjectNode body, GovMetric m) throws Exception {
         String resp = client().post()
                 .uri(URI.create(omHost + "/api/v1/metrics"))
                 .contentType(MediaType.APPLICATION_JSON)
@@ -133,6 +158,14 @@ public class OmMetricPushService {
         // ★ description PATCH 兜底（pusher.py 同款）：PUT 更新已有 Metric 时 description 被忽略
         patchDescription(omId, buildDescription(m));
         return omId;
+    }
+
+    /** 是否 409 Conflict（同名实体已存在） */
+    private static boolean isConflict(Exception e) {
+        if (e instanceof RestClientResponseException re) {
+            return re.getStatusCode().value() == 409;
+        }
+        return e.getMessage() != null && e.getMessage().contains("409");
     }
 
     /**
@@ -176,7 +209,7 @@ public class OmMetricPushService {
      * 公式不进来（走 metricExpression.code）；存储位置/库表等来源信息不拼
      * （OM 侧血缘二期再做，现在拼进去是噪音）。
      *
-     * <p>推送给 {@code create_or_update} 的 body 与 PATCH 兜底共用本方法，
+     * <p>推送给 {@code POST /api/v1/metrics} 的 body 与 PATCH 兜底共用本方法，
      * 保证两处内容一致。
      */
     private String buildDescription(GovMetric m) {
@@ -210,19 +243,65 @@ public class OmMetricPushService {
         }
         String omId = m.getOmMetricId();
         if (omId == null || omId.isBlank()) {
-            return true; // 本就没推上去，视为已删
+            // 兜底：om_metric_id 为空（从未成功回写，如台账从未推送/推送失败未回写 id）
+            // 按指标英文名回查 OM 实体再删，避免台账行删了、OM 同名实体残留
+            omId = resolveIdByName(m.getOmMetricName());
+            if (omId == null) {
+                return true; // OM 上也无同名实体，视为已删
+            }
+            log.info("[OM DELETE] 指标 {} 无 om_metric_id，按英文名 {} 回查到 id={} 后硬删",
+                    m.getMetricName(), m.getOmMetricName(), omId);
+        }
+        deleteOmEntity(omId);
+        return true;
+    }
+
+    /**
+     * OM 硬删单个实体（404 幂等视为成功）；其它失败重试 1 次，仍失败抛 IllegalStateException。
+     * 重试用于抵御瞬时网络/5xx 抖动，避免「台账删了、OM 实体残留」。
+     */
+    private void deleteOmEntity(String omId) {
+        Exception last = null;
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                client().delete()
+                        .uri(URI.create(omHost + "/api/v1/metrics/" + omId + "?hardDelete=true&recursive=true"))
+                        .retrieve().toBodilessEntity();
+                return;
+            } catch (Exception e) {
+                // 404 = OM 上已无该实体，按成功处理（幂等）
+                if (e.getMessage() != null && e.getMessage().contains("404")) {
+                    return;
+                }
+                last = e;
+                if (attempt == 1) {
+                    log.warn("[OM DELETE] 删除实体 {} 失败，重试一次：{}", omId, e.getMessage());
+                }
+            }
+        }
+        throw new IllegalStateException("OM 删除失败：" + (last == null ? "unknown" : last.getMessage()), last);
+    }
+
+    /**
+     * 按指标英文名回查 OM 实体 id（{@code GET /api/v1/metrics/name/{fqn}}）。
+     * OM 上不存在（404）返回 null；英文名为空返回 null。
+     */
+    private String resolveIdByName(String omMetricName) {
+        String name = blankToNull(omMetricName);
+        if (name == null) {
+            return null;
         }
         try {
-            client().delete()
-                    .uri(URI.create(omHost + "/api/v1/metrics/" + omId + "?hardDelete=true&recursive=true"))
-                    .retrieve().toBodilessEntity();
-            return true;
+            String resp = client().get()
+                    .uri(URI.create(omHost + "/api/v1/metrics/name/" + name))
+                    .retrieve().body(String.class);
+            JsonNode idNode = objectMapper.readTree(resp == null ? "{}" : resp).path("id");
+            return idNode.isMissingNode() || idNode.isNull() ? null : idNode.asText();
         } catch (Exception e) {
-            // 404 = OM 上已无该实体，按成功处理（幂等）
             if (e.getMessage() != null && e.getMessage().contains("404")) {
-                return true;
+                return null; // OM 无此实体
             }
-            throw new IllegalStateException("OM 删除失败：" + e.getMessage(), e);
+            throw new IllegalStateException("OM 按英文名回查失败：" + e.getMessage(), e);
         }
     }
 
