@@ -139,9 +139,9 @@ infocenter:
   #   push-enabled 是二级开关：host/token 配好后再显式打开，避免部署环境刚配上
   #   地址就自动开始推送（先配 host 验证连通，再放开推送）
   om:
-    host: ${INFOCENTER_OM_HOST:}
-    token: ${INFOCENTER_OM_TOKEN:}
-    push-enabled: ${INFOCENTER_OM_PUSH_ENABLED:false}
+    host: ${INFOCENTER_OM_HOST:https://openmetadata.nbhooya.net}
+    token: ${INFOCENTER_OM_TOKEN:eyJraWQiOiJHYjM4OWEtOWY3Ni1nZGpzLWE5MmotMDI0MmJrOTQzNTYiLCJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJvcGVuLW1ldGFkYXRhLm9yZyIsInN1YiI6ImhleGlhb3Jhbmhhb3lhIiwicm9sZXMiOltdLCJlbWFpbCI6ImhleGlhb3Jhbmhhb3lhQDE2My5jb20iLCJpc0JvdCI6dHJ1ZSwidG9rZW5UeXBlIjoiQk9UIiwiaWF0IjoxNzg2NjA0MTYxLCJleHAiOm51bGx9.L0Gj9wgnTSISJtX2h4hyYmTDHHdJkfEhATTcv_WedwDW1Ohod3Dh3OhpWRbfubU7lYTclJOZj6fpxg0lsSSSiVP0aEUb0wkw7eDhW5gSx4ioemx2Xn41HoLhLxRQ8r0mpNkWBUKazbFIc5izWSuRNvlI5BKo-hocGeBY78PjW8iB3IOnEcNCK_Nwf6OOHHHXYKg9fwo9YYAHIL6j7B5rOKu3-ZwQKquCioM9KmRyX0XVO8_1ec8Ggkxf_ps3IfBqC06-VvbSRVR0ba9ZmaK6C_KEdpxQVSJ1aYfchhdh3-F5CB-UOxccD5rcL1XQkKD8rQMqT9y1j3I_ZJCSHg1gXg}
+    push-enabled: ${INFOCENTER_OM_PUSH_ENABLED:true}
 
 logging:
   level:
