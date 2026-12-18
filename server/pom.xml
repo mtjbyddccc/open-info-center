@@ -22,7 +22,7 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <mybatis-spring-boot.version>3.0.3</mybatis-spring-boot.version>
     <jjwt.version>0.11.5</jjwt.version>
-    <jsqlparser.version>4.6</jsqlparser.version>
+    <jsqlparser.version>5.2</jsqlparser.version>
   </properties>
 
   <dependencies>

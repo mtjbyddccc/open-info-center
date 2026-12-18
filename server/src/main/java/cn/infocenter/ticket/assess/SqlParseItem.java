@@ -67,6 +67,9 @@ public final class SqlParseItem {
     /** 多表写：UPDATE/DELETE 带 JOIN 或 INSERT...SELECT（R8） */
     public boolean multiTableWrite;
 
+    /** upsert 更新分支特征（ON DUPLICATE KEY UPDATE / ON CONFLICT DO UPDATE，复用 R1） */
+    public boolean upsertBranch;
+
     /** 判定明细（落 judge_detail JSON） */
     public Map<String, Object> judgeDetail = new LinkedHashMap<>();
 

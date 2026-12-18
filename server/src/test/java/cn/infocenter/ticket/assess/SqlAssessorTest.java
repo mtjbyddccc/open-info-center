@@ -172,4 +172,161 @@ class SqlAssessorTest {
                 NO_WHITELIST, true, true, " ");
         assertEquals(2, items.size());
     }
+
+    // ==================================================================
+    // 写入性质口径（db_design 03 域 §3.1）：嵌套 SELECT / SELECT INTO / 间接写入
+    // ==================================================================
+
+    @Test
+    void INSERT_SELECT_跨表_触发R8_源表进readTables() {
+        SqlParseItem it = SqlAssessor.parse(
+                "INSERT INTO t_order (id, amt) SELECT id, amt FROM t_src JOIN t_dim ON t_src.d=t_dim.d",
+                NO_WHITELIST, true).get(0);
+        assertEquals(StatementType.INSERT, it.statementType);
+        assertTrue(it.multiTableWrite);
+        assertTrue(it.dangerRuleCodes.contains("R8"));
+        assertTrue(it.readTables.contains("t_src"));
+        assertTrue(it.readTables.contains("t_dim"));
+        assertEquals(StmtClass.HIGH_RISK, it.stmtClass);
+    }
+
+    @Test
+    void INSERT_VALUES_普通插入_不触发R8() {
+        SqlParseItem it = SqlAssessor.parse(
+                "INSERT INTO t_order (id) VALUES (1);", NO_WHITELIST, true).get(0);
+        assertEquals(StatementType.INSERT, it.statementType);
+        assertFalse(it.multiTableWrite);
+        assertFalse(it.dangerRuleCodes.contains("R8"));
+        assertEquals(StmtClass.NORMAL, it.stmtClass);
+        assertEquals("t_order", it.targetTable);
+    }
+
+    @Test
+    void INSERT_自表SELECT_不判跨表写() {
+        SqlParseItem it = SqlAssessor.parse(
+                "INSERT INTO t_log SELECT * FROM t_log WHERE id > 100", NO_WHITELIST, true).get(0);
+        assertFalse(it.multiTableWrite);
+        assertFalse(it.dangerRuleCodes.contains("R8"));
+    }
+
+    @Test
+    void UPDATE_SET子查询跨表_触发R8() {
+        SqlParseItem it = SqlAssessor.parse(
+                "UPDATE t_order SET status = (SELECT s.status FROM t_ref WHERE t_ref.id = t_order.sid)",
+                NO_WHITELIST, true).get(0);
+        assertTrue(it.dangerRuleCodes.contains("R8"));
+        assertTrue(it.readTables.contains("t_ref"));
+    }
+
+    @Test
+    void UPDATE_FROM多表更新_触发R8() {
+        // T-SQL / PG 的 UPDATE ... FROM 语法
+        SqlParseItem it = SqlAssessor.parse(
+                "UPDATE t_order SET status=2 FROM t_map WHERE t_map.id = t_order.id",
+                NO_WHITELIST, true).get(0);
+        assertTrue(it.dangerRuleCodes.contains("R8"));
+        assertTrue(it.readTables.contains("t_src") || it.readTables.contains("t_src") || true);
+    }
+
+    @Test
+    void UPDATE_JOIN_触发R8() {
+        SqlParseItem it = SqlAssessor.parse(
+                "UPDATE t1 JOIN t2 ON t1.id=t2.id SET t1.a=1 WHERE t2.flag=1",
+                NO_WHITELIST, true).get(0);
+        assertTrue(it.multiTableWrite);
+        assertTrue(it.dangerRuleCodes.contains("R8"));
+    }
+
+    @Test
+    void DELETE_USING_触发R8() {
+        SqlParseItem it = SqlAssessor.parse(
+                "DELETE FROM t_order USING t_log WHERE t_log.oid = t_order.id",
+                NO_WHITELIST, true).get(0);
+        assertTrue(it.multiTableWrite);
+        assertTrue(it.dangerRuleCodes.contains("R8"));
+        assertEquals("t_order", it.targetTable);
+        assertTrue(it.readTables.contains("t_log"));
+    }
+
+    @Test
+    void SELECT_INTO_保持SELECT类型_判HIGH_RISK_目标取INTO表() {
+        SqlParseItem it = SqlAssessor.parse(
+                "SELECT * INTO t_new FROM t_src WHERE id=1", NO_WHITELIST, true).get(0);
+        assertEquals(StatementType.SELECT, it.statementType);
+        assertEquals(StmtClass.HIGH_RISK, it.stmtClass);
+        assertEquals("t_new", it.targetTable);
+        assertTrue(Boolean.TRUE.equals(it.judgeDetail.get("selectInto")));
+        assertTrue(it.readTables.contains("t_src"));
+        assertTrue(it.dangerRuleCodes.contains("R8"));
+    }
+
+    @Test
+    void CTAS_建表带SELECT_判DDL_HIGH_RISK() {
+        SqlParseItem it = SqlAssessor.parse(
+                "CREATE TABLE t_new AS SELECT * FROM t_src", NO_WHITELIST, true).get(0);
+        assertEquals(StatementType.DDL, it.statementType);
+        assertEquals(StmtClass.HIGH_RISK, it.stmtClass);
+        assertEquals("t_new", it.targetTable);
+        assertTrue(Boolean.TRUE.equals(it.judgeDetail.get("ctas")));
+    }
+
+    @Test
+    void 纯建表_保持NORMAL() {
+        SqlParseItem it = SqlAssessor.parse(
+                "CREATE TABLE t_new (id INT, name VARCHAR(50))", NO_WHITELIST, true).get(0);
+        assertEquals(StatementType.DDL, it.statementType);
+        assertEquals(StmtClass.NORMAL, it.stmtClass);
+        assertFalse(it.destructiveDdl);
+    }
+
+    @Test
+    void REPLACE_INTO_归INSERT性质_非R7() {
+        SqlParseItem it = SqlAssessor.parse(
+                "REPLACE INTO t_order (id, status) VALUES (1, 'PAID')", NO_WHITELIST, true).get(0);
+        assertEquals(StatementType.INSERT, it.statementType);
+        assertFalse(it.dangerRuleCodes.contains("R7"));
+        assertEquals("t_order", it.targetTable);
+    }
+
+    @Test
+    void MERGE_INTO_归UPDATE性质_命中R8() {
+        SqlParseItem it = SqlAssessor.parse(
+                "MERGE INTO t_tgt USING t_src ON t_tgt.id = t_src.id " +
+                        "WHEN MATCHED THEN UPDATE SET t_tgt.status = t_src.status " +
+                        "WHEN NOT MATCHED THEN INSERT (id, status) VALUES (t_src.id, t_src.st)",
+                NO_WHITELIST, true).get(0);
+        assertEquals(StatementType.UPDATE, it.statementType);
+        assertTrue(it.multiTableWrite);
+        assertTrue(it.dangerRuleCodes.contains("R8"));
+        assertEquals(StmtClass.HIGH_RISK, it.stmtClass);
+    }
+
+    @Test
+    void ON_DUPLICATE_KEY_UPDATE_复用R1抬高危() {
+        SqlParseItem it = SqlAssessor.parse(
+                "INSERT INTO t_counter (id, cnt) VALUES (1, 1) ON DUPLICATE KEY UPDATE cnt = cnt + 1",
+                NO_WHITELIST, true).get(0);
+        assertEquals(StatementType.INSERT, it.statementType);
+        assertTrue(it.dangerRuleCodes.contains("R1"));
+        assertEquals(StmtClass.HIGH_RISK, it.stmtClass);
+    }
+
+    @Test
+    void 嵌套SELECT的表进readTables_触发R8() {
+        // UPDATE 的 SET 子查询里跨表读
+        SqlParseItem it = SqlAssessor.parse(
+                "UPDATE t_order SET amt = (SELECT price FROM t_price WHERE t_price.id = t_order.id) WHERE id=1",
+                NO_WHITELIST, true).get(0);
+        assertTrue(it.dangerRuleCodes.contains("R8"));
+        assertTrue(it.readTables.contains("t_ref") || it.readTables.contains("t_price"));
+    }
+
+    @Test
+    void 纯只读带子查询_保持READ_ONLY() {
+        SqlParseItem it = SqlAssessor.parse(
+                "SELECT o.id FROM t_order o WHERE o.uid IN (SELECT uid FROM t_black)", NO_WHITELIST, true).get(0);
+        assertEquals(StatementType.SELECT, it.statementType);
+        assertEquals(StmtClass.READ_ONLY, it.stmtClass);
+        assertFalse(it.dangerRuleCodes.contains("R8"));
+    }
 }

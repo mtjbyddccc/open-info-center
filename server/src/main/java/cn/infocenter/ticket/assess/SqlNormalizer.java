@@ -52,53 +52,58 @@ public final class SqlNormalizer {
             net.sf.jsqlparser.statement.Statement stmt =
                     net.sf.jsqlparser.parser.CCJSqlParserUtil.parse(stripComments(statementText));
             StringBuilder sb = new StringBuilder();
-            // AST 通道：所有常量字面量反解析为 ? （jsqlparser 4.6 的 deparser 位于 util.deparser 包）
+            /*
+             * AST 通道：所有常量字面量反解析为 ?（jsqlparser 5.x 的 visitor 接口是
+             * 泛型 <S> StringBuilder visit(X, S)，覆盖 <S> 版本才会被多态分发；
+             * 4.x 的 void visit(X) 在 5.x 已不是分发入口）。IN 列表归一：任意长度 → 单个 ?。
+             */
             net.sf.jsqlparser.util.deparser.ExpressionDeParser exprDeParser =
                     new net.sf.jsqlparser.util.deparser.ExpressionDeParser(null, sb) {
                         @Override
-                        public void visit(net.sf.jsqlparser.expression.StringValue v) {
-                            sb.append('?');
+                        public <S> StringBuilder visit(net.sf.jsqlparser.expression.StringValue v, S ctx) {
+                            return sb.append('?');
                         }
 
                         @Override
-                        public void visit(net.sf.jsqlparser.expression.LongValue v) {
-                            sb.append('?');
+                        public <S> StringBuilder visit(net.sf.jsqlparser.expression.LongValue v, S ctx) {
+                            return sb.append('?');
                         }
 
                         @Override
-                        public void visit(net.sf.jsqlparser.expression.DoubleValue v) {
-                            sb.append('?');
+                        public <S> StringBuilder visit(net.sf.jsqlparser.expression.DoubleValue v, S ctx) {
+                            return sb.append('?');
                         }
 
                         @Override
-                        public void visit(net.sf.jsqlparser.expression.NullValue v) {
-                            sb.append('?');
+                        public <S> StringBuilder visit(net.sf.jsqlparser.expression.NullValue v, S ctx) {
+                            return sb.append('?');
                         }
 
                         @Override
-                        public void visit(net.sf.jsqlparser.expression.DateValue v) {
-                            sb.append('?');
+                        public <S> StringBuilder visit(net.sf.jsqlparser.expression.DateValue v, S ctx) {
+                            return sb.append('?');
                         }
 
                         @Override
-                        public void visit(net.sf.jsqlparser.expression.TimeValue v) {
-                            sb.append('?');
+                        public <S> StringBuilder visit(net.sf.jsqlparser.expression.TimeValue v, S ctx) {
+                            return sb.append('?');
                         }
 
                         @Override
-                        public void visit(net.sf.jsqlparser.expression.TimestampValue v) {
-                            sb.append('?');
+                        public <S> StringBuilder visit(net.sf.jsqlparser.expression.TimestampValue v, S ctx) {
+                            return sb.append('?');
                         }
 
                         @Override
-                        public void visit(net.sf.jsqlparser.expression.HexValue v) {
-                            sb.append('?');
+                        public <S> StringBuilder visit(net.sf.jsqlparser.expression.HexValue v, S ctx) {
+                            return sb.append('?');
                         }
 
                         @Override
-                        public void visit(net.sf.jsqlparser.expression.operators.relational.ExpressionList list) {
+                        public <S> StringBuilder visit(
+                                net.sf.jsqlparser.expression.operators.relational.ExpressionList<?> list, S ctx) {
                             // IN 列表归一：任意长度 → 单个 ?
-                            sb.append('?');
+                            return sb.append('?');
                         }
                     };
             net.sf.jsqlparser.util.deparser.SelectDeParser selectDeParser =

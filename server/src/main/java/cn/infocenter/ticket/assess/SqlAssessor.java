@@ -1,31 +1,33 @@
 package cn.infocenter.ticket.assess;
 
-import cn.infocenter.domain.entity.DsDatasource;
 import cn.infocenter.domain.enums.StatementType;
 import cn.infocenter.domain.enums.StmtClass;
-import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
-import net.sf.jsqlparser.statement.Statement;
+import net.sf.jsqlparser.schema.Table;
 import net.sf.jsqlparser.statement.Statement;
 import net.sf.jsqlparser.statement.alter.Alter;
 import net.sf.jsqlparser.statement.alter.AlterExpression;
+import net.sf.jsqlparser.statement.create.table.CreateTable;
 import net.sf.jsqlparser.statement.delete.Delete;
+import net.sf.jsqlparser.statement.drop.Drop;
 import net.sf.jsqlparser.statement.insert.Insert;
+import net.sf.jsqlparser.statement.merge.Merge;
+import net.sf.jsqlparser.statement.select.Join;
 import net.sf.jsqlparser.statement.select.PlainSelect;
 import net.sf.jsqlparser.statement.select.Select;
-import net.sf.jsqlparser.statement.select.SelectBody;
-import net.sf.jsqlparser.statement.select.SelectItem;
+import net.sf.jsqlparser.statement.select.SetOperationList;
 import net.sf.jsqlparser.statement.truncate.Truncate;
 import net.sf.jsqlparser.statement.update.Update;
 import net.sf.jsqlparser.statement.update.UpdateSet;
-import net.sf.jsqlparser.statement.drop.Drop;
-import net.sf.jsqlparser.statement.create.table.CreateTable;
+import net.sf.jsqlparser.util.TablesNamesFinder;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BiPredicate;
 
 /**
@@ -40,7 +42,23 @@ import java.util.function.BiPredicate;
  *   <li>整单汇总（最严等级 / writeCount / isFullTable）。</li>
  * </ol>
  *
- * <p><b>本期边界</b>：影响行数预估（EXPLAIN）依赖目标库连通性，恒 {@code null}（契约 nullable）。
+ * <p><b>写入性质口径（评审拍板，详见 db_design 03 域 §3.1）</b>：
+ * <ul>
+ *   <li>{@code SELECT ... INTO}（SQL Server / PG 建表写入）→ 保持 SELECT 类型但判
+ *       {@link StmtClass#HIGH_RISK}（连带建表的 DDL 效应），targetTable 取 INTO 目标表，
+ *       源表进 readTables 并命中 R8；</li>
+ *   <li>{@code CREATE TABLE ... AS SELECT}（CTAS）→ DDL 性质但连带写入，判 HIGH_RISK，
+ *       源表进 readTables 命中 R8；纯建表（无 SELECT）保持 NORMAL；</li>
+ *   <li>{@code REPLACE INTO} → INSERT 性质（先删后插），不再被误判为存储过程；</li>
+ *   <li>{@code MERGE INTO} → UPDATE 性质，必然跨表读 USING 源，命中 R8；</li>
+ *   <li>INSERT ... ON DUPLICATE KEY UPDATE（upsert）→ INSERT 性质，
+ *       但更新分支无 WHERE → 复用 R1 抬高危（口径与「无 WHERE 的 UPDATE」一致）；</li>
+ *   <li>嵌套 SELECT（子查询 / CTE / IN 列表）内的表经 {@link TablesNamesFinder}
+ *       从整棵 AST 收集进 readTables，跨表写不再漏判；</li>
+ *   <li>{@code UPDATE ... FROM}（SQL Server / PG 多表更新）→ 源表同样从整棵 AST 收集，R8 不再漏判；</li>
+ *   <li>{@code SHOW} / {@code USE} / {@code EXPLAIN} / {@code DESC} → 只读语义 READ_ONLY，
+ *       不再因落 OTHER 被 fail-safe 判高危；SET @v 等会话命令判 OTHER 但不 BLOCK。</li>
+ * </ul>
  */
 public final class SqlAssessor {
 
@@ -56,8 +74,6 @@ public final class SqlAssessor {
 
     /**
      * 解析并判定整段 SQL（兼容旧签名：按分号切分多语句）。
-     *
-     * <p>等价于 {@code parse(raw, whitelist, whitelistEnabled, true, ";")}。
      *
      * @param rawSql        原文（分号分隔多语句）
      * @param whitelist     放行名单判定器（targetTable, stmtHash）→ 是否命中
@@ -139,7 +155,13 @@ public final class SqlAssessor {
             item.judgeDetail.put("reason", shortReason(e));
         }
 
-        if (stmt instanceof net.sf.jsqlparser.statement.select.Select sel) {
+        /*
+         * 5.x 类型层级：顶层 SELECT 直接解析为 PlainSelect（继承 Select），
+         * 因此 SELECT 家族用 instanceof Select 统一入口，SELECT ... INTO 靠 getIntoTables() 区分。
+         * Upsert（REPLACE INTO）与 Merge 是写入语句，单独分支处理，不再落入「存储过程」误杀。
+         * CTAS（CREATE TABLE ... AS SELECT）落 CreateTable 分支并在 extractDdl 里识别连带写入。
+         */
+        if (stmt instanceof Select sel) {
             item.statementType = StatementType.SELECT;
             extractSelect(sel, item);
         } else if (stmt instanceof Update u) {
@@ -148,9 +170,24 @@ public final class SqlAssessor {
         } else if (stmt instanceof Delete d) {
             item.statementType = StatementType.DELETE;
             extractDelete(d, item);
-        } else if (stmt instanceof net.sf.jsqlparser.statement.insert.Insert ins) {
+        } else if (stmt instanceof Insert ins) {
             item.statementType = StatementType.INSERT;
             extractInsert(ins, item);
+        } else if (stmt instanceof net.sf.jsqlparser.statement.upsert.Upsert up) {
+            // REPLACE INTO —— 先删后插的写入语义，性质归 INSERT（不再被误判成存储过程）；
+            // 更新分支无 WHERE → 复用 R1 抬高危（口径与「无 WHERE 的 UPDATE」一致）
+            item.statementType = StatementType.INSERT;
+            item.targetTable = tableLower(up.getTable());
+            item.hasWhere = false;
+            item.upsertBranch = true;
+            item.judgeDetail.put("whereNotApplicable", true);
+            item.judgeDetail.put("replaceInto", true);
+            item.judgeDetail.put("upsertBranch", true);
+            item.judgeDetail.put("estimate", "deferred");
+        } else if (stmt instanceof Merge m) {
+            // MERGE INTO（SQL Server / Oracle）：目标表 update + insert 混合写入，取更严的 UPDATE 性质
+            item.statementType = StatementType.UPDATE;
+            extractMerge(m, item);
         } else if (stmt instanceof CreateTable || stmt instanceof Alter || stmt instanceof Drop
                 || stmt instanceof Truncate) {
             item.statementType = StatementType.DDL;
@@ -202,54 +239,77 @@ public final class SqlAssessor {
     // ------------------------------------------------------------------
 
     private static void extractSelect(Select sel, SqlParseItem item) {
+        // SetOperationList（UNION 等）：取第一个分支提取 where/target，全表集合跨分支收集
         PlainSelect ps = firstPlainSelect(sel);
         if (ps == null) {
             return;
         }
-        item.targetTable = tableName(ps.getFromItem());
-        item.readTables = joinTables(ps);
+        // SELECT ... INTO（SQL Server / PG 建表写入）：保持 SELECT 类型，但连带建表的 DDL 效应
+        List<Table> intoTables = ps.getIntoTables();
+        boolean selectInto = intoTables != null && !intoTables.isEmpty();
+        if (selectInto) {
+            item.targetTable = tableLower(intoTables.get(0));
+            item.judgeDetail.put("selectInto", true);
+            // 连带建表的 DDL 效应 + 跨表读源表写入 → 高危（不新增规则码，直接判高危并挂 R8 标记）
+            item.stmtClass = StmtClass.HIGH_RISK;
+            item.multiTableWrite = true;
+        } else {
+            item.targetTable = tableName(ps.getFromItem());
+            // 纯只读语句等级恒 READ_ONLY（无写目标）
+            item.stmtClass = StmtClass.READ_ONLY;
+        }
+        item.readTables = new ArrayList<>(allTables(sel));
         item.hasWhere = ps.getWhere() != null;
         item.whereClause = ps.getWhere() == null ? null : ps.getWhere().toString();
         item.isTautology = ps.getWhere() != null && DangerRules.isTautology(item.whereClause);
-        // 纯只读语句等级恒 READ_ONLY（无写目标）
-        item.stmtClass = StmtClass.READ_ONLY;
     }
 
     private static void extractUpdate(Update u, SqlParseItem item) {
-        item.targetTable = u.getTable().getName().toLowerCase(Locale.ROOT);
+        item.targetTable = tableLower(u.getTable());
         item.hasWhere = u.getWhere() != null;
         item.whereClause = u.getWhere() == null ? null : u.getWhere().toString();
         item.isTautology = u.getWhere() != null && DangerRules.isTautology(item.whereClause);
-        // R8：多表写（UPDATE t1 JOIN t2 / 关联子查询由 readTables 体现）
-        item.multiTableWrite = u.getJoins() != null && !u.getJoins().isEmpty();
-        item.readTables = new ArrayList<>();
-        if (u.getJoins() != null) {
-            u.getJoins().forEach(j -> item.readTables.add(tableName(j.getRightItem())));
-        }
+        // 源表从整棵 AST 收集（JOIN / UPDATE...FROM / SET 值与 WHERE 里的子查询统一覆盖），
+        // 排除目标表自身后非空 → R8 跨表写
+        Set<String> sources = allTablesExclude(u, item.targetTable);
+        item.readTables = new ArrayList<>(sources);
+        item.multiTableWrite = !sources.isEmpty();
         item.judgeDetail.put("setColumns", setColumns(u.getUpdateSets()));
         item.judgeDetail.put("estimate", "deferred");
     }
 
     private static void extractDelete(Delete d, SqlParseItem item) {
-        item.targetTable = d.getTable().getName().toLowerCase(Locale.ROOT);
+        item.targetTable = tableLower(d.getTable());
         item.hasWhere = d.getWhere() != null;
         item.whereClause = d.getWhere() == null ? null : d.getWhere().toString();
         item.isTautology = d.getWhere() != null && DangerRules.isTautology(item.whereClause);
-        item.multiTableWrite = d.getJoins() != null && !d.getJoins().isEmpty();
+        // R8：多表删除（DELETE t1 JOIN t2 / DELETE ... USING src）
+        Set<String> sources = allTablesExclude(d, item.targetTable);
+        item.readTables = new ArrayList<>(sources);
+        item.multiTableWrite = !sources.isEmpty();
         item.judgeDetail.put("estimate", "deferred");
     }
 
-    private static void extractInsert(net.sf.jsqlparser.statement.insert.Insert ins, SqlParseItem item) {
-        item.targetTable = ins.getTable().getName().toLowerCase(Locale.ROOT);
+    private static void extractInsert(Insert ins, SqlParseItem item) {
+        item.targetTable = tableLower(ins.getTable());
         item.hasWhere = false;
         // INSERT 本来就没有 WHERE 子句，「无 WHERE」是正常形态而非危险特征：
         // 显式标记 whereNotApplicable，让前端把它和 UPDATE/DELETE 的「无 WHERE（R1 危险）」区分开
         item.judgeDetail.put("whereNotApplicable", true);
         // R8 只针对 INSERT...SELECT（从别的表读数据写入本表），普通 INSERT...VALUES 不算跨表写。
-        // 注意：jsqlparser 4.6 里 isUseValues() 已废弃且对两种写法都返回 false，getSelect() 也恒非 null，
-        // 唯一可靠的区分是 selectBody 的具体类型 —— PlainSelect 才是 SELECT，ValuesStatement 是 VALUES。
-        item.multiTableWrite = ins.getSelect() != null
-                && ins.getSelect().getSelectBody() instanceof PlainSelect;
+        // 源表从整棵 AST 收集（含嵌套子查询），排除目标表自身后非空即跨表写（同表自读不算）。
+        Set<String> sources = allTablesExclude(ins, item.targetTable);
+        item.readTables = new ArrayList<>(sources);
+        item.multiTableWrite = !sources.isEmpty();
+        // upsert 更新分支（MySQL ON DUPLICATE KEY UPDATE / PG ON CONFLICT DO UPDATE）：
+        // 更新分支无 WHERE，复用 R1 抬高危（口径与「无 WHERE 的 UPDATE」一致）
+        item.upsertBranch = ins.getDuplicateUpdateSets() != null && !ins.getDuplicateUpdateSets().isEmpty()
+                || ins.getConflictAction() != null
+                && ins.getConflictAction().getConflictActionType()
+                == net.sf.jsqlparser.statement.insert.ConflictActionType.DO_UPDATE;
+        if (item.upsertBranch) {
+            item.judgeDetail.put("upsertBranch", true);
+        }
         if (ins.getColumns() != null) {
             List<String> cols = new ArrayList<>();
             ins.getColumns().forEach(c -> cols.add(c.getColumnName()));
@@ -258,6 +318,17 @@ public final class SqlAssessor {
         item.judgeDetail.put("estimate", "deferred");
     }
 
+    private static void extractMerge(Merge m, SqlParseItem item) {
+        // MERGE INTO（SQL Server / Oracle）：目标表 update + insert 混合写入，取更严的 UPDATE 性质
+        item.targetTable = tableLower(m.getTable());
+        item.hasWhere = false;
+        item.judgeDetail.put("mergeInto", true);
+        // MERGE 必然跨表读 USING 源（表或子查询），命中 R8
+        Set<String> sources = allTablesExclude(m, item.targetTable);
+        item.readTables = new ArrayList<>(sources);
+        item.multiTableWrite = !sources.isEmpty();
+        item.judgeDetail.put("estimate", "deferred");
+    }
 
     /** DDL 表名统一取小写纯表名（参数可能是 Table 或 String，反射处理避免版本 API 差异） */
     private static String tableLower(Object tableOrName) {
@@ -265,7 +336,7 @@ public final class SqlAssessor {
             return "unknown";
         }
         String name;
-        if (tableOrName instanceof net.sf.jsqlparser.schema.Table t) {
+        if (tableOrName instanceof Table t) {
             name = t.getName();
         } else {
             name = String.valueOf(tableOrName);
@@ -278,7 +349,7 @@ public final class SqlAssessor {
     }
 
     private static void extractDdl(Statement stmt, SqlParseItem item) {
-        // 目标表（jsqlparser 4.6：Drop/Truncate/CreateTable/Alter 的表名形态各异，统一工具方法处理）
+        // 目标表（Drop/Truncate/CreateTable/Alter 的表名形态各异，统一工具方法处理）
         if (stmt instanceof Drop drop) {
             item.dropOrTruncate = true; // R2
             item.targetTable = tableLower(drop.getName());
@@ -287,6 +358,13 @@ public final class SqlAssessor {
             item.targetTable = tableLower(tr.getTable());
         } else if (stmt instanceof CreateTable ct) {
             item.targetTable = tableLower(ct.getTable());
+            if (ct.getSelect() != null) {
+                // CTAS：建表 + 写入双重效应 → HIGH_RISK，源表进 readTables（R8）
+                item.judgeDetail.put("ctas", true);
+                item.multiTableWrite = true;
+                item.readTables = new ArrayList<>(allTablesExclude(ct, item.targetTable));
+                item.stmtClass = StmtClass.HIGH_RISK;
+            }
         } else if (stmt instanceof Alter alt) {
             item.targetTable = tableLower(alt.getTable());
             // R5：破坏性 ALTER（DROP COLUMN / 改列类型）
@@ -294,9 +372,8 @@ public final class SqlAssessor {
                 if (ae == null) {
                     continue;
                 }
-                // 删列：type 含 DROP 且有列名；改类型：colDataTypeList 非空（MODIFY/CHANGE 语法）
-                // getAction 返回类型在 4.6 为非常量字符串包装，直接用子句文本做稳健匹配。
-                // 列名取 getColumnName()：jsqlparser 4.6 对 DROP COLUMN 不填 getColOldName()（那是
+                // 删列：子句文本含 DROP 且有列名；改类型：colDataTypeList 非空（MODIFY/CHANGE 语法）。
+                // 列名取 getColumnName()：jsqlparser 对 DROP COLUMN 不填 getColOldName()（那是
                 // CHANGE/ALTER COLUMN 的旧列名），只查旧名会把「删列」漏判成非破坏性。
                 String op = ae.toString().toUpperCase(Locale.ROOT);
                 boolean dropColumn = op.contains("DROP")
@@ -320,8 +397,19 @@ public final class SqlAssessor {
     // 通用工具
     // ------------------------------------------------------------------
 
-    /** SELECT 主体（嵌套 select 忽略，取最外层） */
+    /** SELECT 主体：PlainSelect 直取；SetOperationList（UNION）取第一个分支 */
     private static PlainSelect firstPlainSelect(Select sel) {
+        if (sel instanceof PlainSelect ps) {
+            return ps;
+        }
+        if (sel instanceof SetOperationList sol) {
+            for (Select branch : sol.getSelects()) {
+                PlainSelect ps = firstPlainSelect(branch);
+                if (ps != null) {
+                    return ps;
+                }
+            }
+        }
         if (sel.getSelectBody() instanceof PlainSelect ps) {
             return ps;
         }
@@ -333,7 +421,7 @@ public final class SqlAssessor {
         if (fromItem == null) {
             return "unknown";
         }
-        if (fromItem instanceof net.sf.jsqlparser.schema.Table t) {
+        if (fromItem instanceof Table t) {
             String name = t.getName();
             int dot = name.lastIndexOf('.');
             return (dot >= 0 ? name.substring(dot + 1) : name).toLowerCase(Locale.ROOT);
@@ -341,16 +429,21 @@ public final class SqlAssessor {
         return "unknown";
     }
 
-    /** JOIN 的其它表（FROM 子查询跳过） */
-    private static List<String> joinTables(PlainSelect ps) {
-        List<String> out = new ArrayList<>();
-        if (ps.getJoins() != null) {
-            ps.getJoins().forEach(j -> {
-                String n = tableName(j.getRightItem());
-                if (!"unknown".equals(n)) {
-                    out.add(n);
-                }
-            });
+    /** 通用工具：任何 Statement 的全表收集（含嵌套子查询 / CTE / MERGE / Upsert），小写纯表名 */
+    private static Set<String> allTables(Statement stmt) {
+        Set<String> raw = new TablesNamesFinder().getTables(stmt);
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        for (String name : raw) {
+            out.add(tableLower(name));
+        }
+        return out;
+    }
+
+    /** 全表收集并排除指定表（写目标表自身），供 R8 判定用 */
+    private static Set<String> allTablesExclude(Statement stmt, String excludeTable) {
+        Set<String> out = allTables(stmt);
+        if (excludeTable != null) {
+            out.remove(excludeTable.toLowerCase(Locale.ROOT));
         }
         return out;
     }
@@ -370,7 +463,7 @@ public final class SqlAssessor {
             item.stmtClass = StmtClass.HIGH_RISK;
             return;
         }
-        boolean isWrite = item.statementType != StatementType.SELECT;
+        boolean isWrite = item.statementType.isWrite();
         if (isWrite && ("unknown".equals(item.targetTable) || item.targetTable == null)) {
             item.stmtClass = StmtClass.HIGH_RISK;
             item.judgeDetail.put("failSafe", "目标表未知");

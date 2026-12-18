@@ -87,6 +87,14 @@ public final class DangerRules {
             escalate = true;
         }
 
+        // R1 复用（口径见 db_design 03 域 §3.1）：upsert（ON DUPLICATE KEY UPDATE /
+        // ON CONFLICT DO UPDATE / REPLACE）的更新分支没有 WHERE，
+        // 与「无 WHERE 的 UPDATE」同性质 —— 复用 R1 抬高危
+        if (item.statementType == cn.infocenter.domain.enums.StatementType.INSERT && item.upsertBranch) {
+            codes.add("R1");
+            escalate = true;
+        }
+
         // R4：整单语句数超限（Service 层已硬拒 42201，这里仅标记供展示）
         if (stmtCount > STMT_COUNT_LIMIT) {
             codes.add("R4");
