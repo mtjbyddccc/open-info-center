@@ -1,0 +1,63 @@
+# =====================================================================
+# InfoCenter 平台服务端 · K8s Deployment（含 Service）
+#
+# 前置：先 apply configmap.yaml（本目录）
+# 镜像：按实际仓库地址替换 <IMAGE>
+# 生效：kubectl apply -f deployment.yaml
+# =====================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: info-center-server
+  namespace: ai
+  annotations:
+    kubesphere.io/creator: admin
+spec:
+  replicas: 1          # 首启建议单副本（Flyway 迁移），稳定后可扩
+  selector:
+    matchLabels:
+      app: info-center-server
+  template:
+    metadata:
+      labels:
+        app: info-center-server
+    spec:
+      containers:
+        - name: app
+          image: <IMAGE>   # 例：192.168.9.10/ai/info-center-server:1.0.0
+          ports:
+            - containerPort: 8099
+          envFrom:
+            - configMapRef:
+                name: info-center-config   # 全部环境变量整体注入
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          readinessProbe:
+            httpGet: { path: /actuator/health, port: 8099 }
+            initialDelaySeconds: 40   # 首启含 Flyway 迁移，给足预热
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /actuator/health, port: 8099 }
+            initialDelaySeconds: 90
+            periodSeconds: 20
+      restartPolicy: Always
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: info-center-server
+  namespace: ai
+  annotations:
+    kubesphere.io/creator: admin
+spec:
+  type: ClusterIP      # 对外暴露按需改 NodePort / 挂 Ingress
+  selector:
+    app: info-center-server
+  ports:
+    - port: 8099
+      targetPort: 8099

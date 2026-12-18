@@ -1,0 +1,42 @@
+# =====================================================================
+# InfoCenter 平台服务端 · K8s ConfigMap（明文，非敏感项 + 按用户要求集中托管）
+#
+# 命名空间：ai；ConfigMap 名：info-center-config（沿用既有命名）
+# 用法：kubectl apply -f configmap.yaml
+# 生效：envFrom 注入的环境变量不热更新，改后需重启工作负载
+# =====================================================================
+kind: ConfigMap
+apiVersion: v1
+metadata:
+  name: info-center-config
+  namespace: ai
+  annotations:
+    kubesphere.io/creator: admin
+data:
+  # ── 数据源连接（与本地/测试环境同一套：center_security 库）──
+  INFOCENTER_DB_URL: "jdbc:mysql://mysql8-test.nbhooya.net:3307/center_security?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true"
+  INFOCENTER_DB_USERNAME: "dev_security"
+  INFOCENTER_DB_PASSWORD: "Hooya5000"
+
+  # ── JWT 签名密钥（HS256，≥32 字节；沿用本地现值，缺失时启动即失败）──
+  INFOCENTER_JWT_SECRET: "996f1efa2d6c9cf1eb1936c4c471a92c08533c8e689a130dadb9ed59a05f24d2"
+
+  # ── 数据源凭证主密钥（Base64 的 32 字节，AES-256-GCM）
+  #    ⚠️ 沿用本地现值——改它等于作废所有已加密凭证（ds_credential 解不开），禁止随意轮换 ──
+  INFOCENTER_CREDENTIAL_KEY: "3ki5BUT/oEbBUXrNMr+NUnHjlqMAFF95RMWJQZfCnwA="
+
+  # ── 服务端口 ──
+  INFOCENTER_PORT: "8099"
+
+  # ── 客户端版本与升级 ──
+  INFOCENTER_MIN_CLIENT_VERSION: "1.0.0"
+  # 强制升级弹窗下载地址（留空 = 只提示联系管理员；开启强制升级前必须配好）
+  INFOCENTER_CLIENT_DOWNLOAD_URL: ""
+  INFOCENTER_CLIENT_RELEASE_NOTE: ""
+
+  # ── D14 语句放行名单平台级总开关（false = 所有变更语句一律走审批）──
+  INFOCENTER_STMT_WHITELIST: "false"
+
+  # ── OpenMetadata（推送当前由代码开关 OM_PUSH_ENABLED=false 挂起，HOST/TOKEN 留空即可）──
+  INFOCENTER_OM_HOST: ""
+  INFOCENTER_OM_TOKEN: ""
