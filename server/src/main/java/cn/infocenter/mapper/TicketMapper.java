@@ -133,6 +133,13 @@ public interface TicketMapper {
     /** 提交流转：守卫 DRAFT → PENDING，同时置 submitted_at（返回 0 = 非法流转） */
     int markSubmitted(@Param("id") Long id);
 
+    /**
+     * 指标台账草稿冻结判定：某 biz_type 下引用指定版本的 PENDING 工单（ops_payload 含 versionId）。
+     * 契约 07-metric-registry §3.2：审核中草稿冻结（编辑返回 40911），驳回后自动解锁。
+     */
+    List<Ticket> selectPendingByPayloadVersion(@Param("bizType") String bizType,
+                                               @Param("versionId") Long versionId);
+
     /** 草稿内容写回（标题/原因/草稿原文）：守卫 DRAFT，返回 0 = 状态冲突 */
     int updateDraftContent(@Param("id") Long id,
                            @Param("title") String title,

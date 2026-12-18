@@ -53,6 +53,12 @@ public interface SysUserMapper {
     List<SysUser> selectByIds(@Param("ids") List<Long> ids);
 
     /**
+     * 按姓名（nickname）批量查询在职在用账号（指标台账废弃/删除会签用：
+     * metric_master.owner 存的是姓名字符串，需解析回 user id 建工单审批人）。
+     */
+    List<SysUser> selectByNames(@Param("names") List<String> names);
+
+    /**
      * 选人搜索（V18）：按姓名 / 登录名模糊，只返回在职在用账号，轻量字段。
      *
      * @param keyword 姓名 / 登录名模糊（必传，服务端兜底空串返回空）

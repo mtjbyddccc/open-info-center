@@ -79,6 +79,14 @@ public final class AuditAction {
     public static final String CRED_ROTATE = "CRED_ROTATE";
     /** 停用数据源凭证 */
     public static final String CRED_DISABLE = "CRED_DISABLE";
+    /** 指标台账：发布版本（manual / 级联 follow） */
+    public static final String METRIC_PUBLISH = "METRIC_PUBLISH";
+    /** 指标台账：回滚（本变体 / 级联回拨 rollback-cascade） */
+    public static final String METRIC_ROLLBACK = "METRIC_ROLLBACK";
+    /** 指标台账：废弃变体（会签通过钩子） */
+    public static final String METRIC_DEPRECATE = "METRIC_DEPRECATE";
+    /** 指标台账：删除指标（软删，会签通过钩子） */
+    public static final String METRIC_DELETE = "METRIC_DELETE";
 
     // ---- category = POLICY ----
     /** 修改审批矩阵某一行 */
@@ -121,6 +129,10 @@ public final class AuditAction {
         DESCRIPTIONS.put(WHITELIST_TOGGLE, "放行名单开关");
         DESCRIPTIONS.put(CRED_ROTATE, "凭证轮换");
         DESCRIPTIONS.put(CRED_DISABLE, "凭证停用");
+        DESCRIPTIONS.put(METRIC_PUBLISH, "指标发布");
+        DESCRIPTIONS.put(METRIC_ROLLBACK, "指标回滚");
+        DESCRIPTIONS.put(METRIC_DEPRECATE, "指标废弃");
+        DESCRIPTIONS.put(METRIC_DELETE, "指标删除");
         DESCRIPTIONS.put(ENABLE, "启用");
         DESCRIPTIONS.put(DISABLE, "停用");
         DESCRIPTIONS.put(ADD, "添加");

@@ -164,6 +164,15 @@
         WHERE `id` = #{id} AND `status` = 'DRAFT'
     </update>
 
+    <!-- 指标台账草稿冻结判定（V25 契约 §3.2）：METRIC 工单 ops_payload 引用该草稿版本且仍 PENDING -->
+    <select id="selectPendingByPayloadVersion" resultType="cn.infocenter.domain.entity.Ticket">
+        SELECT <include refid="cols"/>
+        FROM `ticket`
+        WHERE `status` = 'PENDING'
+          AND `biz_type` = #{bizType}
+          AND `ops_payload` LIKE CONCAT('%"versionId":', #{versionId}, '%')
+    </select>
+
     <!-- 草稿内容写回：守卫 DRAFT（只有草稿可编辑），同时更新标题/原因/草稿原文 -->
     <update id="updateDraftContent">
         UPDATE `ticket`

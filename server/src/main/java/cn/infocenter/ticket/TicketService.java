@@ -93,6 +93,7 @@ public class TicketService {
                          OpsAuditService opsAuditService,
                          @org.springframework.context.annotation.Lazy GovMetricService govMetricService,
                          @org.springframework.context.annotation.Lazy cn.infocenter.gov.GovCalcParamService govCalcParamService,
+                         @org.springframework.context.annotation.Lazy cn.infocenter.metric.MetricRegistryService metricRegistryService,
                          cn.infocenter.mapper.TicketImportFileMapper importFileMapper,
                          cn.infocenter.excelimport.ExcelImportService excelImportService,
                          cn.infocenter.excelimport.ExcelImportProperties excelImportProps,
@@ -114,6 +115,7 @@ public class TicketService {
         this.opsAuditService = opsAuditService;
         this.govMetricService = govMetricService;
         this.govCalcParamService = govCalcParamService;
+        this.metricRegistryService = metricRegistryService;
         this.importFileMapper = importFileMapper;
         this.excelImportService = excelImportService;
         this.excelImportProps = excelImportProps;
@@ -128,6 +130,9 @@ public class TicketService {
 
     /** 计算参数审核（V22）：审批通过自动落库钩子。@Lazy 断环——GovCalcParamService 依赖本类 toView */
     private final cn.infocenter.gov.GovCalcParamService govCalcParamService;
+
+    /** 指标台账审核（V25）：审批通过自动发布/回拨指针钩子。@Lazy 断环——MetricRegistryService 依赖本类 toViewPublic */
+    private final cn.infocenter.metric.MetricRegistryService metricRegistryService;
 
     /** Excel 导入异步执行器（V24）。@Lazy 断环——执行器依赖本类 toViewPublic，本类 execute 又要分流给它 */
     private final cn.infocenter.excelimport.ExcelImportExecutor excelImportExecutor;
@@ -1307,7 +1312,7 @@ public class TicketService {
          * 若这里仍硬卡权限点，「单独赋值审核人」就形同虚设。
          */
         boolean poolApproval = t.getBizType() == TicketBizType.OPS || t.getBizType() == TicketBizType.CALIBER
-                || t.getBizType() == TicketBizType.CALC_PARAM;
+                || t.getBizType() == TicketBizType.CALC_PARAM || t.getBizType() == TicketBizType.METRIC;
         if (!poolApproval && !user.hasPerm(cn.infocenter.security.ClientPerms.APPROVE)) {
             throw new BizException(ErrorCode.PERM_DENIED, "没有审批权限");
         }
@@ -1391,6 +1396,7 @@ public class TicketService {
                     case OPS -> "会签全部通过（" + approvedCount + "/" + need + "），已归档运维留痕";
                     case CALIBER -> "会签全部通过（" + approvedCount + "/" + need + "），自动落库并推送 OpenMetadata";
                     case CALC_PARAM -> "会签全部通过（" + approvedCount + "/" + need + "），自动落库";
+                    case METRIC -> "会签全部通过（" + approvedCount + "/" + need + "），自动发布/回拨指针";
                     default -> "会签全部通过（" + approvedCount + "/" + need + "），等待提交人执行";
                 });
         // OPS 工单没有执行环节：审批通过即完成留痕，物化 ops_operation_log（幂等）
@@ -1404,6 +1410,10 @@ public class TicketService {
         // CALC_PARAM 工单没有执行环节：审批通过即自动落库 + 留审计（幂等；不推 OM）
         if (t.getBizType() == TicketBizType.CALC_PARAM) {
             govCalcParamService.applyApprovedTicket(ticketMapper.selectById(t.getId()));
+        }
+        // METRIC 工单没有执行环节：审批通过即自动发布/回拨指针 + 留审计（幂等；OM 推送第 4 期接入）
+        if (t.getBizType() == TicketBizType.METRIC) {
+            metricRegistryService.applyApprovedTicket(ticketMapper.selectById(t.getId()));
         }
     }
 
@@ -1468,6 +1478,10 @@ public class TicketService {
         if (t.getBizType() == TicketBizType.OPS) {
             throw new BizException(ErrorCode.STATE_CONFLICT,
                     "这是运维操作报备工单，审批通过即归档留痕，没有执行环节");
+        }
+        if (t.getBizType() == TicketBizType.METRIC) {
+            throw new BizException(ErrorCode.STATE_CONFLICT,
+                    "这是指标审核工单，没有执行环节——审批通过后系统已自动发布/回滚");
         }
         // Excel 导入（V24）：异步旁路 —— 状态流转/审计/并发闸门在 ExcelImportExecutor.launch 内完成，
         // 立即返回 EXECUTING 视图，前端轮询 import-progress 接口渲染进度条。

@@ -135,6 +135,16 @@
         ORDER BY `id`
     </select>
 
+    <!-- 按姓名批量查（指标台账会签：owner 姓名 → user id），只返回在职在用 -->
+    <select id="selectByNames" resultMap="sysUserMap">
+        SELECT <include refid="cols"/>, <include refid="statusExpr"/>
+        FROM `sys_user`
+        WHERE `deleted` = 0 AND `status` = 1
+          AND `nickname` IN
+        <foreach collection="names" item="n" open="(" separator="," close=")">#{n}</foreach>
+        ORDER BY `id`
+    </select>
+
     <!-- 选人搜索（V18）：授权/审核人勾选场景，只返回在职在用，精确前缀命中排前面 -->
     <select id="searchActive" resultMap="sysUserMap">
         SELECT <include refid="cols"/>, <include refid="statusExpr"/>

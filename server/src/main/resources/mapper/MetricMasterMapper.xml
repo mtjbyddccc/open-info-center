@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  metric_master 数据访问 —— 指标主表（身份层，V25）。
+  metric_name / metric_type 创建后不可改：update 白名单不含这两列。
+-->
+<mapper namespace="cn.infocenter.mapper.MetricMasterMapper">
+
+    <sql id="cols">
+        `id`, `metric_name`, `business_abbr`, `metric_type`,
+        `owner`, `domain`, `scene`, `analysis_dims`,
+        `created_by`, `created_at`, `updated_by`, `updated_at`, `deleted`
+    </sql>
+
+    <resultMap id="masterMap" type="cn.infocenter.domain.entity.MetricMaster">
+        <id property="id" column="id"/>
+        <result property="metricName" column="metric_name"/>
+        <result property="businessAbbr" column="business_abbr"/>
+        <result property="metricType" column="metric_type"/>
+        <result property="owner" column="owner"/>
+        <result property="domain" column="domain"/>
+        <result property="scene" column="scene"/>
+        <result property="analysisDims" column="analysis_dims"/>
+        <result property="createdBy" column="created_by"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedBy" column="updated_by"/>
+        <result property="updatedAt" column="updated_at"/>
+        <result property="deleted" column="deleted"/>
+    </resultMap>
+
+    <select id="selectById" resultMap="masterMap">
+        SELECT <include refid="cols"/> FROM `metric_master` WHERE `id` = #{id}
+    </select>
+
+    <select id="selectByName" resultMap="masterMap">
+        SELECT <include refid="cols"/> FROM `metric_master` WHERE `metric_name` = #{metricName}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `metric_master`
+          (`metric_name`, `business_abbr`, `metric_type`,
+           `owner`, `domain`, `scene`, `analysis_dims`, `created_by`)
+        VALUES
+          (#{metricName}, #{businessAbbr}, #{metricType},
+           #{owner}, #{domain}, #{scene}, #{analysisDims}, #{createdBy})
+    </insert>
+
+    <update id="update">
+        UPDATE `metric_master`
+        SET `business_abbr` = #{businessAbbr},
+            `owner` = #{owner},
+            `scene` = #{scene},
+            `analysis_dims` = #{analysisDims},
+            `updated_by` = #{updatedBy}
+        WHERE `id` = #{id}
+    </update>
+
+    <update id="updateDomain">
+        UPDATE `metric_master` SET `domain` = #{domain} WHERE `id` = #{id}
+    </update>
+
+    <!-- 软删（删除指标会签通过钩子）：deleted 列在 V25 已建，无独立删除语句是刻意保留痕迹 -->
+    <update id="markDeleted">
+        UPDATE `metric_master`
+        SET `deleted` = #{deleted}, `updated_by` = #{updatedBy}
+        WHERE `id` = #{id}
+    </update>
+
+    <sql id="pageWhere">
+        <where>
+            `deleted` = 0
+            <if test="metricType != null and metricType != ''">AND `metric_type` = #{metricType}</if>
+            <if test="domain != null and domain != ''">AND `domain` = #{domain}</if>
+            <if test="owner != null and owner != ''">AND `owner` = #{owner}</if>
+            <if test="keyword != null and keyword != ''">
+                AND (`metric_name` LIKE CONCAT('%', #{keyword}, '%')
+                     OR `business_abbr` LIKE CONCAT('%', #{keyword}, '%')
+                     OR EXISTS (SELECT 1 FROM `metric_variant` v
+                                WHERE v.`metric_id` = `metric_master`.`id`
+                                  AND v.`om_metric_name` LIKE CONCAT('%', #{keyword}, '%')))
+            </if>
+        </where>
+    </sql>
+
+    <select id="selectPage" resultMap="masterMap">
+        SELECT <include refid="cols"/>
+        FROM `metric_master`
+        <include refid="pageWhere"/>
+        ORDER BY `updated_at` DESC, `id` DESC
+        LIMIT #{offset}, #{size}
+    </select>
+
+    <select id="countPage" resultType="long">
+        SELECT COUNT(*) FROM `metric_master`
+        <include refid="pageWhere"/>
+    </select>
+
+    <select id="selectAllActive" resultMap="masterMap">
+        SELECT <include refid="cols"/>
+        FROM `metric_master`
+        WHERE `deleted` = 0
+        ORDER BY `id`
+    </select>
+</mapper>

@@ -48,6 +48,10 @@ public enum ErrorCode {
     NOT_FOUND(40901, "资源不存在", HttpStatus.NOT_FOUND),
     /** 状态机非法流转 / 重复操作 */
     STATE_CONFLICT(40902, "当前状态不允许该操作", HttpStatus.CONFLICT),
+    /** 指标草稿审核中冻结（V25 契约 §3.2：存在 PENDING 的 METRIC 工单引用该草稿；驳回后自动解锁） */
+    DRAFT_LOCKED(40911, "该草稿正在审核中，暂不可编辑", HttpStatus.CONFLICT),
+    /** 乐观校验冲突（指标台账：提交时所见状态与当前库内状态不一致，级联期扩展到级联计划比对） */
+    OPTIMISTIC_CONFLICT(40912, "提交时台账状态已变化，请刷新后重试", HttpStatus.CONFLICT),
 
     // ---------------- 422 语义校验 ----------------
     /** 参数格式校验失败 */

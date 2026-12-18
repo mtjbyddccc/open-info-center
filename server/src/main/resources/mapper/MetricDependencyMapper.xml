@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- metric_dependency 数据访问 —— 依赖钉扎（派生/衍生专用，V25）。 -->
+<mapper namespace="cn.infocenter.mapper.MetricDependencyMapper">
+
+    <sql id="cols">
+        `id`, `metric_version_id`, `dep_metric_id`, `dep_version_id`, `created_at`
+    </sql>
+
+    <resultMap id="depMap" type="cn.infocenter.domain.entity.MetricDependency">        <id property="id" column="id"/>
+        <result property="metricVersionId" column="metric_version_id"/>
+        <result property="depMetricId" column="dep_metric_id"/>
+        <result property="depVersionId" column="dep_version_id"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+
+    <select id="selectByVersionId" resultMap="depMap">
+        SELECT <include refid="cols"/> FROM `metric_dependency`
+        WHERE `metric_version_id` = #{metricVersionId}
+        ORDER BY `id`
+    </select>
+
+    <select id="selectByDepMetricId" resultMap="depMap">
+        SELECT <include refid="cols"/> FROM `metric_dependency`
+        WHERE `dep_metric_id` = #{depMetricId}
+    </select>
+
+    <select id="selectByDepVersionId" resultMap="depMap">
+        SELECT <include refid="cols"/> FROM `metric_dependency`
+        WHERE `dep_version_id` = #{depVersionId}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `metric_dependency`
+          (`metric_version_id`, `dep_metric_id`, `dep_version_id`)
+        VALUES
+          (#{metricVersionId}, #{depMetricId}, #{depVersionId})
+    </insert>
+
+    <delete id="deleteByVersionId">
+        DELETE FROM `metric_dependency` WHERE `metric_version_id` = #{metricVersionId}
+    </delete>
+
+    <delete id="deleteByDepMetricId">
+        DELETE FROM `metric_dependency` WHERE `dep_metric_id` = #{depMetricId}
+    </delete>
+</mapper>

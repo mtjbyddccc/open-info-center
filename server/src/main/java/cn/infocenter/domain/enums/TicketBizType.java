@@ -19,7 +19,9 @@ public enum TicketBizType {
     /** 计算参数审核工单（V22：计算参数台账新增/修改/删除交叉审核，通过后自动落库；不推 OM） */
     CALC_PARAM("计算参数审核"),
     /** Excel 导入建表工单（V24：上传 .xlsx → 解析推断列型 → 审批 → 异步建表 + 分批写入，进度可轮询） */
-    IMPORT("Excel导入建表");
+    IMPORT("Excel导入建表"),
+    /** 指标台账审核工单（V25：指标发布/回滚单人审核，approve 后由 MetricRegistryService 事务内发布/回拨指针；不推 OM） */
+    METRIC("指标审核");
 
     private final String desc;
 

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  metric_om_sync_log 数据访问 —— OM 同步留痕（V25 建表，第 4 期启用写入路径）。
+-->
+<mapper namespace="cn.infocenter.mapper.MetricOmSyncLogMapper">
+
+    <sql id="cols">
+        `id`, `variant_id`, `op`, `target_version_id`, `om_metric_name`,
+        `request_body`, `response_body`, `status`, `retry_count`, `last_error`, `created_at`
+    </sql>
+
+    <resultMap id="logMap" type="cn.infocenter.domain.entity.MetricOmSyncLog">
+        <id property="id" column="id"/>
+        <result property="variantId" column="variant_id"/>
+        <result property="op" column="op"/>
+        <result property="targetVersionId" column="target_version_id"/>
+        <result property="omMetricName" column="om_metric_name"/>
+        <result property="requestBody" column="request_body"/>
+        <result property="responseBody" column="response_body"/>
+        <result property="status" column="status"/>
+        <result property="retryCount" column="retry_count"/>
+        <result property="lastError" column="last_error"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+
+    <select id="selectPageByVariant" resultMap="omLogMap">
+        SELECT <include refid="cols"/> FROM `metric_om_sync_log`
+        WHERE `variant_id` = #{variantId}
+        ORDER BY `created_at` DESC, `id` DESC
+        LIMIT #{offset}, #{size}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO `metric_om_sync_log`
+          (`variant_id`, `op`, `target_version_id`, `om_metric_name`,
+           `request_body`, `response_body`, `status`, `retry_count`, `last_error`)
+        VALUES
+          (#{variantId}, #{op}, #{targetVersionId}, #{omMetricName},
+           #{requestBody}, #{responseBody}, #{status}, #{retryCount}, #{lastError})
+    </insert>
+</mapper>
